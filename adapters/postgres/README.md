@@ -11,6 +11,10 @@ Run `scripts/showcase notes` from the repository root with the [showcase prerequ
 3. Return an application error and check the note is absent after rollback.
 4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.
 
+## Manage a schema
+
+Call `db.migration_status(&changes)`, `db.migrate_to(&changes, version)` or `db.migrate(&changes)` with a slice of `pack_model::Migration`. See the [guide](../../docs/database.md#schema-migrations) or run the [standalone example](examples/migrations.rs) with `scripts/showcase migrations`. Use a dedicated migration role separate from application traffic.
+
 ## Use the adapter
 
 For a Cargo consumer in a sibling directory, add the following to your manifest. For Rattle, depend on `@rattle_pack//adapters/postgres:pack_postgres`, `@rattle_pack//crates/model:pack_model` and the standard library.

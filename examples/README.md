@@ -5,7 +5,7 @@ All three programs consume public library APIs. Start with one trace, then follo
 | Program | Trace | Libraries |
 | --- | --- | --- |
 | [Dispatch](dispatch) | Terminal → HTTP → changeset → versioned ticket and history → framed export | [http](../crates/http), [model](../crates/model), [postgres](../adapters/postgres), [frame](../crates/frame), plus check and iotest in tests |
-| [Notes](notes) | HTTP bytes → request → changeset → note → PostgreSQL → HTTP response | [http](../crates/http), [repo](../crates/repo) |
+| [Notes](notes) | HTTP bytes → request → changeset → note → PostgreSQL → HTTP response | [http](../crates/http), [repo](../crates/repo), [model](../crates/model), [postgres](../adapters/postgres) |
 | [Stream lab](stream-lab) | Seed → failing write → smaller input and schedule → replay → repair → HTTP comparison | [check](../crates/check), [iotest](../crates/iotest), [frame](../crates/frame), [http](../crates/http) |
 
 Run `scripts/showcase` from the root to exercise all three with Rattle. Use `scripts/showcase console` to explore Dispatch interactively. See [prerequisites](../README.md#see-it-work). With a trusted extracted toolchain, set `RATTLE_TOOLS` to the directory containing `bin/rattle-run`. If Docker shares only part of your filesystem, set `RATTLE_TMP` to an existing shared directory and keep the toolchain on a shared path too.
@@ -24,12 +24,14 @@ Each row points to a complete consumer with one library dependency. The first si
 | [associations.rs](../crates/model/examples/associations.rs) | `cargo run --offline --example associations` | Two filtered tickets and one shared project |
 | [parameter.rs](../crates/repo/examples/parameter.rs) | `scripts/showcase ci` | PostgreSQL echoes a bound value without using a table |
 
+Run `scripts/showcase migrations` for [schema installation, upgrade and recovery](../adapters/postgres/examples/migrations.rs) through the public database API.
+
 For a real database, [transaction.rs](../adapters/postgres/examples/transaction.rs) demonstrates typed reads and isolation across two PostgreSQL sessions. Run `scripts/showcase notes`.
 
 ## Where does an example belong?
 
 - Put one public API in action in `crates/<name>/examples/`. It should work with that library alone.
 - Give an application that combines libraries its own folder here, its own manifest and Bazel target, and a short guide with a command and an observable result. Keep its routes, models, migrations, fixtures and policies in that folder.
-- Keep library dependencies pointed at the standard library. The [Notes manifest](notes/Cargo.toml) shows how to select two packages. To build your own service, depend directly on the packages you need and supply your own application code.
+- Keep library dependencies pointed at the standard library. The [Notes manifest](notes/Cargo.toml) shows how to select packages. To build your own service, depend directly on the packages you need and supply your own application code.
 
 The [contract tutorial](../contracts/src/main.rt) demonstrates the smallest proof and rejection check on its own.

@@ -28,6 +28,16 @@ start_database() {
   docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d pack >/dev/null
 }
 
+# The compiled application runs and exits before its HTTP service starts.
+migrate_app() {
+  docker cp "$1" "$client:/tmp/migrator"
+  docker exec "$client" /tmp/migrator --migration-status
+  docker exec "$client" /tmp/migrator --migrate
+  local repeat
+  repeat=$(docker exec "$client" /tmp/migrator --migrate)
+  [[ $repeat == *"Applied 0, pending 0." ]] || { echo "$repeat" >&2; exit 1; }
+}
+
 start_app() {
   app=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/service)
   docker cp "$1" "$app:/tmp/service"

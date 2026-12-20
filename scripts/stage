@@ -43,6 +43,10 @@ name=${name//[^A-Za-z0-9_]/_}
 
 mkdir -p "$dir/src" "$dir/specs" "$dir/proofs/Invariants"
 cp "$source" "$dir/src/$entry"
+# Rattle loads literal include_str! paths relative to the module.
+if [[ -d $(dirname "$source")/migrations ]]; then
+  cp -R "$(dirname "$source")/migrations" "$dir/src/"
+fi
 for peer in "$(dirname "$source")"/*.{rs,rt}; do
   [[ -f $peer && ! $peer -ef $source && ${peer##*/} != main.rs && ${peer##*/} != main.rt ]] || continue
   # An external package in the original binary becomes a crate-root module.
@@ -73,6 +77,11 @@ for pkg in "$@"; do
   package=$(package_path "$pkg")
   namespace=Package_$pkg
   cp -R "$package/src" "$dir/src/pack_$pkg"
+  for module in "$dir/src/pack_$pkg/"*.rs; do
+    [[ ${module##*/} != lib.rs ]] || continue
+    sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' "$module" > "$module.tmp"
+    mv "$module.tmp" "$module"
+  done
   sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \
     "$dir/src/pack_$pkg/lib.rs" > "$dir/src/pack_$pkg.rs"
   rm "$dir/src/pack_$pkg/lib.rs"

@@ -48,6 +48,8 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 ### Building a database-backed service
 
+Run `scripts/showcase migrations` to [inspect and apply migrations](docs/database.md#schema-migrations), preserve existing records during an upgrade and recover from failed DDL. [Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same public API.
+
 Use [pack_postgres](adapters/postgres) to connect the model and repository libraries. Start with [a transaction](adapters/postgres/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. The adapter is optional. PostgreSQL is the only implemented driver. [How to add another](docs/database.md#adding-a-driver).
 
 ## Write a property
@@ -103,7 +105,7 @@ Add just the targets you use to your Rattle rule's `deps` alongside `@rattle//li
 "@rattle_pack//crates/repo:pack_repo",
 ```
 
-For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [Notes manifest](examples/notes/Cargo.toml) for a consumer that uses just HTTP and PostgreSQL.
+For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [Notes manifest](examples/notes/Cargo.toml) for a consumer combining HTTP and database packages.
 
 ## What is proved?
 

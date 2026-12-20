@@ -17,9 +17,43 @@ The first vertical slice is a notes application. A new note accepts only a body.
 
 [Dispatch](../examples/dispatch) uses three related records. The reusable [pack_model](../crates/model) owns checks for positive IDs and bounded text, row access, changesets and typed queries. The independent [pack_repo](../crates/repo) owns PostgreSQL messages, row caps and session state. The optional [pack_postgres](../adapters/postgres) package implements the model traits. You can also pass an adapter closure directly to `Query::fetch` or `Select::fetch`.
 
-The [application store](../examples/dispatch/src/store.rs) owns the queries. It updates the matching version and inserts a history row before committing. The [schema](../examples/dispatch/migrations/001_dispatch.sql) rejects duplicate versions of the same ticket and restricts the service role to specific write columns. A fresh read distinguishes stale edits from missing records. The application never automatically repeats a write. Lists use keyset pagination and enforce the same ten-row limit in SQL and at the adapter boundary.
+The [application store](../examples/dispatch/src/store.rs) owns the queries. It updates the matching version and inserts a history row before committing. The [schema](../examples/dispatch/src/migrations/001_dispatch.sql) rejects duplicate versions of the same ticket and restricts the service role to specific write columns. A fresh read distinguishes stale edits from missing records. The application never automatically repeats a write. Lists use keyset pagination and enforce the same ten-row limit in SQL and at the adapter boundary.
 
 These APIs validate parameter representations and decoded results at runtime. They do not type-check SQL against the database schema. The application is responsible for placeholder order, query semantics and permission checks.
+
+## Schema migrations
+
+[Active Record](https://guides.rubyonrails.org/active_record_migrations.html) records a version after the migration succeeds. [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migrator.html) exposes explicit targets and locks migration runs. [SQLx](https://docs.rs/sqlx/latest/sqlx/migrate/struct.Migrator.html) checks previously applied migrations. Rattle Pack uses these behaviors in the existing `Database` API. Applications declare a contiguous series starting at one and supply static SQL. Each call obtains the lock, checks the complete history and commits its pending batch as one unit.
+
+```rust
+use pack_model::{database::Database, Migration};
+use pack_postgres::Postgres;
+
+fn main() {
+    // Use only inside a disposable, isolated sandbox.
+    let db = Postgres::new(5432, "pack", "postgres").unwrap();
+    let changes = [
+        Migration::new(1, "create_books", "CREATE TABLE public.books (id integer PRIMARY KEY)"),
+        Migration::new(2, "add_title", "ALTER TABLE public.books ADD COLUMN title text"),
+    ];
+    let status = db.migration_status(&changes).unwrap();
+    for change in status.pending() {
+        println!("Pending {} {}", change.version, change.name);
+    }
+    let report = db.migrate(&changes).unwrap();
+    println!("Applied {}. Now at {}", report.applied().len(), report.current());
+}
+```
+
+Run `scripts/showcase migrations` for the [complete consumer](../adapters/postgres/examples/migrations.rs). It uses `db.migrate_to(&changes, 1)` to stop at an inclusive version, writes a book and applies the next version. It also checks a failing batch, history drift and recovery. The [Notes manifest](../examples/notes/src/schema.rs) and [Dispatch manifest](../examples/dispatch/src/schema.rs) demonstrate embedding SQL with literal `include_str!` paths.
+
+- `migration_status` checks history without creating the ledger. Each [report](../crates/model/src/migration.rs) lists installed, newly applied and remaining names and versions. A status snapshot can become stale. Every subsequent run rechecks under its own lock.
+- `migrate` applies the remaining versions. Repeating a completed migration run skips DDL and leaves the recorded rows untouched. `migrate_to` refuses backward targets. Append a new version to correct an applied migration.
+- The [PostgreSQL implementation](../adapters/postgres/src/migration.rs) holds a transaction-scoped advisory lock on one dedicated connection. It reads history in pages of 64 rows. Each version, name and exact SQL body is stored in `public.pack_migrations`. Use one manifest per database. Whitespace changes count as drift. Files should contain no secrets.
+- PostgreSQL parses whole bound scripts via a temporary invoker-rights function on the migration connection. Keep each script and name within the driver's 8192-byte parameter limit. Use trusted, transactional PostgreSQL SQL only. Exclude client commands, explicit transaction boundaries and nontransactional operations. Sequence increments and external effects may survive rollback.
+- An install error identifies the version. A failed rollback preserves the original error. On a commit error with an unknown outcome, inspect durable state before deciding what to do. The library never retries a migration automatically.
+
+Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
 
 ## Adding a driver
 
@@ -27,10 +61,11 @@ These APIs validate parameter representations and decoded results at runtime. Th
 2. Choose numbered placeholders with `Dialect`. The renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
 4. Implement transaction reads and writes on one session. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
-5. Exercise the [portable tests](../crates/model/src/database.rs), [association examples](../crates/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../adapters/postgres/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
+5. Optionally implement [MigrationSession](../crates/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
+6. Exercise the [portable tests](../crates/model/src/database.rs), [association examples](../crates/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../adapters/postgres/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 
 ## Further work
 
-Map named constraints to model fields, add migration tooling and test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
+Map named constraints to model fields and test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. A server-side database failure returns a generic response. No SQL, request bodies or driver errors should enter application logs.

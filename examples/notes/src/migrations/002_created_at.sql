@@ -1,0 +1,1 @@
+ALTER TABLE public.notes ADD COLUMN created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP;

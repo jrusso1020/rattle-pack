@@ -1,6 +1,7 @@
 //! A project board for isolated loopback development.
 mod input;
 mod output;
+mod schema;
 mod store;
 
 #[cfg(test)]
@@ -166,7 +167,30 @@ fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
     }
 }
 
-fn main() {
+#[cfg(feature = "rust-compat")]
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(run())
+}
+
+#[cfg(not(feature = "rust-compat"))]
+fn main() -> u8 {
+    run()
+}
+
+fn run() -> u8 {
+    let mut args = std::env::args().skip(1);
+    if let Some(flag) = args.next() {
+        if args.next().is_some() || (flag != "--migrate" && flag != "--migration-status") {
+            println!("Expected --migrate or --migration-status");
+            return 2;
+        }
+        return schema::run(flag == "--migrate");
+    }
+    serve_local();
+    0
+}
+
+fn serve_local() {
     let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");

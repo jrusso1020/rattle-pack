@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# The application binary owns all migration decisions. This harness provides
+# disposable infrastructure, concurrent processes and independent SQL checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase migrations; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/migrations"
+run_example() { docker exec "$client" /tmp/migrations "$@"; }
+[[ $(run_example --status) == 'Current 0, pending 2' ]]
+[[ $(sql -Atc "SELECT to_regclass('public.pack_migrations') IS NULL") == t ]]
+run_example --install >"$tmp/first" &
+pid=$!
+run_example --install >"$tmp/second"
+wait "$pid"
+[[ $(sort "$tmp/first" "$tmp/second") == $'Installed 0\nInstalled 1' ]]
+echo 'Read-only status and concurrent installers passed.'
+run_example
+[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3}' ]]

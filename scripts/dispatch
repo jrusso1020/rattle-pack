@@ -15,7 +15,7 @@ else
 fi
 chmod 755 "$tmp/dispatch"
 start_database
-sql -q <examples/dispatch/migrations/001_dispatch.sql
+migrate_app "$tmp/dispatch"
 start_app "$tmp/dispatch"
 docker cp examples/dispatch/client.py "$client:/tmp/client.py"
 if [[ ${2:-tour} == console ]]; then

@@ -1,5 +1,4 @@
 -- Install only in a new, disposable database. The service owns no tables.
-BEGIN;
 CREATE ROLE dispatch_app LOGIN;
 CREATE TABLE public.projects (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (id > 0),
@@ -31,4 +30,3 @@ GRANT USAGE ON SCHEMA public TO dispatch_app;
 GRANT SELECT, INSERT (name) ON public.projects TO dispatch_app;
 GRANT SELECT, INSERT (project_id, title, priority), UPDATE (status, version) ON public.tickets TO dispatch_app;
 GRANT SELECT, INSERT ON public.activity TO dispatch_app;
-COMMIT;

@@ -92,6 +92,8 @@ contract() {
     '        _ => false,' '        _ => true,'
   mutate model parse_identity-loop-index-preserved \
     '        value = value * 10 + digit;' '        value = value * 10;'
+  mutate model migration_count-returns-clause-valid \
+    '    Some(target - applied)' '    Some(target)'
   mutate model identifier_head-returns \
     "    byte.is_ascii_lowercase() || byte == b'_'" \
     '    byte.is_ascii_lowercase() || byte == 34'
@@ -119,7 +121,7 @@ case "${1:-all}" in
     ;;
   server)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle server OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/notes" examples/notes/src/main.rs http repo
+    scripts/stage "$work/notes" examples/notes/src/main.rs http model repo postgres
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/notes" >/dev/null
     exit 0
     ;;
