@@ -1,6 +1,22 @@
 # Rattle Pack
 
-Build a PostgreSQL-backed issue tracker, trace a request through a transaction, or reproduce a lost byte in a stream. Six independent libraries for [Rattle](https://github.com/anthropics/rattle) provide the pieces. Each depends only on the standard library and has a stable Rust compatibility build.
+[![Check](https://github.com/jrusso1020/rattle-pack/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/jrusso1020/rattle-pack/actions/workflows/check.yml) · [Releases](https://github.com/jrusso1020/rattle-pack/releases) · [Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md)
+
+Six open source libraries for [Anthropic’s Rattle](https://github.com/anthropics/rattle) cover HTTP, PostgreSQL, data modeling, property testing, I/O fault injection and streaming frames. Use one package on its own or follow a request through [Dispatch](examples/dispatch), a PostgreSQL-backed issue tracker. Each library depends only on the standard library.
+
+Independent research preview. Use disposable environments and synthetic data. The HTTP subset and trust-only PostgreSQL client are unsuitable for production.
+
+## Try one library
+
+With Git and stable Rust installed, run the HTTP example offline after cloning.
+
+```sh
+git clone https://github.com/jrusso1020/rattle-pack.git
+cd rattle-pack
+cargo run --offline -p pack_http --example pipeline
+```
+
+Expect `Two HTTP requests, one body split across reads.` [Read the example](crates/http/examples/pipeline.rs) or [pick another library](#pick-a-library). Cargo runs the compatibility build. The Rattle workflow below checks proofs.
 
 ## See it work
 
@@ -12,8 +28,6 @@ Build a PostgreSQL-backed issue tracker, trace a request through a transaction, 
 | [Stream lab](examples/stream-lab) | Shrink a 256-byte failure to two bytes, replay it in another process and test the repair across 115,200 combinations. Then exercise HTTP with the same tools. | `scripts/showcase lab` |
 
 ```sh
-git clone https://github.com/jrusso1020/rattle-pack.git
-cd rattle-pack
 scripts/showcase
 ```
 
@@ -93,6 +107,8 @@ The [proof coverage table](docs/verification.md#functional-coverage) separates t
 
 Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for the Rattle examples, deliberate proof failures and the database round trip. The [Bazel gate](docs/verification.md#separate-crates) also builds separate packages and runs the property above in a fresh consumer.
 
-This is an independent research preview. Use trusted programs and disposable environments only. The HTTP subset and local trust-only adapter are unsuitable for production.
+## Join in
 
-[MIT license](LICENSE) · [Roadmap](docs/roadmap.md) · [Data layer design](docs/database.md)
+[Report a bug or propose an API](https://github.com/jrusso1020/rattle-pack/issues/new/choose), read the [contribution guide](CONTRIBUTING.md), or [report a vulnerability privately](SECURITY.md).
+
+[MIT license](LICENSE) · [Code of conduct](CODE_OF_CONDUCT.md) · [Roadmap](docs/roadmap.md) · [Data layer design](docs/database.md)
