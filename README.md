@@ -40,11 +40,16 @@ use pack_frame::{encode, Decoder};
 fn main() {
     let config = Config::default();
     let result = check(config, |payload: &[u8]| {
-        let wire = encode(payload, 64).unwrap();
+        let wire = match encode(payload, 64) {
+            Ok(bytes) => bytes,
+            Err(_) => return false,
+        };
         let mut decoder = Decoder::new(64);
         let mut messages = Vec::new();
         for chunk in wire.chunks(3) {
-            decoder.push(chunk, &mut messages).unwrap();
+            if decoder.push(chunk, &mut messages).is_err() {
+                return false;
+            }
         }
         decoder.finish().is_ok() && messages.len() == 1 && messages[0].as_slice() == payload
     });

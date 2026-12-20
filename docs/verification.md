@@ -15,15 +15,18 @@ None of the libraries depend on the separate arithmetic example. The checker's f
 Use x86-64 Linux with AVX2. A quick path is the unofficial [rattleup release](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496). If you choose to trust this distribution, run the following in a fresh checkout with Bash, curl, tar and zstd.
 
 ```sh
+(
+set -eu
 tools=$(mktemp -d)
 curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o "$tools/tools.zst"
-echo "71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  $tools/tools.zst" | sha256sum -c - &&
-  tar --zstd -xf "$tools/tools.zst" -C "$tools"
+echo "71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  $tools/tools.zst" | sha256sum -c -
+tar --zstd -xf "$tools/tools.zst" -C "$tools"
 export PATH="$tools/rattle-x86_64-linux/bin:$PATH"
 scripts/rattle
+)
 ```
 
-The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs these tools without network access after download. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the four demos and negative control in a network-disabled container. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
 
 `scripts/rattle examples` runs the individual examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. `rattle-run --proved` is required. The script never falls back to unproved compilation.
 

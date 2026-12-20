@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${RATTLE:?Set RATTLE to the inner rattle folder of a built upstream checkout}"
 root=$(cd "$RATTLE" && pwd)
 bazel=${BAZEL:-bazel}
-flags=("--override_module=rattle=$root" --jobs=2)
+flags=("--override_module=rattle=$root" --jobs=2 --sandbox_default_allow_network=false)
 case "${CHECKED:-off}" in
   take) flags+=(--define checked=take) ;;
   off) ;;
