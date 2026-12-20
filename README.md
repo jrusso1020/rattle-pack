@@ -2,12 +2,12 @@
 
 Find a byte-stream bug, shrink the input, and replay it without opening a socket.
 
-Three independent libraries for [Rattle](https://github.com/anthropics/rattle), written in its Rust dialect. They also run on stable Rust. Each uses only the standard library.
+Three independent libraries for [Rattle](https://github.com/anthropics/rattle), with functional contracts on the operations that compare, transfer, and frame bytes. They also run on stable Rust. Each uses only the standard library.
 
 | Library | What it gives you | Example |
 | --- | --- | --- |
-| [pack_check](crates/check) | Seeded byte cases, direct replay and budgeted shrinking | [Reduce a failure to two bytes](crates/check/examples/shrink.rs) |
-| [pack_iotest](crates/iotest) | Scripted readers and writers for partial transfers, interruptions, EOF and errors | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
+| [pack_check](crates/check) | First-difference diagnostics, byte, integer and printable text generators, replay and shrinking | [Reduce a failure to two bytes](crates/check/examples/shrink.rs) |
+| [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and schedule minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_frame](crates/frame) | An incremental decoder for four-byte big-endian length prefixes with a payload limit | [Read across three fragments](crates/frame/examples/fragments.rs) |
 
 ## Run the demo
@@ -23,13 +23,22 @@ scripts/rattle demo
 Use [rattle-run on x86-64 Linux](docs/verification.md), or run the same demo on a Mac with `cargo run --offline -p pack-demo`.
 
 ```text
-FOUND   seed 42 case 1 reduced 256 bytes to [0, 0]
-REPLAY  wrote 5 of 6 bytes. Decoder reports TruncatedPayload.
-FIXED   write_all preserved both frames in 512 cases.
+FOUND   seed 42 case 1 reduced 256 bytes to [0, 0] and [1, 1, 0] to [0]
+WITNESS v1/0/0/0
+REPLAY  wrote 5 of 6 bytes. Missing byte at offset 5. TruncatedPayload.
+FIXED   write_all preserved both frames in 512 cases x 225 schedule pairs.
 LIMIT   rejected a 257-byte claim at the header. Limit is 256.
 ```
 
-The demo uses the actual captured bytes to reproduce the failure. The repair retries interrupted writes, reads the stream in fragments, and checks that an empty message after the first one survives too. It exits with an error if the bug disappears from the broken example or the repair fails a case.
+The two interruptions turn out to be irrelevant. One short write loses the last byte of a two-byte payload. Replay that case in a fresh process with the printed witness.
+
+```sh
+cargo run --offline -p pack-demo -- --replay v1/0/0/0
+```
+
+The demo's `v1` format stores write IDs followed by decimal payload bytes. ID `0` accepts up to five bytes and ID `1` interrupts. Exit status 0 confirms the bug and the repair, 1 means the witness no longer fails, and 2 means invalid input. Witnesses contain the actual payload. Use synthetic data before sharing one.
+
+The repair uses `write_all`. For each of 512 payload cases, the demo checks all 15 write schedules against all 15 read schedules through length three. Each side can interrupt or limit a transfer. The test checks that both the original message and a following empty message arrive intact.
 
 ## Write a property
 
@@ -81,20 +90,21 @@ Add just the targets you use to your Rattle rule's `deps` alongside `@rattle//li
 "@rattle_pack//crates/frame:pack_frame",
 ```
 
-For Cargo, use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [demo manifest](demo/Cargo.toml) for all three.
+For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [demo manifest](demo/Cargo.toml) for all three.
 
-## Test the contract too
+## Check the contracts
 
-[The Rattle example](contracts/src/main.rt) specifies that bytes still pending plus bytes already accepted equal the original total. Run `scripts/rattle contract` to check the baseline and then make the verifier reject an implementation that ignores partial progress. The [negative test command](scripts/expect-rejection) is reusable with your own program.
+The libraries call the functions specified in their own `verified.rt` files. The [proof coverage table](docs/verification.md#functional-coverage) links the contracts, explains the preconditions and lists what still depends on tests.
 
 | Command | Checks |
 | --- | --- |
-| `scripts/rattle` | Four proof-enabled Rattle demos and the negative contract test |
-| `scripts/check` | Formatting, Clippy, Rust tests, diagnostic checks and demos |
-| [Bazel tests](docs/verification.md#separate-crates) | Rattle's test harness for each package |
+| `scripts/rattle` | Four proof-enabled Rattle programs, replay and five negative controls |
+| `scripts/rattle contract` | Reject early comparison, missing copy, duplicate byte, swapped endianness and incorrect accounting |
+| `scripts/check` | Generated Rust source, formatting, Clippy, unit tests, examples and replay |
+| [Bazel tests](docs/verification.md#separate-crates) | Each package's native tests and a consumer built from the example above |
 
 ## Scope
 
-Experimental and independent of Anthropic and Open Rattle. The examples exercise deterministic in-memory I/O. The separate arithmetic contract covers the remaining byte count. The libraries have no general proof of codec correctness, transport delivery or minimality of a counterexample. See [verification and trust assumptions](docs/verification.md) before using results. Rattle is a research preview. Keep it away from production and untrusted programs.
+Experimental and independent of Anthropic and Open Rattle. The proofs cover specific operations. The public decoder loop, arbitrary predicates and operating-system delivery have no end-to-end correctness theorem here. Read the [verification and trust assumptions](docs/verification.md) before using results. Rattle is a research preview. Keep it away from production and untrusted programs.
 
 [MIT license](LICENSE) · [Roadmap](docs/roadmap.md)

@@ -1,14 +1,20 @@
 # Reproducing the checks
 
-The code targets [anthropics/rattle at 3237c1496](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56). Rattle Pack uses three kinds of evidence.
+The code targets [anthropics/rattle at 3237c1496](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56).
 
-| Check | What a pass establishes |
-| --- | --- |
-| Rust compatibility | The Rust dialect sources build and the listed tests and examples pass on rustc. |
-| Rattle executables | The compiler accepted the selected program under its standard safety guarantees. The examples ran and checked concrete outputs. Ordinary assertions in the dialect can still panic. |
-| Remaining-byte contract | Given `n ≤ pending`, `remaining` returns a value that sums with `n` to `pending`. The program also specifies its return status. A deliberately broken variant must fail this function's postcondition. |
+## Functional coverage
 
-None of the libraries depend on the separate arithmetic example. The checker's finding of a smaller case depends on the predicate and budget. We do not claim a globally minimal failure, proof over every generated input, or correctness of the operating system.
+Each package calls functions with AnTT postconditions in its own Rattle module. These statements quantify over inputs satisfying the functions' preconditions. The `#[total]` functions also prove termination without panic under those conditions assuming no thread is starved. Operations that may grow a vector specify their result on normal return.
+
+| Package and source | Functional contract | Behavior checked by examples and tests |
+| --- | --- | --- |
+| [pack_check](../crates/check/src/verified.rt) | The longest equal prefix fits both inputs, agrees byte for byte and ends at a mismatch or an input boundary. For a positive bound, the draw is the exact remainder. A valid chunk advances within the input. The midpoint stays in the active half-open interval. | Assembly of the report, corpus order, signed range conversion, text generation, replay, predicate calls and budgets |
+| [pack_iotest](../crates/iotest/src/verified.rt) | A read copies exactly the smallest permitted count, leaves the target tail intact and consumes only that prefix. A write appends the exact accepted prefix. Removing a valid schedule index returns its old ID and concatenates the exact two remaining slices. | Enumerating the entire bounded space, seeking a smaller failure, advancing scripts and recovering after errors |
+| [pack_frame](../crates/frame/src/verified.rt) | The encoder accepts exactly in-limit lengths and returns the four-byte big-endian length followed by the original bytes. A header step updates the base-256 prefix, checks the completed length and resets the header. With positive remaining length, a payload step consumes one byte and emits exactly at completion, preserving previous outputs. | The public loop's dispatch across arbitrary chunks, empty-frame handling, sticky rejection, EOF classification and complete round trips |
+
+The [comparison invariant](../crates/check/proofs/Invariants.antt) records equality up to the current offset and decreases the distance to the comparison limit. The frame [specification](../crates/frame/specs/Lib.antt) defines a prefix step modulo 2³² and imports the standard big-endian representation. No package adds axioms. The separate [accounting example](../contracts/src/main.rt) remains a small tutorial.
+
+A verdict for a Rust-dialect wrapper does not establish all of its functional behavior. Runtime assertions can still panic. The 115,200 repaired cases are a finite regression test. No general theorem here establishes that an arbitrary property is true, a failure is globally minimal, every possible stream round-trips, or a network delivers data.
 
 ## Rattle on Linux
 
@@ -26,9 +32,9 @@ scripts/rattle
 )
 ```
 
-The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the four demos and negative control in a network-disabled container. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the four demos and negative controls in a network-disabled container. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
 
-`scripts/rattle examples` runs the individual examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. `rattle-run --proved` is required. The script never falls back to unproved compilation.
+`scripts/rattle examples` runs the individual examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The staging script qualifies the checker's invariant names for that module layout and uses the checker's default tactic when all packages are linked. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
 
 ## Negative proof test
 
@@ -36,7 +42,15 @@ The hash pins the release file. The publisher supplies the compiler and the prec
 scripts/rattle contract
 ```
 
-The runner changes `pending - n` to `pending` in a scratch copy. The expected result is `REJECTED  remaining-returns-goal`.
+Each control starts from a clean, proved program. The script edits one line at a time in a scratch copy and requires the compiler to identify the corresponding failed obligation.
+
+| Changed code | Required failure |
+| --- | --- |
+| Stop comparison at offset zero | Maximality of the common prefix |
+| Skip the read copy | Exact destination contents |
+| Append a payload byte twice | Partial payload contents |
+| Write a little-endian length | Exact encoded wire bytes |
+| Ignore the accepted count | Remaining-byte accounting |
 
 For your own trusted program, supply a crate directory with `src/main.rt`, an alternative main file and the exact goal identifier printed in the compiler's suggested import.
 
@@ -60,6 +74,6 @@ For the prebuilt route, use a disposable upstream checkout at the stated revisio
 
 ## Fast local loop
 
-With stable Rust, rustfmt and Clippy installed, run `scripts/check`. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. Use `cargo test -p pack_frame` to narrow the run to one package.
+With Python 3, stable Rust, rustfmt and Clippy installed, run `scripts/check`. Rattle loads `verified.rt` directly. The default Cargo feature `rust-compat` selects a checked-in Rust view of that file. Keep this feature enabled for Cargo. After changing any contracted function run `scripts/project` to regenerate the views. The script removes supported contract lines, the proof import and Rattle attributes, then formats the remaining implementation. CI compares each result byte for byte. The Rust binaries themselves carry no Rattle verdict. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. Use `cargo test -p pack_frame` to narrow the run to one package.
 
 For a single command that tests the crates, runs the integrated demo and contract program, and runs the README snippet in a fresh consumer module, use `RATTLE=/absolute/path/to/rattle/rattle scripts/bazel-check`. Set `CHECKED=take` only when using the recorded library evidence. This gate needs network access for Bazel dependencies.
