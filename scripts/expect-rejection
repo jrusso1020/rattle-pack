@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Check a known-bad change to a trusted Rattle program without editing it.
 set -euo pipefail
-if [[ $# != 3 || ! -f $1/src/main.rt || ! -f $2 || ! $3 =~ ^[a-zA-Z0-9_-]+-goal$ ]]; then
-  echo "Usage: $0 CRATE_DIR REPLACEMENT_MAIN_RT FUNCTION-CLAUSE-goal" >&2
+file=${4:-main.rt}
+if [[ $# -lt 3 || $# -gt 4 || ! $file =~ ^(main|verified)\.rt$ ||
+      ! -f $1/src/$file || ! -f $2 || ! $3 =~ ^[a-zA-Z0-9_-]+-goal$ ]]; then
+  echo "Usage: $0 CRATE_DIR REPLACEMENT_RT FUNCTION-CLAUSE-goal [main.rt|verified.rt]" >&2
   exit 2
 fi
-if cmp -s "$1/src/main.rt" "$2"; then
+if cmp -s "$1/src/$file" "$2"; then
   echo 'The replacement is identical to the original.' >&2
   exit 2
 fi
@@ -14,6 +16,8 @@ trap 'rm -r -- "$work"' EXIT
 # Keep the same crate name and isolate both proof caches. Use build-only so
 # a counterexample can never run as a side effect of this check.
 name=$(basename "$1")
+name=${name//[^a-zA-Z0-9_]/_}
+if [[ $name == [0-9]* ]]; then name="_$name"; fi
 for dir in src specs lemmas proofs; do
   if [[ -d $1/$dir ]]; then
     cp -RL -- "$1/$dir" "$work/$dir"
@@ -23,14 +27,14 @@ prove() {
   XDG_CACHE_HOME="$work/$1" rattle-run --name "$name" --threads 3 --proved --build-only "$work"
 }
 prove baseline >/dev/null
-cp -- "$2" "$work/src/main.rt"
+cp -- "$2" "$work/src/$file"
 if prove candidate >"$work/log" 2>&1; then
   echo 'Unexpected success. The contract admitted this change.' >&2
   exit 1
 else
   status=$?
 fi
-if [[ $status != 1 ]] || ! grep -Eq "^ +from Rattle[.].*[.]crate[.]needs use $3$" "$work/log" ||
+if [[ $status != 1 ]] || ! grep -Eq "^ +from Rattle[.]$name[.]crate[.]needs use $3$" "$work/log" ||
     ! grep -Eq "^error: .*has goals that its tactic doesn't prove" "$work/log" ||
     ! grep -qx 'found 1 error' "$work/log"; then
   cat "$work/log" >&2

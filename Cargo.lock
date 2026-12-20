@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "pack-demo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pack_check",
  "pack_frame",
@@ -13,12 +13,12 @@ dependencies = [
 
 [[package]]
 name = "pack_check"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pack_frame"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "pack_iotest"
-version = "0.1.0"
+version = "0.2.0"

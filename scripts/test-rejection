@@ -19,7 +19,9 @@ case $SCENARIO in
 esac
 echo "error: function has goals that its tactic doesn't prove" >&2
 echo "      from Rattle.contracts.crate.needs use remaining-returns-goal-wrong" >&2
-if [[ $SCENARIO != wrong_goal ]]; then
+if [[ $SCENARIO == wrong_crate ]]; then
+  echo '      from Rattle.unrelated.crate.needs use remaining-returns-goal' >&2
+elif [[ $SCENARIO != wrong_goal ]]; then
   echo '      from Rattle.contracts.crate.needs use remaining-returns-goal' >&2
 fi
 echo 'found 1 error' >&2
@@ -31,7 +33,7 @@ run() {
   SCENARIO=$1 scripts/expect-rejection contracts "$tmp/candidate.rt" remaining-returns-goal
 }
 run rejected > /dev/null
-for scenario in bad_baseline escaped syntax wrong_goal crash; do
+for scenario in bad_baseline escaped syntax wrong_goal wrong_crate crash; do
   if run "$scenario" >/dev/null 2>&1; then
     echo "False success for $scenario" >&2
     exit 1

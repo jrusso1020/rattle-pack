@@ -1,5 +1,8 @@
 //! A four-byte big-endian length prefix followed by that many payload bytes.
 
+#[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
+mod verified;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameError {
     /// The payload length exceeds the configured limit.
@@ -12,13 +15,7 @@ pub enum FrameError {
 
 /// Encode one frame. The limit counts only payload bytes.
 pub fn encode(payload: &[u8], max_payload: u32) -> Result<Vec<u8>, FrameError> {
-    if payload.len() as u64 > max_payload as u64 {
-        return Err(FrameError::TooLarge);
-    }
-    let mut encoded = Vec::with_capacity(payload.len() + 4);
-    encoded.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    encoded.extend_from_slice(payload);
-    Ok(encoded)
+    verified::encode_frame(payload, max_payload).ok_or(FrameError::TooLarge)
 }
 
 /// Incremental decoder. Retains at most one partial frame between calls.
@@ -56,25 +53,24 @@ impl Decoder {
             let byte = chunk[index];
             index += 1;
             if self.remaining > 0 {
-                self.payload.push(byte);
-                self.remaining -= 1;
-                if self.remaining == 0 {
-                    let payload = core::mem::take(&mut self.payload);
-                    frames.push(payload);
-                }
+                verified::push_payload_byte(&mut self.payload, &mut self.remaining, frames, byte);
             } else {
-                self.header = (self.header << 8) | byte as u32;
-                self.header_bytes += 1;
-                if self.header_bytes == 4 {
-                    if self.header > self.max_payload {
+                match verified::push_header_byte(
+                    &mut self.header,
+                    &mut self.header_bytes,
+                    byte,
+                    self.max_payload,
+                ) {
+                    Ok(None) => {}
+                    Ok(Some(size)) => {
+                        self.remaining = size;
+                        if size == 0 {
+                            verified::emit_frame(&mut self.payload, frames);
+                        }
+                    }
+                    Err(()) => {
                         self.rejected = true;
                         return Err(FrameError::TooLarge);
-                    }
-                    self.remaining = self.header;
-                    self.header = 0;
-                    self.header_bytes = 0;
-                    if self.remaining == 0 {
-                        frames.push(Vec::new());
                     }
                 }
             }
@@ -175,6 +171,39 @@ mod tests {
             index += 1;
         }
         assert!(encode(&payload, 257).is_err());
+    }
+
+    #[test]
+    fn decodes_multibyte_length_and_preserves_order_one_byte_at_a_time() {
+        let mut wire = Vec::from([0, 0, 1, 2]);
+        let mut index = 0;
+        while index < 258 {
+            wire.push(index as u8);
+            index += 1;
+        }
+        let mut decoder = Decoder::new(258);
+        let mut frames = Vec::new();
+        frames.push(Vec::from([11, 22, 33]));
+        let mut offset = 0;
+        while offset < wire.len() {
+            assert!(frames.len() == 1);
+            assert!(decoder.push(&wire[offset..offset + 1], &mut frames).is_ok());
+            offset += 1;
+        }
+        assert!(decoder.finish().is_ok());
+        assert!(frames.len() == 2);
+        assert!(frames[0].len() == 3);
+        assert!(frames[0][0] == 11 && frames[0][1] == 22 && frames[0][2] == 33);
+        assert!(frames[1].len() == 258);
+        index = 0;
+        while index < 258 {
+            assert!(frames[1][index] == index as u8);
+            index += 1;
+        }
+
+        let mut too_small = Decoder::new(257);
+        assert!(too_small.push(&wire[..4], &mut frames) == Err(FrameError::TooLarge));
+        assert!(frames.len() == 2);
     }
 
     #[test]

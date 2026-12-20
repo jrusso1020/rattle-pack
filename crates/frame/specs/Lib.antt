@@ -1,0 +1,6 @@
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌%◌
+
+pub use Rattle.core.specs.Numbers.Bits as bits
+
+abbrev pub next_byte : ℕ → ℕ → ℕ
+next_byte prefix byte = (256 * prefix + byte) % 4294967296

@@ -22,3 +22,24 @@ all earlier completed frames, including those from the same chunk. Create a
 new decoder for a new stream.
 
 From the workspace root, run `cargo run -p pack_frame --example fragments`.
+
+## Functional contracts
+
+The public codec calls the implementations in `src/verified.rt`. Its Rattle
+contracts specify how bytes move through the codec.
+
+- Encoding accepts exactly the lengths within the configured limit. The
+  encoded bytes are the big-endian length prefix followed by the original
+  payload in order.
+- Every header byte extends the prefix by one base-256 digit. After four
+  bytes, the step compares the decoded length with the inclusive limit and
+  clears the prefix state.
+- Each accepted payload byte decrements the remaining count by one and
+  preserves earlier bytes in order. The final byte appends exactly one
+  complete payload after the existing output and clears the pending buffer.
+  Empty frames use the same exact append operation.
+
+Tests exercise the public chunk loop, sticky rejection, and EOF reporting.
+They cover every single split of a stream with concatenated frames and
+one-byte chunks of a frame with a multibyte length. Cargo runs the generated
+Rust projection of the same implementations.

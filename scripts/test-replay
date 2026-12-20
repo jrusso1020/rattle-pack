@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Use only the printed witness in the next process. No shared RNG or files.
+set -euo pipefail
+log=$("$1")
+printf '%s\n' "$log"
+token=$(sed -n 's/^WITNESS //p' <<<"$log")
+[[ $token == v1/0/0/0 ]]
+expected=$(grep '^REPLAY ' <<<"$log")
+[[ $("$1" --replay "$token") == "$expected" ]]
+expect_status() {
+  local code=$1 program=$2 actual=0
+  shift 2
+  "$program" "$@" >/dev/null || actual=$?
+  if [[ $actual != "$code" ]]; then
+    echo "Expected status $code for $*, received $actual" >&2
+    exit 1
+  fi
+}
+expect_status 0 "$1" --replay v1/110/255/42/3
+expect_status 2 "$1" --replay
+expect_status 2 "$1" --replay "$token" extra
+for bad in v2/0/0/0 v1/2/0/0 v1/0000/0/0 v1/0/256/0 v1/0/0/ v1/0/00/0; do
+  expect_status 2 "$1" --replay "$bad"
+done
+expect_status 1 "$1" --replay v1/0/0
+expect_status 1 "$1" --replay v1/1/0/0
+echo 'Replay passed in a fresh process. Invalid and stale witnesses rejected.'

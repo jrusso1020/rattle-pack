@@ -1,0 +1,48 @@
+//! Shared arithmetic and byte comparison used by the property runner.
+
+ghost { from native.List use get_elem? };
+
+#[total]
+pub fn bounded_draw(draw: u64, bound: u64) -> u64
+    requires { 0 < bound }
+    ensures { result ≡ draw % bound }
+    ensures { result < bound }
+{
+    draw % bound
+}
+
+#[total]
+pub fn cut_end(start: usize, len: usize, chunk: usize) -> usize
+    requires { start < len × 0 < chunk }
+    ensures { result ≡ start + min chunk (len - start) }
+    ensures { start < result × result ≤ len }
+{
+    let remaining = len - start;
+    if chunk < remaining { start + chunk } else { len }
+}
+
+#[total]
+pub fn shrink_midpoint(low: u64, high: u64) -> u64
+    requires { low < high }
+    ensures { result ≡ low + (high - low) / 2 }
+    ensures { low ≤ result × result < high }
+{
+    low + (high - low) / 2
+}
+
+#[total]
+pub fn common_prefix(expected: &[u8], actual: &[u8]) -> usize
+    ensures prefix { take result expected.now ≡ take result actual.now }
+    ensures bounded { result ≤ min (length expected.now) (length actual.now) }
+    ensures maximal { result < min (length expected.now) (length actual.now) → get_elem? expected.now result ≢ get_elem? actual.now result }
+{
+    let common = expected.len().min(actual.len());
+    let mut offset = 0;
+    while offset < common {
+        if expected[offset] != actual[offset] {
+            return offset;
+        }
+        offset += 1;
+    }
+    offset
+}

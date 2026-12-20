@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_check.crate.given use verified-common_prefix-given
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from native.List use take
+from std.Path use ◌≡◌
+
+abbrev pub verified-common_prefix {𝓁} : verified-common_prefix-given {𝓁, _}
+verified-common_prefix = record {
+  loop-offset = λ at. (at.offset ≤ at.common) × (take at.offset at.expected.now ≡ take at.offset at.actual.now);
+  loop-offset-measure = λ at. at.common - at.offset;
+}

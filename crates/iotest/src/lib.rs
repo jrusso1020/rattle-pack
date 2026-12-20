@@ -1,5 +1,12 @@
 //! In-memory byte streams with deterministic short transfers and I/O faults.
 
+#[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
+mod verified;
+
+mod schedules;
+
+pub use schedules::{decode_schedule, minimize_schedule, Schedules};
+
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
 /// The outcome of one nonempty read call.
@@ -17,7 +24,6 @@ pub enum ReadStep {
 pub struct ScriptedReader<'a> {
     input: &'a [u8],
     steps: &'a [ReadStep],
-    offset: usize,
     next_step: usize,
 }
 
@@ -27,7 +33,6 @@ impl<'a> ScriptedReader<'a> {
         Self {
             input,
             steps,
-            offset: 0,
             next_step: 0,
         }
     }
@@ -35,27 +40,24 @@ impl<'a> ScriptedReader<'a> {
 
 impl<'a> Read for ScriptedReader<'a> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        if buf.is_empty() || self.offset == self.input.len() {
+        if buf.is_empty() || self.input.is_empty() {
             return Ok(0);
         }
-        let mut count = buf.len().min(self.input.len() - self.offset);
+        let mut limit = buf.len();
         if self.next_step < self.steps.len() {
             let step = self.steps[self.next_step];
             self.next_step += 1;
             match step {
-                ReadStep::Limit(limit) => count = count.min(limit.max(1)),
+                ReadStep::Limit(maximum) => limit = maximum.max(1),
                 ReadStep::Error(kind) => return Err(Error::from(kind)),
                 ReadStep::Eof => {
-                    self.offset = self.input.len();
+                    self.input = b"";
                     return Ok(0);
                 }
             }
         }
 
-        let end = self.offset + count;
-        buf[..count].copy_from_slice(&self.input[self.offset..end]);
-        self.offset = end;
-        Ok(count)
+        Ok(verified::read_prefix(&mut self.input, buf, limit))
     }
 }
 
@@ -98,19 +100,18 @@ impl<'a> Write for ScriptedWriter<'a> {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut count = buf.len();
+        let mut limit = buf.len();
         if self.next_step < self.steps.len() {
             let step = self.steps[self.next_step];
             self.next_step += 1;
             match step {
-                WriteStep::Limit(limit) => count = count.min(limit.max(1)),
+                WriteStep::Limit(maximum) => limit = maximum.max(1),
                 WriteStep::Error(kind) => return Err(Error::from(kind)),
                 WriteStep::Zero => return Ok(0),
             }
         }
 
-        self.output.extend_from_slice(&buf[..count]);
-        Ok(count)
+        Ok(verified::write_prefix(&mut self.output, buf, limit))
     }
 
     /// A memory-backed writer has nothing to flush. The script stays in place.
@@ -190,6 +191,35 @@ mod tests {
         assert!(writer.write(b"bc").unwrap() == 2);
         assert!(writer.write(b"d").unwrap() == 1);
         assert!(writer.written() == b"abcd");
+    }
+
+    #[test]
+    fn enumerated_scripts_replay_write_progress_and_failure() {
+        use super::{decode_schedule, Schedules};
+
+        let alphabet = [
+            WriteStep::Limit(1),
+            WriteStep::Error(ErrorKind::Interrupted),
+            WriteStep::Zero,
+        ];
+        let mut schedules = Schedules::new(alphabet.len(), 2);
+        let mut seen = 0;
+        while let Some(ids) = schedules.next_schedule() {
+            let steps = decode_schedule(ids, &alphabet).unwrap();
+            let mut writer = ScriptedWriter::new(steps.as_slice());
+            let result = writer.write_all(b"cat");
+            let has_zero = ids.contains(&2);
+            if has_zero {
+                assert!(result.unwrap_err().kind() == ErrorKind::WriteZero);
+                let expected_len = if ids.len() == 2 && ids[0] == 0 { 1 } else { 0 };
+                assert!(writer.written() == &b"cat"[..expected_len]);
+            } else {
+                result.unwrap();
+                assert!(writer.written() == b"cat");
+            }
+            seen += 1;
+        }
+        assert!(seen == 13);
     }
 
     #[test]

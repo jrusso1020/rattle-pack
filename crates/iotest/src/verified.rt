@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+
+//! Byte transfers and schedule steps shared by the scripted streams.
+
+ghost { from native.List use get_elem? };
+
+#[total]
+pub(crate) fn read_prefix(input: &mut &[u8], target: &mut [u8], limit: usize) -> usize
+    ensures count { result ≡ min limit (min (length input.old.now) (length target.old)) }
+    ensures buffer { target.new ≡ take result input.old.now ++ drop result target.old }
+    ensures unread { input.new.now ≡ drop result input.old.now }
+{
+    let count = limit.min(input.len().min(target.len()));
+    let (prefix, rest) = input.split_at(count);
+    target.split_at_mut(count).0.copy_from_slice(prefix);
+    *input = rest;
+    count
+}
+
+pub(crate) fn write_prefix(output: &mut Vec<u8>, source: &[u8], limit: usize) -> usize
+    ensures count { result ≡ min limit (length source.now) }
+    ensures appended { output.new ≡ output.old ++ take result source.now }
+{
+    let count = limit.min(source.len());
+    output.extend_from_slice(source.split_at(count).0);
+    count
+}
+
+#[total]
+pub(crate) fn delete_schedule_step(ids: &mut Vec<usize>, index: usize) -> usize
+    requires { index < length ids.old }
+    ensures removed { get_elem? ids.old index ≡ Some result }
+    ensures remaining { ids.new ≡ take index ids.old ++ drop (index + 1) ids.old }
+    ensures shrank { length ids.old ≡ length ids.new + 1 }
+{
+    ids.remove(index)
+}

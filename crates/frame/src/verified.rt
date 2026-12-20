@@ -1,0 +1,60 @@
+/// Consume one length byte and enforce the payload limit on a complete prefix.
+#[total]
+pub(super) fn push_header_byte(prefix: &mut u32, count: &mut u8, byte: u8, max_payload: u32) -> Result<Option<u32>, ()>
+    ensures partial { count.old < 3 → (result ≡ Ok None) × (count.new ≡ count.old + 1) × (prefix.new ≡ specs.next_byte prefix.old byte) }
+    ensures accepted { 3 ≤ count.old → specs.next_byte prefix.old byte ≤ max_payload → result ≡ Ok (Some (specs.next_byte prefix.old byte)) }
+    ensures rejected { 3 ≤ count.old → max_payload < specs.next_byte prefix.old byte → result ≡ Err tt }
+    ensures reset { 3 ≤ count.old → (count.new ≡ 0) × (prefix.new ≡ 0) }
+{
+    let value = ((u64::from(*prefix) * 256 + u64::from(byte)) % 4294967296) as u32;
+    if *count < 3 {
+        *count += 1;
+        *prefix = value;
+        return Ok(None);
+    }
+
+    *count = 0;
+    *prefix = 0;
+    if value <= max_payload {
+        Ok(Some(value))
+    } else {
+        Err(())
+    }
+}
+
+/// Append a received payload byte and emit the frame when no bytes remain.
+pub(super) fn push_payload_byte(payload: &mut Vec<u8>, remaining: &mut u32, frames: &mut Vec<Vec<u8>>, byte: u8)
+    requires { 0 < remaining.old }
+    ensures progress { remaining.new + 1 ≡ remaining.old }
+    ensures partial { 1 < remaining.old → (payload.new ≡ payload.old ++ [ byte ]) × (frames.new ≡ frames.old) }
+    ensures complete { remaining.old ≡ 1 → (payload.new ≡ []) × (frames.new ≡ frames.old ++ [ payload.old ++ [ byte ] ]) }
+{
+    payload.push(byte);
+    *remaining -= 1;
+    if *remaining == 0 {
+        emit_frame(payload, frames);
+    }
+}
+
+/// Transfer the complete frame to the end of the caller's output.
+pub(super) fn emit_frame(payload: &mut Vec<u8>, frames: &mut Vec<Vec<u8>>)
+    ensures frames { frames.new ≡ frames.old ++ [ payload.old ] }
+    ensures cleared { payload.new ≡ [] }
+{
+    let complete = core::mem::take(payload);
+    frames.push(complete);
+}
+
+pub(super) fn encode_frame(payload: &[u8], max_payload: u32) -> Option<Vec<u8>>
+    ensures { elim result [ Some wire ↦ (length payload.now ≤ max_payload) × (wire ≡ specs.bits.big_endian 4 (length payload.now) ++ payload.now) | None ↦ max_payload < length payload.now ] }
+{
+    let len = payload.len();
+    if len as u64 > u64::from(max_payload) {
+        return None;
+    }
+    let size = len as u32;
+    let mut encoded = Vec::with_capacity(len + 4);
+    encoded.extend_from_slice(&size.to_be_bytes());
+    encoded.extend_from_slice(payload);
+    Some(encoded)
+}

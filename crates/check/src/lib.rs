@@ -1,4 +1,14 @@
-//! Deterministic property checks for byte slices.
+//! Deterministic property checks for bytes, integers and text.
+
+#[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
+mod verified;
+
+mod extensions;
+
+pub use extensions::{
+    assert_bytes, check_bytes, check_text, replay_text, ByteMismatch, CaseFailure,
+    DiagnosticFailure, I64Range, U64Range,
+};
 
 /// Controls case generation and the work spent shrinking the first failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,17 +87,21 @@ fn mix(mut bits: u64) -> u64 {
     bits ^ (bits >> 31)
 }
 
+fn case_seed(seed: u64, case: u32) -> u64 {
+    mix(seed.wrapping_add(STEP.wrapping_mul(case as u64)))
+}
+
 fn generate(config: Config, case: u32) -> Vec<u8> {
     if case == 0 {
         return Vec::new();
     }
-    let mut state = mix(config.seed.wrapping_add(STEP.wrapping_mul(case as u64)));
+    let mut state = case_seed(config.seed, case);
     let max_len = config.max_len as u64;
     let len = if case == 1 {
         max_len as usize
     } else {
         state = state.wrapping_add(STEP);
-        (mix(state) % (max_len + 1)) as usize
+        verified::bounded_draw(mix(state), max_len + 1) as usize
     };
 
     let mut bytes = Vec::with_capacity(len);
@@ -112,8 +126,7 @@ fn shrink<F: Fn(&[u8]) -> bool>(original: &[u8], limit: u32, property: &F) -> (V
                 if attempts == limit {
                     break 'search;
                 }
-                let size = chunk.min(bytes.len() - start);
-                let end = start + size;
+                let end = verified::cut_end(start, bytes.len(), chunk);
                 candidate.clear();
                 candidate.extend_from_slice(&bytes[..start]);
                 candidate.extend_from_slice(&bytes[end..]);

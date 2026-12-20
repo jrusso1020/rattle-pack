@@ -1,0 +1,4 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+
+pub ruleset default_tactic = (auto, take_next)

@@ -1,6 +1,10 @@
 [package]
 name = "pack_check"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Deterministic byte-slice property checks for Rattle and Rust"
+description = "Replayable byte, integer and text properties for Rattle and Rust"
+
+[features]
+default = ["rust-compat"]
+rust-compat = []

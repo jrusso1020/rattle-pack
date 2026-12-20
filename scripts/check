@@ -2,6 +2,7 @@
 # Fast compatibility gate. All inputs are local to the checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scripts/project --check
 scripts/test-rejection
 cargo fmt --all --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
@@ -9,4 +10,5 @@ cargo test --locked --offline --workspace
 for example in shrink short_io fragments; do
   cargo run --quiet --locked --offline --example "$example"
 done
-cargo run --quiet --locked --offline -p pack-demo
+cargo build --quiet --locked --offline -p pack-demo
+scripts/test-replay "${CARGO_TARGET_DIR:-target}/debug/pack-demo"

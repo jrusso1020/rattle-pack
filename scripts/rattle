@@ -12,17 +12,67 @@ export XDG_CACHE_HOME="$work/cache"
 run_example() {
   local name=$1 source=$2 pkg
   shift 2
-  mkdir -p "$work/$name/src"
-  cp "$source" "$work/$name/src/main.rs"
+  local dir="$work/$name"
+  mkdir -p "$dir/src" "$dir/proofs"
+  cp "$source" "$dir/src/main.rs"
   for pkg in "$@"; do
-    cp "crates/$pkg/src/lib.rs" "$work/$name/src/pack_$pkg.rs"
-    printf '\nmod pack_%s;\n' "$pkg" >> "$work/$name/src/main.rs"
+    cp -R "crates/$pkg/src" "$dir/src/pack_$pkg"
+    mv "$dir/src/pack_$pkg/lib.rs" "$dir/src/pack_$pkg.rs"
+    printf '\nmod pack_%s;\n' "$pkg" >> "$dir/src/main.rs"
+    if [[ -d crates/$pkg/specs ]]; then
+      cp -R "crates/$pkg/specs" "$dir/"
+    fi
+    # The checker's loop proof refers to compiler-generated names. In a
+    # single-crate build the module name becomes part of that identifier.
+    if [[ $pkg == check || ! -f $dir/proofs/Lib.antt ]]; then
+      cp "crates/$pkg/proofs/Lib.antt" "$dir/proofs/"
+    fi
+    if [[ -f crates/$pkg/proofs/Invariants.antt ]]; then
+      sed -e "s/Rattle\.pack_$pkg\.crate/Rattle.$name.crate/g" \
+          -e "s/verified-/pack_$pkg-verified-/g" \
+          "crates/$pkg/proofs/Invariants.antt" > "$dir/proofs/Invariants.antt"
+    fi
   done
   echo "Checking $name"
-  rattle-run --proved --threads 3 "$work/$name"
+  if [[ $name == demo ]]; then
+    rattle-run --proved --threads 3 --build-only -o "$work/client" "$dir" >/dev/null
+    scripts/test-replay "$work/client"
+  else
+    rattle-run --proved --threads 3 "$dir"
+  fi
+}
+
+# Prove an unmodified package module in a minimal program, then change
+# exactly one implementation line. Leave the specification untouched.
+mutate() {
+  local pkg=$1 goal=$2 original=$3 changed=$4
+  local dir="$work/pack_$pkg"
+  mkdir -p "$dir/src"
+  cp -R "crates/$pkg/proofs" "$dir/"
+  if [[ -d crates/$pkg/specs ]]; then
+    cp -R "crates/$pkg/specs" "$dir/"
+  fi
+  echo 'mod verified; fn main() {}' > "$dir/src/main.rs"
+  cp "crates/$pkg/src/verified.rt" "$dir/src/"
+  awk -v old="$original" -v new="$changed" '
+    $0 == old { print new; hits++; next }
+    { print }
+    END { if (hits != 1) exit 2 }
+  ' "$dir/src/verified.rt" > "$work/bad.rt"
+  scripts/expect-rejection "$dir" "$work/bad.rt" "verified-$goal-goal" verified.rt
 }
 
 contract() {
+  echo 'Checking package contracts against deliberately broken functions'
+  mutate check common_prefix-returns-then-offset-eq0-clause-maximal \
+    '    while offset < common {' '    while offset < common { if offset == 0 { return offset; }'
+  mutate iotest read_prefix-returns-clause-buffer \
+    '    target.split_at_mut(count).0.copy_from_slice(prefix);' ''
+  mutate frame push_payload_byte-returns-clause-partial \
+    '    payload.push(byte);' '    payload.push(byte); payload.push(byte);'
+  mutate frame encode_frame-returns \
+    '    encoded.extend_from_slice(&size.to_be_bytes());' \
+    '    encoded.extend_from_slice(&size.to_le_bytes());'
   echo 'Checking the remaining-byte contract'
   sed 's/^    pending - n$/    pending/' contracts/src/main.rt > "$work/ignored.rt"
   scripts/expect-rejection contracts "$work/ignored.rt" remaining-returns-goal
