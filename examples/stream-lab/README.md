@@ -33,6 +33,6 @@ The repair uses `write_all`. For each of 512 payload cases, the demo checks all 
 
 ## Apply the same test to HTTP
 
-[http_faults.rs](src/http_faults.rs) sends two requests through scripted I/O and compares the streaming parser with a separate full-buffer reference for the generated messages. It checks 16 seeded cases, then tries 651 write/read schedule pairs on case 5. A mismatch reports the seed, case and schedules. The v1 witness above belongs to the length-prefixed example.
+[http_faults.rs](src/http_faults.rs) sends a POST, a GET and an empty POST through scripted I/O and compares the streaming parser with a separate full-buffer reference for the generated messages. It checks 16 seeded cases, then tries 651 write/read schedule pairs on case 5. Five write events give 31 schedules of length zero through two. Four read events give 21 schedules, so the cross product contains 31 × 21 pairs. A mismatch reports the seed, case and schedules. The v1 witness above belongs to the length-prefixed example.
 
 To try a different codec, keep the scripted streams and generators, replace the parser and supply an independent expectation for completed messages and leftover bytes. See [the proof boundary](../../docs/verification.md#functional-coverage).

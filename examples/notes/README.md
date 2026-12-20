@@ -19,6 +19,27 @@ Unavailable database returned a framed 500 response.
 4. `GET /notes/1` calls `Note::find` in a new database session. The response body is the stored text. `HEAD` returns its length without the body. A missing note returns 404.
 5. [The client](../../scripts/test-server.py) checks fragmentation, pipelining, reconnects and invalid requests. [The harness](../../scripts/notes) queries the table independently, then stops PostgreSQL to test the failure path.
 
+## What crosses the wire?
+
+The first request contains a quote and a literal `$1`. The client splits the request over four writes. HTTP lines below use CRLF on the wire, with no trailing newline in the body.
+
+```http
+POST /notes HTTP/1.1
+Host: localhost
+Content-Length: 14
+
+Ada's note; $1
+```
+
+The application sends `INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body` as the statement. The 14 body bytes travel in a separate Bind field. The client checks the following responses on that same connection.
+
+| Request | Status | Response body |
+| --- | --- | --- |
+| `POST /notes` | 201 | `1` |
+| `HEAD /notes/1` | 200 | Empty, with a declared length of 14 |
+| `GET /notes/1` | 200 | `Ada's note; $1` |
+| `GET /notes/999` | 404 | Empty, then the connection closes |
+
 ## Adapt the example
 
 Start with [two dependencies](Cargo.toml). Keep your schema and validation in the application. Replace the note model, migration and routes together. The [data layer plan](../../docs/database.md) explains when a shared modeling API would help.

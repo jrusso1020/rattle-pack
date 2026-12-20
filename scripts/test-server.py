@@ -123,8 +123,8 @@ def check_partial_eof():
             b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nab"
         )
         sock.shutdown(socket.SHUT_WR)
-        if reader.peek(1):
-            response(reader, 400)
+        headers, body = response(reader, 400)
+        assert headers[b"connection"] == b"close" and not body
         expect_closed(reader)
 
 
@@ -173,6 +173,8 @@ def check_healthy():
         expect_closed(reader)
     reject(beginning + padding + b"z" + ending[:-1], 431)
 
+    for invalid_id in (b"0", b"01", b"-1", b"9223372036854775808"):
+        call(b"GET", b"/notes/" + invalid_id, 404)
     check_partial_eof()
     call(b"GET", b"/notes/3", 404)
     check_request_budget()
