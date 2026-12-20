@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Run with the x86-64 Linux rattleup distribution at upstream 3237c1496.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v rattle-run >/dev/null || { echo 'Missing rattle-run. See docs/verification.md.' >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+export XDG_CACHE_HOME="$work/cache"
+
+# rattle-run accepts a single crate. Stage unchanged library sources as
+# sibling modules. Bazel users can depend on the separate library targets.
+run_example() {
+  local name=$1 source=$2 pkg
+  shift 2
+  mkdir -p "$work/$name/src"
+  cp "$source" "$work/$name/src/main.rs"
+  for pkg in "$@"; do
+    cp "crates/$pkg/src/lib.rs" "$work/$name/src/pack_$pkg.rs"
+    printf '\nmod pack_%s;\n' "$pkg" >> "$work/$name/src/main.rs"
+  done
+  echo "Checking $name"
+  rattle-run --proved --threads 3 "$work/$name"
+}
+
+contract() {
+  echo 'Checking the remaining-byte contract'
+  sed 's/^    pending - n$/    pending/' contracts/src/main.rt > "$work/ignored.rt"
+  scripts/expect-rejection contracts "$work/ignored.rt" remaining-returns-goal
+}
+
+case "${1:-all}" in
+  all|examples)
+    run_example shrink crates/check/examples/shrink.rs check
+    run_example short_io crates/iotest/examples/short_io.rs iotest
+    run_example fragments crates/frame/examples/fragments.rs frame
+    ;;
+  demo|contract) ;;
+  *) echo "Usage: $0 [all|demo|examples|contract]" >&2; exit 2 ;;
+esac
+if [[ ${1:-all} == demo || ${1:-all} == all ]]; then
+  run_example demo demo/src/main.rs check frame iotest
+fi
+if [[ ${1:-all} == contract || ${1:-all} == all ]]; then
+  contract
+fi

@@ -1,0 +1,19 @@
+// A short write of n bytes leaves exactly pending - n bytes to retry.
+// Callers need evidence that the transport accepted at most pending bytes.
+#![total]
+
+fn remaining(pending: usize, n: usize) -> usize
+    requires { n ≤ pending }
+    ensures { result + n ≡ pending }
+{
+    pending - n
+}
+
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    let after_first = remaining(9, 3);
+    let after_pause = remaining(after_first, 0);
+    let after_last = remaining(after_pause, 6);
+    if after_last == 0 { 0 } else { 1 }
+}

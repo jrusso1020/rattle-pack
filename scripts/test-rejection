@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Exercise diagnostic classification without invoking a compiler. The real
+# verifier runs the remaining-byte mutation separately in scripts/rattle.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -r -- "$tmp"' EXIT
+export PATH="$tmp:$PATH"
+echo 'invalid' > "$tmp/candidate.rt"
+cat > "$tmp/rattle-run" <<'STUB'
+#!/usr/bin/env bash
+if [[ $XDG_CACHE_HOME == */baseline ]]; then
+  [[ $SCENARIO != bad_baseline ]]
+  exit $?
+fi
+case $SCENARIO in
+  escaped) exit 0 ;;
+  syntax) echo 'error: parse error' >&2; exit 1 ;;
+esac
+echo "error: function has goals that its tactic doesn't prove" >&2
+echo "      from Rattle.contracts.crate.needs use remaining-returns-goal-wrong" >&2
+if [[ $SCENARIO != wrong_goal ]]; then
+  echo '      from Rattle.contracts.crate.needs use remaining-returns-goal' >&2
+fi
+echo 'found 1 error' >&2
+if [[ $SCENARIO == crash ]]; then exit 132; fi
+exit 1
+STUB
+chmod +x "$tmp/rattle-run"
+run() {
+  SCENARIO=$1 scripts/expect-rejection contracts "$tmp/candidate.rt" remaining-returns-goal
+}
+run rejected > /dev/null
+for scenario in bad_baseline escaped syntax wrong_goal crash; do
+  if run "$scenario" >/dev/null 2>&1; then
+    echo "False success for $scenario" >&2
+    exit 1
+  fi
+done
+echo 'Rejection checks passed'
