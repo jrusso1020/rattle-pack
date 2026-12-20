@@ -10,8 +10,8 @@ cleanup() {
 }
 trap cleanup EXIT
 case "${1:-all}" in
-  all|both|lab|notes|dispatch|console|ci) mode=${1:-all} ;;
-  *) echo 'Usage: scripts/showcase [all|lab|notes|dispatch|console|both|ci]' >&2; exit 2 ;;
+  all|both|lab|notes|migrations|dispatch|console|ci) mode=${1:-all} ;;
+  *) echo 'Usage: scripts/showcase [all|lab|notes|migrations|dispatch|console|both|ci]' >&2; exit 2 ;;
 esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
@@ -46,6 +46,11 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       scripts/rattle demo
     fi
     case "$1" in
+      migrations|ci)
+        scripts/stage /tmp/migration-example adapters/postgres/examples/migrations.rs model repo postgres
+        rattle-run --proved --threads 3 --build-only -o /tmp/migrations /tmp/migration-example >/dev/null ;;
+    esac
+    case "$1" in
       notes|both|all|ci)
         scripts/rattle server /tmp/notes
         scripts/stage /tmp/tx-example adapters/postgres/examples/transaction.rs model repo postgres
@@ -57,6 +62,10 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
   ' bash "$mode")
 docker start -a "$builder"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
+if [[ $mode == migrations || $mode == ci ]]; then
+  docker cp "$builder:/tmp/migrations" "$tmp/migrations"
+  scripts/test-migrations "$tmp/migrations"
+fi
 if [[ $mode == notes || $mode == both || $mode == all || $mode == ci ]]; then
   echo 'Running the server and SQL checks on private loopback.'
   docker cp "$builder:/tmp/notes" "$tmp/notes"

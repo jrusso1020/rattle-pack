@@ -4,6 +4,8 @@ rattle_binary(
     name = "notes",
     crate_edition = "2021",
     deps = [
+        "//adapters/postgres:pack_postgres",
+        "//crates/model:pack_model",
         "//crates/http:pack_http",
         "//crates/repo:pack_repo",
         "@rattle//library/std",

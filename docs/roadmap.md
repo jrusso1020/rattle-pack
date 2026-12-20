@@ -14,11 +14,15 @@ One repository keeps public APIs, examples and proof checks together. All six li
 | Typed models | Typed filters, ordering, keyset pagination, batched associations and a driver interface across three [Dispatch](../examples/dispatch) models |
 | Verification | [Proof scope](verification.md#functional-coverage), deliberate breakage, independent package builds and an external README consumer |
 
+## Local development
+
+[Versioned migrations](database.md#schema-migrations) are available in the development checkout for Notes and Dispatch.
+
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and exercise migration failures and recovery on disposable databases. |
+| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and explore typed schema changes over the existing migration API. |
 | P1 | Test portability | Run the same association and transaction cases with a second real driver, starting with SQLite. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |

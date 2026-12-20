@@ -81,6 +81,21 @@ impl Transaction {
         self.run(&request, max_rows)
     }
 
+    /// Execute one trusted, static CREATE statement inside this transaction.
+    /// PostgreSQL's extended protocol rejects multiple statements at Parse.
+    /// Kept separate from application queries and transaction control.
+    pub fn create(&mut self, sql: &'static str) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::TransactionAborted);
+        }
+        if !sql.starts_with("CREATE ") {
+            return Err(Error::InvalidInput);
+        }
+        let request = query_request(sql, &[], 0)?;
+        self.run(&request, 0)?;
+        Ok(())
+    }
+
     /// Run a trusted renderer's SELECT on this session. The transaction can
     /// see its own writes. Never pass user input as SQL.
     pub fn select(

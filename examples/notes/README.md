@@ -1,6 +1,6 @@
 # Notes over HTTP and PostgreSQL
 
-Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the migration, runs a real TCP client and tears everything down. No host database or published ports are involved.
+Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the versioned migrations, runs a real TCP client and tears everything down. No host database or published ports are involved.
 
 ```text
 POST /notes       201 Created, assigned id 1
@@ -12,11 +12,17 @@ A typed read saw its own write. A second session saw no uncommitted data. Rollba
 Unavailable database returned a framed 500 response.
 ```
 
+## Inspect the schema
+
+The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. The showcase stops at version 1, writes two notes and checks both after upgrading to version 2. On a separate fresh cluster it runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service. The [first version](src/migrations/001_notes.sql) creates the table and role. The [second](src/migrations/002_created_at.sql) adds a timestamp. Older rows get the time of the upgrade.
+
+Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
+
 ## Trace a single write
 
 1. [serve](src/main.rs) reads loopback TCP on port 8080. [pack_http](../../crates/http) returns one request and the number of bytes consumed. Remaining bytes may begin the next request.
 2. [route](src/main.rs) passes the raw body of `POST /notes` to [Changeset::cast](src/model.rs). Only 1–256 printable ASCII bytes with a non-space character are accepted. Clients cannot supply an ID.
-3. [Note::create](src/model.rs) passes fixed SQL and a separate value to [pack_repo](../../crates/repo). PostgreSQL assigns an ID under [the application schema](migrations/001_notes.sql). The application validates the returned row and responds with the decimal ID.
+3. [Note::create](src/model.rs) passes fixed SQL and a separate value to [pack_repo](../../crates/repo). PostgreSQL assigns an ID under [the application schema](src/migrations/001_notes.sql). The application validates the returned row and responds with the decimal ID.
 4. `GET /notes/1` calls `Note::find` in a new database session. The response body is the stored text. `HEAD` returns its length without the body. A missing note returns 404.
 5. [The client](../../scripts/test-server.py) checks fragmentation, pipelining, reconnects and invalid requests. [The harness](../../scripts/notes) queries the table independently. A separate [transaction example](../../adapters/postgres/examples/transaction.rs) uses the same schema to demonstrate the typed adapter with two sessions. Finally the harness stops PostgreSQL to test the failure path.
 
@@ -43,6 +49,6 @@ The application sends `INSERT INTO public.notes (body) VALUES ($1) RETURNING id,
 
 ## Adapt the example
 
-Start with [two dependencies](Cargo.toml). Keep your schema and validation in the application. Replace the note model, migration and routes together. The [data layer guide](../../docs/database.md) explains how to use the shared model API as the application grows.
+Start with the [application manifest](Cargo.toml). Keep your schema and validation in the application. Replace the note model, migration and routes together. The [data layer guide](../../docs/database.md) explains how to use the shared model API as the application grows.
 
 The example serves one connection at a time, with an 8192-byte head limit, a 256-byte body limit, five-second socket operation timeouts and up to 16 requests per connection. These are application choices. Use only the disposable environment. Trust authentication, plain TCP and the absence of access controls make this unsuitable for real data or public traffic.

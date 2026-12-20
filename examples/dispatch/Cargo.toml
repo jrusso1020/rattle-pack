@@ -6,6 +6,10 @@ publish = false
 license = "MIT"
 repository = "https://github.com/jrusso1020/rattle-pack"
 
+[features]
+default = ["rust-compat"]
+rust-compat = []
+
 [dependencies]
 pack_frame = { path = "../../crates/frame" }
 pack_http = { path = "../../crates/http" }

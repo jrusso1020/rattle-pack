@@ -5,6 +5,8 @@ mod verified;
 
 mod association;
 pub mod database;
+pub mod migration;
+pub use migration::Migration;
 mod select;
 
 pub use association::{BelongsTo, HasMany, Loaded, LoadedParents, PreloadError};

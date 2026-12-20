@@ -173,3 +173,11 @@ pub fn parent_index(keys: &[i64], wanted: i64) -> Option<usize> {
     }
     None
 }
+
+/// A valid forward target selects exactly the missing suffix through target.
+pub fn migration_count(applied: usize, target: usize, available: usize) -> Option<usize> {
+    if target < applied || target > available {
+        return None;
+    }
+    Some(target - applied)
+}

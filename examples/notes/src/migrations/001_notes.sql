@@ -1,5 +1,4 @@
 -- Apply to an empty, disposable database named pack.
-BEGIN;
 CREATE ROLE pack_app LOGIN;
 CREATE TABLE public.notes (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (id > 0),
@@ -11,4 +10,3 @@ CREATE TABLE public.notes (
 GRANT CONNECT ON DATABASE pack TO pack_app;
 GRANT USAGE ON SCHEMA public TO pack_app;
 GRANT SELECT, INSERT (body) ON public.notes TO pack_app;
-COMMIT;

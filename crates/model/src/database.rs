@@ -1,5 +1,6 @@
 //! Driver contract shared by typed queries and explicit transactions.
 //! A session must close or roll back an uncommitted transaction on drop.
+use super::migration::{self, Migration, MigrationResult, MigrationSession};
 use super::{
     BelongsTo, Dialect, FetchError, HasMany, Loaded, LoadedParents, Model, PageLimit, PreloadError,
     Query, RawRows, Select,
@@ -41,6 +42,30 @@ pub trait Database {
     fn dialect(&self) -> Dialect;
     fn select(&self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error>;
     fn begin(&self) -> Result<Self::Tx, Self::Error>;
+
+    /// Validate the manifest against recorded history without applying DDL.
+    fn migration_status(&self, changes: &[Migration]) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: MigrationSession,
+    {
+        migration::run(self, changes, None)
+    }
+
+    /// Apply all pending migrations in one transaction, with no automatic retry.
+    fn migrate(&self, changes: &[Migration]) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: MigrationSession,
+    {
+        self.migrate_to(changes, changes.len())
+    }
+
+    /// Apply through an inclusive version. Refuse downgrades and unknown targets.
+    fn migrate_to(&self, changes: &[Migration], target: usize) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: MigrationSession,
+    {
+        migration::run(self, changes, Some(target))
+    }
 
     fn all<M: Model>(&self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>> {
         query.with_dialect(self.dialect());
@@ -126,6 +151,7 @@ pub trait Database {
 
 #[cfg(test)]
 mod tests {
+    use super::super::migration::{Applied, MigrationError};
     use super::super::{Row, RowError, Table};
     use super::*;
 
@@ -228,6 +254,186 @@ mod tests {
                 operation: 9,
                 rollback: "closed"
             })
+        );
+    }
+
+    // Simulate a backend with a one-record page so every history boundary
+    // gets exercised independently of the PostgreSQL wire implementation.
+    impl MigrationSession for Fake {
+        fn lock_migrations(&mut self) -> Result<(), Self::Error> {
+            if self.0 == "busy" {
+                Err("busy")
+            } else {
+                Ok(())
+            }
+        }
+        fn history_after(&mut self, version: usize) -> Result<Vec<Applied>, Self::Error> {
+            if self.0 == "unavailable" {
+                return Err("offline");
+            }
+            if version >= 2 {
+                return Ok(Vec::new());
+            }
+            Ok(vec![Applied {
+                version: if self.0 == "gap" {
+                    version + 2
+                } else {
+                    version + 1
+                },
+                name: if version == 0 {
+                    b"one".to_vec()
+                } else {
+                    b"two".to_vec()
+                },
+                sql: b"SELECT 1".to_vec(),
+            }])
+        }
+        fn prepare_migrations(&mut self) -> Result<(), Self::Error> {
+            if self.0 == "inspect" {
+                Err("unexpected write")
+            } else {
+                Ok(())
+            }
+        }
+        fn install(&mut self, change: &Migration) -> Result<(), Self::Error> {
+            assert_eq!(change.version, 3);
+            if self.0 == "rollback" {
+                Err("statement")
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn changes() -> [Migration; 3] {
+        [
+            Migration::new(1, "one", "SELECT 1"),
+            Migration::new(2, "two", "SELECT 1"),
+            Migration::new(3, "three", "SELECT 1"),
+        ]
+    }
+
+    #[test]
+    fn migration_status_and_targets_use_validated_history() {
+        let changes = changes();
+        let report = Fake("inspect").migration_status(&changes).unwrap();
+        assert_eq!(report.current(), 2);
+        assert_eq!(report.installed()[1].name, "two");
+        assert_eq!(report.pending()[0].name, "three");
+        assert!(report.applied().is_empty());
+        assert_eq!(Fake("inspect").migrate_to(&changes, 2).unwrap(), report);
+        assert_eq!(
+            Fake("").migrate(&changes).unwrap().applied(),
+            report.pending()
+        );
+        assert_eq!(
+            Fake("").migrate_to(&changes, 1),
+            Err(TransactionError::Operation(MigrationError::Backward {
+                current: 2,
+                target: 1
+            }))
+        );
+        assert_eq!(
+            Fake("begin").migrate_to(&changes, 4),
+            Err(TransactionError::Operation(MigrationError::UnknownTarget {
+                target: 4,
+                latest: 3
+            }))
+        );
+    }
+
+    #[test]
+    fn invalid_manifest_fails_before_connecting() {
+        for wrong in [0, 1, 3] {
+            let mut changes = changes();
+            changes[1].version = wrong;
+            assert_eq!(
+                Fake("begin").migrate(&changes),
+                Err(TransactionError::Operation(
+                    MigrationError::InvalidVersion {
+                        expected: 2,
+                        found: wrong
+                    }
+                ))
+            );
+        }
+        for bad in ["", "  ", "a\0b"] {
+            let mut changes = changes();
+            changes[0].sql = bad;
+            assert_eq!(
+                Fake("begin").migrate(&changes),
+                Err(TransactionError::Operation(MigrationError::InvalidSql {
+                    version: 1
+                }))
+            );
+            changes[0].name = bad;
+            assert_eq!(
+                Fake("begin").migrate(&changes),
+                Err(TransactionError::Operation(MigrationError::InvalidName {
+                    version: 1
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn migration_refuses_changed_missing_and_gapped_history() {
+        let mut changes = changes();
+        assert_eq!(
+            Fake("gap").migrate(&changes),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 1
+            }))
+        );
+        assert_eq!(
+            Fake("").migrate(&changes[..1]),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 2
+            }))
+        );
+        changes[1].name = "renamed";
+        assert_eq!(
+            Fake("").migrate(&changes),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 2
+            }))
+        );
+        changes[1].name = "two";
+        changes[1].sql = "SELECT 2";
+        assert_eq!(
+            Fake("").migrate(&changes),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 2
+            }))
+        );
+    }
+
+    #[test]
+    fn migration_keeps_driver_errors_and_unknown_commits_distinct() {
+        let changes = changes();
+        assert_eq!(
+            Fake("busy").migrate(&changes),
+            Err(TransactionError::Operation(MigrationError::Lock("busy")))
+        );
+        assert_eq!(
+            Fake("unavailable").migrate(&changes),
+            Err(TransactionError::Operation(MigrationError::History(
+                "offline"
+            )))
+        );
+        assert_eq!(
+            Fake("rollback").migrate(&changes),
+            Err(TransactionError::Rollback {
+                operation: MigrationError::Install {
+                    version: 3,
+                    source: "statement"
+                },
+                rollback: "closed"
+            })
+        );
+        assert_eq!(
+            Fake("commit").migrate(&changes),
+            Err(TransactionError::Commit("unknown"))
         );
     }
 }

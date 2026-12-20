@@ -14,8 +14,24 @@ else
 fi
 chmod 755 "$tmp/notes"
 
+# Exercise an upgrade separately so the HTTP checks still start on a fresh schema.
+notes_binary="$tmp/notes"
+(
+  . scripts/isolated-db
+  start_database
+  docker cp "$notes_binary" "$client:/tmp/migrator"
+  docker exec "$client" /tmp/migrator --migrate-to 1
+  sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
+  docker exec "$client" /tmp/migrator --migrate
+  state=$(sql -Atc "SELECT id, body, created_at IS NOT NULL FROM public.notes ORDER BY id")
+  [[ $state == $'1|original note|t\n2|second note|t' ]]
+  [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2}' ]]
+  echo 'Upgrade preserved both notes and populated their timestamps.'
+)
+
 start_database
-sql <examples/notes/migrations/001_notes.sql
+migrate_app "$tmp/notes"
+[[ $(sql -Atc "SELECT has_table_privilege('pack_app', 'public.pack_migrations', 'SELECT,INSERT,UPDATE,DELETE')") == f ]]
 if (( $# == 2 )); then
   cp "$2" "$tmp/parameter"
   chmod 755 "$tmp/parameter"

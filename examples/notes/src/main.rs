@@ -1,5 +1,6 @@
 //! A sequential HTTP/1.1 notes service for a disposable loopback environment.
 mod model;
+mod schema;
 
 use model::{parse_id, Changeset, Note};
 use pack_http::{encode_response, Request, RequestParser, Status};
@@ -83,7 +84,38 @@ fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
     }
 }
 
-fn main() {
+#[cfg(feature = "rust-compat")]
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(run())
+}
+
+#[cfg(not(feature = "rust-compat"))]
+fn main() -> u8 {
+    run()
+}
+
+fn run() -> u8 {
+    let mut args = std::env::args().skip(1);
+    if let Some(flag) = args.next() {
+        let mode = match flag.as_str() {
+            "--migration-status" => schema::Mode::Status,
+            "--migrate" => schema::Mode::Apply,
+            "--migrate-to" => match args.next().and_then(|s| s.parse::<usize>().ok()) {
+                Some(version) => schema::Mode::Through(version),
+                None => return 2,
+            },
+            _ => return 2,
+        };
+        if args.next().is_some() {
+            return 2;
+        }
+        return schema::run(mode);
+    }
+    serve_local();
+    0
+}
+
+fn serve_local() {
     let repo = LocalRepo::new(5432, "pack", "pack_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");

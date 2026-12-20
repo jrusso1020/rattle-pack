@@ -79,3 +79,5 @@ adapter and application's responsibility.
 ## Connect a driver
 
 The [Database and Session traits](src/database.rs) expose typed reads, explicit associations and transaction callbacks without a driver dependency. The [PostgreSQL adapter](../../adapters/postgres) is a complete example. See [adding another driver](../../docs/database.md#adding-a-driver) for the expected wire representation and tests.
+
+The same Database trait exposes [migration status and forward upgrades](../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering.
