@@ -11,8 +11,9 @@ case "${CHECKED:-off}" in
   off) ;;
   *) echo 'CHECKED must be take or off.' >&2; exit 2 ;;
 esac
-"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test
-"$bazel" run "${flags[@]}" //demo:demo
+"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/repo:repo_test
+"$bazel" build "${flags[@]}" //examples/notes:notes
+"$bazel" run "${flags[@]}" //examples/stream-lab:demo
 "$bazel" run "${flags[@]}" //contracts:accounting
 
 # Resolve the packages from a different main module. The example comes

@@ -51,115 +51,35 @@ pub struct Failure {
 /// The property should return the same result each time it sees the same
 /// input. A panic propagates through the caller's normal test machinery.
 pub fn check<F: Fn(&[u8]) -> bool>(config: Config, property: F) -> Result<(), Failure> {
-    for case in 0..config.cases {
-        let original = generate(config, case);
-        if !property(&original) {
-            let (shrunk, shrink_attempts) =
-                shrink(&original, config.max_shrink_attempts, &property);
-            return Err(Failure {
-                seed: config.seed,
-                case,
-                original,
-                shrunk,
-                shrink_attempts,
-            });
-        }
+    match verified::run_bytes(
+        config.seed,
+        config.cases,
+        config.max_len,
+        false,
+        config.max_shrink_attempts,
+        &property,
+    ) {
+        Some((case, original, shrunk, shrink_attempts)) => Err(Failure {
+            seed: config.seed,
+            case,
+            original,
+            shrunk,
+            shrink_attempts,
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Regenerate a case using its original seed, length limit and zero-based index.
 ///
 /// The case count must include the index. Earlier cases are skipped.
 pub fn replay(config: Config, case: u32) -> Option<Vec<u8>> {
-    if case >= config.cases {
-        return None;
-    }
-    Some(generate(config, case))
+    verified::replay_bytes(config.seed, config.cases, case, config.max_len)
 }
 
-const STEP: u64 = 0x9e3779b97f4a7c15;
-
-// SplitMix64 finalizer. Wrapping arithmetic fixes the sequence across targets.
-fn mix(mut bits: u64) -> u64 {
-    bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d049bb133111eb);
-    bits ^ (bits >> 31)
-}
-
-fn case_seed(seed: u64, case: u32) -> u64 {
-    mix(seed.wrapping_add(STEP.wrapping_mul(case as u64)))
-}
-
-fn generate(config: Config, case: u32) -> Vec<u8> {
-    if case == 0 {
-        return Vec::new();
-    }
-    let mut state = case_seed(config.seed, case);
-    let max_len = config.max_len as u64;
-    let len = if case == 1 {
-        max_len as usize
-    } else {
-        state = state.wrapping_add(STEP);
-        verified::bounded_draw(mix(state), max_len + 1) as usize
-    };
-
-    let mut bytes = Vec::with_capacity(len);
-    for _ in 0..len {
-        state = state.wrapping_add(STEP);
-        bytes.push(mix(state) as u8);
-    }
-    bytes
-}
-
+#[cfg(test)]
 fn shrink<F: Fn(&[u8]) -> bool>(original: &[u8], limit: u32, property: &F) -> (Vec<u8>, u32) {
-    let mut bytes = original.to_vec();
-    let mut candidate = Vec::new();
-    let mut attempts = 0;
-
-    'search: while attempts < limit {
-        // Try contiguous deletions, first in large chunks and finally one byte at a time.
-        let mut chunk = bytes.len();
-        while chunk > 0 {
-            let mut start = 0;
-            while start < bytes.len() {
-                if attempts == limit {
-                    break 'search;
-                }
-                let end = verified::cut_end(start, bytes.len(), chunk);
-                candidate.clear();
-                candidate.extend_from_slice(&bytes[..start]);
-                candidate.extend_from_slice(&bytes[end..]);
-                attempts += 1;
-                if !property(&candidate) {
-                    std::mem::swap(&mut bytes, &mut candidate);
-                    continue 'search;
-                }
-                start = end;
-            }
-            chunk /= 2;
-        }
-
-        // Try smaller values in order, restoring the byte after a passing trial.
-        for index in 0..bytes.len() {
-            let previous = bytes[index];
-            for smaller in 0..previous {
-                if attempts == limit {
-                    break 'search;
-                }
-                bytes[index] = smaller;
-                attempts += 1;
-                if !property(&bytes) {
-                    continue 'search;
-                }
-                bytes[index] = previous;
-            }
-        }
-
-        break;
-    }
-
-    (bytes, attempts)
+    verified::shrink_bytes(original, limit, property)
 }
 
 #[cfg(test)]
@@ -248,6 +168,19 @@ mod tests {
         config.cases = 0;
         assert!(check(config, |_: &[u8]| false).is_ok());
         assert_eq!(replay(config, 0), None);
+    }
+
+    #[test]
+    fn evaluates_the_replay_corpus_once_in_order() {
+        let config = config();
+        let calls = std::cell::Cell::new(0);
+        assert!(check(config, |bytes: &[u8]| {
+            let case = calls.get();
+            calls.set(case + 1);
+            replay(config, case).unwrap().as_slice() == bytes
+        })
+        .is_ok());
+        assert_eq!(calls.get(), config.cases);
     }
 
     #[test]

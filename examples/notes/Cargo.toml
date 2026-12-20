@@ -1,0 +1,10 @@
+[package]
+name = "pack-notes"
+version = "0.3.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+pack_http = { path = "../../crates/http" }
+pack_repo = { path = "../../crates/repo" }

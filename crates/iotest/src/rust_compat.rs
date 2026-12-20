@@ -19,3 +19,108 @@ pub(crate) fn write_prefix(output: &mut Vec<u8>, source: &[u8], limit: usize) ->
 pub(crate) fn delete_schedule_step(ids: &mut Vec<usize>, index: usize) -> usize {
     ids.remove(index)
 }
+
+/// Remove steps until every single deletion changes the predicate's answer.
+pub fn minimize_schedule<F: FnMut(&[usize]) -> bool>(
+    schedule: &[usize],
+    mut fails: F,
+) -> Option<Vec<usize>> {
+    if !fails(schedule) {
+        return None;
+    }
+    let mut ids = schedule.to_vec();
+    let mut index = 0;
+    while index < ids.len() {
+        let mut trial = ids.as_slice().to_vec();
+        delete_schedule_step(&mut trial, index);
+        if fails(trial.as_slice()) {
+            ids = trial;
+            index = 0;
+        } else {
+            index += 1;
+        }
+    }
+    Some(ids)
+}
+
+fn carry(ids: &[usize], radix: usize) -> Option<(usize, usize)> {
+    let mut pivot = ids.len();
+    while pivot > 0 {
+        pivot -= 1;
+        let digit = ids[pivot];
+        if digit < radix && digit + 1 < radix {
+            return Some((pivot, digit));
+        }
+    }
+    None
+}
+
+/// Lazily enumerates schedules of fault IDs in length-major, lexicographic order.
+///
+/// The IDs are zero-based indices into a caller-provided alphabet. The empty
+/// schedule is included, even when the alphabet has no entries. Memory use
+/// grows with the current schedule and construction does not calculate the
+/// total number of schedules.
+pub struct Schedules {
+    alphabet_len: usize,
+    max_len: usize,
+    ids: Vec<usize>,
+    started: bool,
+    finished: bool,
+}
+
+impl Schedules {
+    /// Enumerate all schedules of length at most `max_len`.
+    pub fn new(alphabet_len: usize, max_len: usize) -> Self {
+        Self {
+            alphabet_len,
+            max_len,
+            ids: Vec::new(),
+            started: false,
+            finished: false,
+        }
+    }
+
+    /// Borrow the next schedule, or return `None` after the last schedule.
+    pub fn next_schedule(&mut self) -> Option<&[usize]> {
+        if self.finished {
+            return None;
+        }
+        if !self.started {
+            self.started = true;
+            return Some(self.ids.as_slice());
+        }
+
+        let len = self.ids.len();
+        if let Some((pivot, digit)) = carry(&self.ids, self.alphabet_len) {
+            self.ids.truncate(pivot);
+            self.ids.push(digit + 1);
+            let zeros = vec![0; len - (pivot + 1)];
+            self.ids.extend_from_slice(&zeros);
+            return Some(self.ids.as_slice());
+        }
+        if len >= self.max_len || self.alphabet_len == 0 {
+            self.finished = true;
+            return None;
+        }
+        self.ids = vec![0; len + 1];
+        Some(self.ids.as_slice())
+    }
+}
+
+/// Reconstruct a script from a saved schedule and the original ordered alphabet.
+///
+/// Returns `None` if an ID is outside the alphabet.
+pub fn decode_schedule<T: Copy>(ids: &[usize], alphabet: &[T]) -> Option<Vec<T>> {
+    let mut steps = Vec::new();
+    let mut index = 0;
+    while index < ids.len() {
+        let id = ids[index];
+        if id >= alphabet.len() {
+            return None;
+        }
+        steps.push(alphabet[id]);
+        index += 1;
+    }
+    Some(steps)
+}

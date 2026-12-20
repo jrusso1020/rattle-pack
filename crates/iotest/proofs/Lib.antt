@@ -1,1 +1,6 @@
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front
+from Rattle.core.specs.Lemmas.Auto use with_elements as auto
+from Rattle.core.specs.Traits.Calls use at_start, called
+from Rattle.pack_iotest.specs use unchanged, removed
+
+pub ruleset default_tactic = (auto, at_front, at_start, called, unchanged, removed)

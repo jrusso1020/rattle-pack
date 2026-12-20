@@ -67,9 +67,20 @@ Use the same range and `range.replay(config, case)` for integers or
 
 ## Rattle contracts
 
-The [shared implementations](src/verified.rt) prove that the byte difference
-starts immediately after the longest equal prefix, bounded draws return the
-exact remainder below the bound, deletion endpoints advance within the input,
-and shrinking uses the exact midpoint of the active integer interval. The
-runner's case order, replay settings and candidate budgets are exercised by
-tests.
+The [executed Rattle implementations](src/verified.rt) use the same seeded
+case functions for checking and replay. Their contracts specify the exact
+generated case, acceptance of case indices in range, an all-passing prefix
+before a failure, and exhaustion when every case passes. The signed path
+uses an order-preserving conversion with a proved inverse across all `i64`
+values. A reported original and its shrunk value both fail the property.
+Shrinking respects the attempt budget. When budget remains, byte
+and text shrinking have ruled out every single deletion and smaller value at
+one position. Integer shrinking either reaches its target or finds a failing
+value with a passing neighbor on the target side. These guarantees describe
+local stopping points for arbitrary predicates.
+
+The proofs are stated against the callback's `Fn` postcondition. Use a
+deterministic predicate whose return value expresses the property being
+checked. Predicate termination is a requirement for total execution. The
+Rust tests pin the published replay vectors and exercise the same executable
+code through a mechanically checked compatibility projection.

@@ -1,4 +1,5 @@
 //! Find, minimize and replay a partial-write failure on in-memory streams.
+mod http_faults;
 use pack_check::{assert_bytes, check, check_bytes, replay, ByteMismatch, Config};
 use pack_frame::{encode, Decoder, FrameError};
 use pack_iotest::{
@@ -224,5 +225,6 @@ pub fn main() -> u8 {
     );
     assert!(frames.is_empty());
     println!("LIMIT   rejected a 257-byte claim at the header. Limit is 256.");
+    http_faults::run();
     0
 }

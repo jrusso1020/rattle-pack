@@ -39,7 +39,19 @@ contracts specify how bytes move through the codec.
   complete payload after the existing output and clears the pending buffer.
   Empty frames use the same exact append operation.
 
-Tests exercise the public chunk loop, sticky rejection, and EOF reporting.
-They cover every single split of a stream with concatenated frames and
-one-byte chunks of a frame with a multibyte length. Cargo runs the generated
-Rust projection of the same implementations.
+The public decoder constructor, chunk traversal, and EOF check are specified
+against an executable-free byte-stream model. The loop proof tracks the
+unread suffix and shows that scanning it from the current state and output
+agrees with scanning the original input. At loop exit the suffix is empty or
+the decoder has rejected the stream. Rejection leaves the saved output intact
+and makes the unread suffix irrelevant.
+
+The checked partition theorem compares any finite sequence of chunks with
+their concatenation. Both give the same decoder state, emitted frames, and
+EOF result, including for empty chunks or an oversized prefix. An individual
+call reports the error once that call reaches the offending prefix. The
+allocation behavior is the underlying vector implementation's.
+
+Tests exercise every single split of concatenated frames, all pairs of cuts
+around a rejected stream, and one-byte chunks of a frame with a multibyte
+length. Cargo runs the generated Rust projection of the same implementations.

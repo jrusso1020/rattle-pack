@@ -1,4 +1,4 @@
-use super::{case_seed, check, generate, shrink, verified, Config, Failure};
+use super::{check, verified, Config, Failure};
 use std::cell::Cell;
 
 /// The first difference, or the point where one sequence ended.
@@ -102,16 +102,14 @@ impl U64Range {
 
     /// Regenerate the indicated case. Use the same range and configuration.
     pub fn replay(self, config: Config, case: u32) -> Option<u64> {
-        if case >= config.cases {
-            return None;
-        }
-        Some(ordered_case(
+        verified::replay_integer(
             config.seed,
+            config.cases,
             case,
             self.min,
             self.max,
             self.min,
-        ))
+        )
     }
 }
 
@@ -140,67 +138,29 @@ impl I64Range {
         config: Config,
         property: F,
     ) -> Result<(), CaseFailure<i64>> {
-        let (min, max, target) = self.ordered();
-        match check_ordered(config, min, max, target, |value| {
-            property(decode_signed(value))
-        }) {
-            Ok(()) => Ok(()),
-            Err(failure) => Err(CaseFailure {
+        match verified::run_signed(
+            config.seed,
+            config.cases,
+            self.min,
+            self.max,
+            config.max_shrink_attempts,
+            &property,
+        ) {
+            None => Ok(()),
+            Some((case, original, shrunk, shrink_attempts)) => Err(CaseFailure {
                 config,
-                case: failure.case,
-                original: decode_signed(failure.original),
-                shrunk: decode_signed(failure.shrunk),
-                shrink_attempts: failure.shrink_attempts,
+                case,
+                original,
+                shrunk,
+                shrink_attempts,
             }),
         }
     }
 
     /// Regenerate the indicated case. Use the same range and configuration.
     pub fn replay(self, config: Config, case: u32) -> Option<i64> {
-        if case >= config.cases {
-            return None;
-        }
-        let (min, max, target) = self.ordered();
-        Some(decode_signed(ordered_case(
-            config.seed,
-            case,
-            min,
-            max,
-            target,
-        )))
+        verified::replay_signed(config.seed, config.cases, case, self.min, self.max)
     }
-
-    fn ordered(self) -> (u64, u64, u64) {
-        (
-            (self.min as u64) ^ SIGN_BIT,
-            (self.max as u64) ^ SIGN_BIT,
-            (0i64.clamp(self.min, self.max) as u64) ^ SIGN_BIT,
-        )
-    }
-}
-
-const SIGN_BIT: u64 = 1u64 << 63;
-
-fn decode_signed(value: u64) -> i64 {
-    (value ^ SIGN_BIT) as i64
-}
-
-fn ordered_case(seed: u64, case: u32, min: u64, max: u64, target: u64) -> u64 {
-    if case == 0 {
-        return min;
-    }
-    if case == 1 {
-        return max;
-    }
-    if case == 2 && min < target && target < max {
-        return target;
-    }
-    let draw = case_seed(seed, case);
-    let span = max - min;
-    if span == u64::MAX {
-        return draw;
-    }
-    min + verified::bounded_draw(draw, span + 1)
 }
 
 fn check_ordered<F: Fn(u64) -> bool>(
@@ -210,74 +170,24 @@ fn check_ordered<F: Fn(u64) -> bool>(
     target: u64,
     property: F,
 ) -> Result<(), CaseFailure<u64>> {
-    for case in 0..config.cases {
-        let original = ordered_case(config.seed, case, min, max, target);
-        if !property(original) {
-            let (shrunk, shrink_attempts) =
-                shrink_ordered(original, target, config.max_shrink_attempts, &property);
-            return Err(CaseFailure {
-                config,
-                case,
-                original,
-                shrunk,
-                shrink_attempts,
-            });
-        }
+    match verified::run_integer(
+        config.seed,
+        config.cases,
+        min,
+        max,
+        target,
+        config.max_shrink_attempts,
+        &property,
+    ) {
+        Some((case, original, shrunk, shrink_attempts)) => Err(CaseFailure {
+            config,
+            case,
+            original,
+            shrunk,
+            shrink_attempts,
+        }),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-fn shrink_ordered<F: Fn(u64) -> bool>(
-    original: u64,
-    target: u64,
-    limit: u32,
-    property: &F,
-) -> (u64, u32) {
-    if original == target || limit == 0 {
-        return (original, 0);
-    }
-    if !property(target) {
-        return (target, 1);
-    }
-    let from_distance = |distance| {
-        if original < target {
-            target - distance
-        } else {
-            target + distance
-        }
-    };
-    let mut attempts = 1;
-    let mut passing = 0;
-    let mut failing = original.abs_diff(target);
-
-    while attempts < limit && failing - passing > 1 {
-        let middle = verified::shrink_midpoint(passing, failing);
-        attempts += 1;
-        if property(from_distance(middle)) {
-            passing = middle;
-        } else {
-            failing = middle;
-        }
-    }
-    (from_distance(failing), attempts)
-}
-
-fn text_indices(config: Config, case: u32) -> Vec<u8> {
-    let mut indices = generate(config, case);
-    let mut index = 0;
-    while index < indices.len() {
-        indices[index] = verified::bounded_draw(indices[index] as u64, 95) as u8;
-        index += 1;
-    }
-    indices
-}
-
-fn text(indices: &[u8]) -> String {
-    let mut text = String::new();
-    for &index in indices {
-        text.push(char::from(index + b' '));
-    }
-    text
 }
 
 /// Check and shrink generated printable ASCII strings.
@@ -288,32 +198,27 @@ pub fn check_text<F: Fn(&str) -> bool>(
     config: Config,
     property: F,
 ) -> Result<(), CaseFailure<String>> {
-    for case in 0..config.cases {
-        let indices = text_indices(config, case);
-        let original = text(&indices);
-        if !property(&original) {
-            let (shrunk, shrink_attempts) =
-                shrink(&indices, config.max_shrink_attempts, &|candidate| {
-                    property(&text(candidate))
-                });
-            return Err(CaseFailure {
-                config,
-                case,
-                original,
-                shrunk: text(&shrunk),
-                shrink_attempts,
-            });
-        }
+    match verified::run_text(
+        config.seed,
+        config.cases,
+        config.max_len,
+        config.max_shrink_attempts,
+        &property,
+    ) {
+        Some((case, original, shrunk, shrink_attempts, _)) => Err(CaseFailure {
+            config,
+            case,
+            original,
+            shrunk,
+            shrink_attempts,
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Regenerate a printable ASCII case without evaluating earlier cases.
 pub fn replay_text(config: Config, case: u32) -> Option<String> {
-    if case >= config.cases {
-        return None;
-    }
-    Some(text(&text_indices(config, case)))
+    verified::replay_text(config.seed, config.cases, case, config.max_len)
 }
 
 #[cfg(test)]
@@ -413,6 +318,7 @@ mod tests {
         assert_eq!(range.replay(config, 0), Some(i64::MIN));
         assert_eq!(range.replay(config, 1), Some(i64::MAX));
         assert_eq!(range.replay(config, 2), Some(0));
+        assert_eq!(range.replay(config, config.cases), None);
         let failure = range.check(config, |n| n > -17).unwrap_err();
         assert_eq!(failure.original, i64::MIN);
         assert_eq!(failure.shrunk, -17);

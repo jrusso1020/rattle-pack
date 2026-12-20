@@ -25,20 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download and check the community compiler bundle
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o tools.zst
-          echo '71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  tools.zst' | sha256sum -c -
-          tar --zstd -xf tools.zst
-      - name: Check proofs and run all four examples without network access
-        run: |
-          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -v "$RUNNER_TEMP/rattle-x86_64-linux:/tools:ro" \
-            -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
-            debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
-            bash -c 'export PATH=/tools/bin:$PATH; scripts/rattle'
+      - name: Check linked Rattle proofs, reject mutations, and run both showcases
+        run: scripts/showcase ci
 
   packages:
     runs-on: ubuntu-24.04

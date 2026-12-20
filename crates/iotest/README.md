@@ -48,3 +48,14 @@ replay validation, and minimization.
 The shrinker calls `delete_schedule_step` for each candidate deletion. Its
 contract states that the removed ID was at the requested index, every other
 ID stays in order, and the schedule gets shorter by exactly one step.
+
+## Schedule contracts
+
+The [production loops](src/verified.rt) use [checked invariants](proofs/Invariants.antt).
+The cursor starts with the empty schedule, then returns the exact next ID
+sequence in length-major lexicographic order or exhausts the search.
+Decoding maps each ID to its alphabet entry or rejects an invalid ID.
+When a failing input yields a minimized schedule, it is reachable by
+deletions, still fails and passes every single-deletion test. The callback
+must compute a stable failure predicate across calls. These guarantees
+apply on normal return and do not imply a globally shortest witness.

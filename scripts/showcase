@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Build both showcases with the pinned Rattle compiler, then run local PostgreSQL.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d "${RATTLE_TMP:-$PWD}/.showcase.XXXXXXXX")
+builder=
+cleanup() {
+  if [[ -n $builder ]]; then docker rm -fv "$builder" >/dev/null || true; fi
+  rm -r -- "$tmp"
+}
+trap cleanup EXIT
+case "${1:-both}" in
+  both|lab|notes|ci) mode=${1:-both} ;;
+  *) echo 'Usage: scripts/showcase [lab|notes|both|ci]' >&2; exit 2 ;;
+esac
+docker info >/dev/null
+if [[ -n ${RATTLE_TOOLS:-} ]]; then
+  tools=$(cd "$RATTLE_TOOLS" && pwd)
+else
+  echo 'Downloading the pinned community Rattle compiler and library evidence (882 MiB).'
+  curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o "$tmp/tools.zst"
+  hash=71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
+  if command -v sha256sum >/dev/null; then
+    echo "$hash  $tmp/tools.zst" | sha256sum -c -
+  else
+    echo "$hash  $tmp/tools.zst" | shasum -a 256 -c -
+  fi
+  zstd -dc "$tmp/tools.zst" | tar -xf - -C "$tmp"
+  tools="$tmp/rattle-x86_64-linux"
+fi
+test -x "$tools/bin/rattle-run"
+mkdir "$tmp/src"
+cp -R scripts crates examples contracts "$tmp/src/"
+echo 'Checking contracts and building the selected examples.'
+builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges \
+  --user 1000:1000 -e HOME=/tmp \
+  -v "$tools:/tools:ro" -v "$tmp/src:/src:ro" -w /src \
+  debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
+  bash -ec '
+    export PATH=/tools/bin:$PATH
+    if [[ $1 == ci ]]; then
+      scripts/rattle
+      scripts/stage /tmp/parameter-example crates/repo/examples/parameter.rs repo
+      rattle-run --proved --threads 3 --build-only -o /tmp/parameter /tmp/parameter-example >/dev/null
+    elif [[ $1 != notes ]]; then
+      scripts/rattle demo
+    fi
+    if [[ $1 != lab ]]; then scripts/rattle server /tmp/notes; fi
+  ' bash "$mode")
+docker start -a "$builder"
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
+if [[ $mode != lab ]]; then
+  echo 'Running the server and SQL checks on private loopback.'
+  docker cp "$builder:/tmp/notes" "$tmp/notes"
+  if [[ $mode == ci ]]; then
+    docker cp "$builder:/tmp/parameter" "$tmp/parameter"
+    scripts/notes "$tmp/notes" "$tmp/parameter"
+  else
+    scripts/notes "$tmp/notes"
+  fi
+fi

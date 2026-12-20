@@ -1,1 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_frame.crate.needs use verified-impl-Decoder-push-returns-clause-state-goal
+from Rattle.pack_frame.specs use Observation, scan, scan_rejected
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+no_byte : (bytes : List ℕ) → (0 < length bytes → ⊥) → bytes ≡ []
+no_byte [] _ = refl
+no_byte (_ ∷ _) absent = absurd (absent omega)
+
+pub verified-impl-Decoder-push-returns-clause-state {𝓁} : verified-impl-Decoder-push-returns-clause-state-goal {𝓁}
+verified-impl-Decoder-push-returns-clause-state known =
+  let now = known.loop-self in
+  let from : Observation = (now.self, now.frames) in
+  let ended : scan now.rest.now from ≡ from =
+    elim known.after-loop-self.branch [
+      | inl exhausted ↦
+        ap (λ proof. scan proof from)
+          (no_byte now.rest.now (rw exhausted.in-None.is at exhausted.split_first-byte.ensures.value))
+      | inr rejected ↦ scan_rejected now.rest.now from rejected.loop-self-test.is
+    ] in
+  let state : (known.args.self.new, known.args.frames.new) ≡ from = grind_qf in
+  state ∙ sym ended ∙ now.invariant

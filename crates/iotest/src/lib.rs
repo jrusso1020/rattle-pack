@@ -3,9 +3,10 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+#[cfg(test)]
 mod schedules;
 
-pub use schedules::{decode_schedule, minimize_schedule, Schedules};
+pub use verified::{decode_schedule, minimize_schedule, Schedules};
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 

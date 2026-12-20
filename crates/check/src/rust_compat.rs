@@ -29,3 +29,334 @@ pub fn common_prefix(expected: &[u8], actual: &[u8]) -> usize {
     }
     offset
 }
+
+/// Search in ascending order and return the case count as the success sentinel.
+pub fn first_failure<F: Fn(u32) -> bool>(cases: u32, property: &F) -> u32 {
+    let mut case = 0;
+    while case < cases {
+        if !property(case) {
+            return case;
+        }
+        case += 1;
+    }
+    case
+}
+
+fn distance_value(original: u64, target: u64, distance: u64) -> u64 {
+    if original < target {
+        target - distance
+    } else {
+        target + distance
+    }
+}
+
+/// Retain a failing value and search toward the target while the budget lasts.
+pub fn shrink_integer<F: Fn(u64) -> bool>(
+    original: u64,
+    target: u64,
+    limit: u32,
+    property: &F,
+) -> (u64, u32) {
+    if original == target || limit == 0 {
+        return (original, 0);
+    }
+    if !property(target) {
+        return (target, 1);
+    }
+
+    let mut attempts = 1;
+    let mut passing = 0;
+    let mut failing = original.abs_diff(target);
+    while attempts < limit && failing - passing > 1 {
+        let middle = shrink_midpoint(passing, failing);
+        let candidate = distance_value(original, target, middle);
+        attempts += 1;
+        if property(candidate) {
+            passing = middle;
+        } else {
+            failing = middle;
+        }
+    }
+    (distance_value(original, target, failing), attempts)
+}
+
+const STEP: u64 = 0x9e3779b97f4a7c15;
+
+fn mix(bits: u64) -> u64 {
+    let a = (bits ^ (bits >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    let b = (a ^ (a >> 27)).wrapping_mul(0x94d049bb133111eb);
+    b ^ (b >> 31)
+}
+
+pub fn case_seed(seed: u64, case: u32) -> u64 {
+    mix(seed.wrapping_add(STEP.wrapping_mul(case as u64)))
+}
+
+fn case_len(seed: u64, case: u32, cap: u16) -> usize {
+    if case == 0 {
+        return 0;
+    }
+    if case == 1 {
+        return cap as usize;
+    }
+    bounded_draw(
+        mix(case_seed(seed, case).wrapping_add(STEP)),
+        cap as u64 + 1,
+    ) as usize
+}
+
+fn byte_at(seed: u64, case: u32, index: usize) -> u8 {
+    let step_number = index as u64 + if case == 1 { 1 } else { 2 };
+    let word = case_seed(seed, case).wrapping_add(STEP.wrapping_mul(step_number));
+    (mix(word) % 256) as u8
+}
+
+pub fn generate_bytes(seed: u64, case: u32, cap: u16, printable: bool) -> Vec<u8> {
+    let count = case_len(seed, case, cap);
+    let alphabet = if printable { 95u64 } else { 256u64 };
+    let mut bytes = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        bytes.push(bounded_draw(byte_at(seed, case, index) as u64, alphabet) as u8);
+        index += 1;
+    }
+    bytes
+}
+
+/// Try deletions and smaller bytes, keeping only inputs that fail.
+pub fn shrink_bytes<F: Fn(&[u8]) -> bool>(
+    original: &[u8],
+    limit: u32,
+    property: &F,
+) -> (Vec<u8>, u32) {
+    let mut bytes = original.to_vec();
+    let mut candidate = Vec::new();
+    let mut attempts = 0;
+
+    'search: while attempts < limit {
+        let mut chunk = bytes.len();
+        while chunk > 0 {
+            let mut start = 0;
+            while start < bytes.len() {
+                if attempts == limit {
+                    break 'search;
+                }
+                let end = cut_end(start, bytes.len(), chunk);
+                candidate.clear();
+                candidate.extend_from_slice(&bytes[..start]);
+                candidate.extend_from_slice(&bytes[end..]);
+                attempts += 1;
+                if !property(candidate.as_slice()) {
+                    std::mem::swap(&mut bytes, &mut candidate);
+                    continue 'search;
+                }
+                start = end;
+            }
+            chunk /= 2;
+        }
+
+        let mut index = 0;
+        while index < bytes.len() {
+            let previous = bytes[index];
+            let mut smaller = 0;
+            while smaller < previous {
+                if attempts == limit {
+                    break 'search;
+                }
+                candidate.clear();
+                candidate.extend_from_slice(&bytes[..index]);
+                candidate.push(smaller);
+                candidate.extend_from_slice(&bytes[index + 1..]);
+                attempts += 1;
+                if !property(candidate.as_slice()) {
+                    std::mem::swap(&mut bytes, &mut candidate);
+                    continue 'search;
+                }
+                smaller += 1;
+            }
+            index += 1;
+        }
+
+        break;
+    }
+
+    (bytes, attempts)
+}
+
+pub fn ordered_case(seed: u64, case: u32, min: u64, max: u64, target: u64) -> u64 {
+    if min > max || case == 0 {
+        return min;
+    }
+    if case == 1 {
+        return max;
+    }
+    if case == 2 && min < target && target < max {
+        return target;
+    }
+    let draw = case_seed(seed, case);
+    let span = max - min;
+    if span == u64::MAX {
+        return draw;
+    }
+    min + bounded_draw(draw, span + 1)
+}
+
+/// Property execution over the exact seeded byte corpus.
+pub fn run_bytes<F: Fn(&[u8]) -> bool>(
+    seed: u64,
+    cases: u32,
+    cap: u16,
+    printable: bool,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, Vec<u8>, Vec<u8>, u32)> {
+    let case = first_failure(cases, &|i: u32| -> bool {
+        let input = generate_bytes(seed, i, cap, printable);
+        property(input.as_slice())
+    });
+    if case == cases {
+        return None;
+    }
+    let original = generate_bytes(seed, case, cap, printable);
+    let (shrunk, attempts) = shrink_bytes(original.as_slice(), limit, property);
+    Some((case, original, shrunk, attempts))
+}
+
+/// Property execution over the exact seeded ordered integer corpus.
+pub fn run_integer<F: Fn(u64) -> bool>(
+    seed: u64,
+    cases: u32,
+    low: u64,
+    high: u64,
+    target: u64,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, u64, u64, u32)> {
+    let case = first_failure(cases, &|i: u32| -> bool {
+        property(ordered_case(seed, i, low, high, target))
+    });
+    if case == cases {
+        return None;
+    }
+    let original = ordered_case(seed, case, low, high, target);
+    let (shrunk, attempts) = shrink_integer(original, target, limit, property);
+    Some((case, original, shrunk, attempts))
+}
+
+pub fn render_text(indices: &[u8]) -> String {
+    let mut output = String::new();
+    let mut index = 0;
+    while index < indices.len() {
+        output.push(char::from(32 + indices[index] % 95));
+        index += 1;
+    }
+    output
+}
+
+pub fn run_text<F: Fn(&str) -> bool>(
+    seed: u64,
+    cases: u32,
+    cap: u16,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, String, String, u32, Vec<u8>)> {
+    let result = run_bytes(seed, cases, cap, true, limit, &|indices: &[u8]| -> bool {
+        let text = render_text(indices);
+        property(text.as_str())
+    });
+    let (case, original, shrunk, attempts) = result?;
+    Some((
+        case,
+        render_text(original.as_slice()),
+        render_text(shrunk.as_slice()),
+        attempts,
+        shrunk,
+    ))
+}
+
+fn encode_signed(value: i64) -> u64 {
+    (value as i128 + 9223372036854775808i128) as u64
+}
+
+fn decode_signed(word: u64) -> i64 {
+    (word as i128 - 9223372036854775808i128) as i64
+}
+
+fn signed_bounds(low: i64, high: i64) -> (u64, u64, u64) {
+    let target = if low > 0 {
+        low
+    } else if high < 0 {
+        high
+    } else {
+        0
+    };
+    (
+        encode_signed(low),
+        encode_signed(high),
+        encode_signed(target),
+    )
+}
+
+pub fn replay_signed(seed: u64, cases: u32, case: u32, low: i64, high: i64) -> Option<i64> {
+    if case >= cases {
+        return None;
+    }
+    let (first, last, target) = signed_bounds(low, high);
+    Some(decode_signed(ordered_case(seed, case, first, last, target)))
+}
+
+pub fn run_signed<F: Fn(i64) -> bool>(
+    seed: u64,
+    cases: u32,
+    low: i64,
+    high: i64,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, i64, i64, u32)> {
+    let (first, last, target) = signed_bounds(low, high);
+    let run = run_integer(
+        seed,
+        cases,
+        first,
+        last,
+        target,
+        limit,
+        &|word: u64| -> bool { property(decode_signed(word)) },
+    );
+    let (case, original, shrunk, attempts) = run?;
+    Some((
+        case,
+        decode_signed(original),
+        decode_signed(shrunk),
+        attempts,
+    ))
+}
+
+pub fn replay_bytes(seed: u64, cases: u32, case: u32, cap: u16) -> Option<Vec<u8>> {
+    if case >= cases {
+        return None;
+    }
+    Some(generate_bytes(seed, case, cap, false))
+}
+
+pub fn replay_integer(
+    seed: u64,
+    cases: u32,
+    case: u32,
+    low: u64,
+    high: u64,
+    target: u64,
+) -> Option<u64> {
+    if case >= cases {
+        return None;
+    }
+    Some(ordered_case(seed, case, low, high, target))
+}
+
+pub fn replay_text(seed: u64, cases: u32, case: u32, cap: u16) -> Option<String> {
+    if case >= cases {
+        return None;
+    }
+    let indices = generate_bytes(seed, case, cap, true);
+    Some(render_text(indices.as_slice()))
+}

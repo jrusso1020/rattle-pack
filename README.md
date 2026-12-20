@@ -1,44 +1,33 @@
 # Rattle Pack
 
-Find a byte-stream bug, shrink the input, and replay it without opening a socket.
+Build a small HTTP service backed by PostgreSQL, or track down a lost byte in a streaming protocol. Five independent libraries for [Rattle](https://github.com/anthropics/rattle) provide the pieces. Each depends only on the standard library and has a stable Rust compatibility build.
 
-Three independent libraries for [Rattle](https://github.com/anthropics/rattle), with functional contracts on the operations that compare, transfer, and frame bytes. They also run on stable Rust. Each uses only the standard library.
+## See it work
 
-| Library | What it gives you | Example |
+| Start here | What to look for | Run from the repository root |
 | --- | --- | --- |
-| [pack_check](crates/check) | First-difference diagnostics, byte, integer and printable text generators, replay and shrinking | [Reduce a failure to two bytes](crates/check/examples/shrink.rs) |
-| [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and schedule minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
-| [pack_frame](crates/frame) | An incremental decoder for four-byte big-endian length prefixes with a payload limit | [Read across three fragments](crates/frame/examples/fragments.rs) |
-
-## Run the demo
-
-A successful `write` can leave bytes unsent. Our [demo](demo/src/main.rs) gives the writer five bytes of space. A four-byte header fits. What happens when the payload needs two bytes?
+| [Notes service](examples/notes) | Follow a request through validation, a bound SQL query and a response. Verify storage independently and see what happens when the database stops. | `scripts/showcase notes` |
+| [Stream lab](examples/stream-lab) | Shrink a 256-byte failure to two bytes, replay it in another process and test the repair across 115,200 combinations. Then exercise HTTP with the same tools. | `scripts/showcase lab` |
 
 ```sh
 git clone https://github.com/jrusso1020/rattle-pack.git
 cd rattle-pack
-scripts/rattle demo
+scripts/showcase
 ```
 
-Use [rattle-run on x86-64 Linux](docs/verification.md), or run the same demo on a Mac with `cargo run --offline -p pack-demo`.
+This runs both [examples](examples) with proof checking. It needs Docker with Linux amd64 and AVX2 support, Bash, curl, tar, zstd and a SHA-256 utility. Allow several GB for the pinned [community compiler and library evidence](docs/verification.md#rattle-on-linux) (882 MiB download) and container images. PostgreSQL runs on isolated loopback with synthetic data and no published ports. The script removes the containers on exit.
 
-```text
-FOUND   seed 42 case 1 reduced 256 bytes to [0, 0] and [1, 1, 0] to [0]
-WITNESS v1/0/0/0
-REPLAY  wrote 5 of 6 bytes. Missing byte at offset 5. TruncatedPayload.
-FIXED   write_all preserved both frames in 512 cases x 225 schedule pairs.
-LIMIT   rejected a 257-byte claim at the header. Limit is 256.
-```
+For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`. Replay the failure with `cargo run --offline -p pack-demo -- --replay v1/0/0/0`. Use the Rattle path above for proof checking.
 
-The two interruptions turn out to be irrelevant. One short write loses the last byte of a two-byte payload. Replay that case in a fresh process with the printed witness.
+## Pick a library
 
-```sh
-cargo run --offline -p pack-demo -- --replay v1/0/0/0
-```
-
-The demo's `v1` format stores write IDs followed by decimal payload bytes. ID `0` accepts up to five bytes and ID `1` interrupts. Exit status 0 confirms the bug and the repair, 1 means the witness no longer fails, and 2 means invalid input. Witnesses contain the actual payload. Use synthetic data before sharing one.
-
-The repair uses `write_all`. For each of 512 payload cases, the demo checks all 15 write schedules against all 15 read schedules through length three. Each side can interrupt or limit a transfer. The test checks that both the original message and a following empty message arrive intact.
+| Library | What it gives you | Smallest example |
+| --- | --- | --- |
+| [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
+| [pack_repo](crates/repo) | Parameterized, single-row PostgreSQL queries on isolated loopback | [Bind a text value](crates/repo/examples/parameter.rs) |
+| [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
+| [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
+| [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
 
 ## Write a property
 
@@ -88,23 +77,18 @@ Add just the targets you use to your Rattle rule's `deps` alongside `@rattle//li
 "@rattle_pack//crates/check:pack_check",
 "@rattle_pack//crates/iotest:pack_iotest",
 "@rattle_pack//crates/frame:pack_frame",
+"@rattle_pack//crates/http:pack_http",
+"@rattle_pack//crates/repo:pack_repo",
 ```
 
-For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [demo manifest](demo/Cargo.toml) for all three.
+For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [Notes manifest](examples/notes/Cargo.toml) for a consumer that uses just HTTP and PostgreSQL.
 
-## Check the contracts
+## What is proved?
 
-The libraries call the functions specified in their own `verified.rt` files. The [proof coverage table](docs/verification.md#functional-coverage) links the contracts, explains the preconditions and lists what still depends on tests.
+The [proof coverage table](docs/verification.md#functional-coverage) separates theorems from executable checks. For example, the frame decoder produces the same state and messages for any partition of the same bytes. The search proofs give local guarantees under callback contracts and attempt budgets. HTTP and PostgreSQL have proofs for specific wire operations. The service as a whole is integration-tested.
 
-| Command | Checks |
-| --- | --- |
-| `scripts/rattle` | Four proof-enabled Rattle programs, replay and five negative controls |
-| `scripts/rattle contract` | Reject early comparison, missing copy, duplicate byte, swapped endianness and incorrect accounting |
-| `scripts/check` | Generated Rust source, formatting, Clippy, unit tests, examples and replay |
-| [Bazel tests](docs/verification.md#separate-crates) | Each package's native tests and a consumer built from the example above |
+Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for the Rattle examples, deliberate proof failures and the database round trip. The [Bazel gate](docs/verification.md#separate-crates) also builds separate packages and runs the property above in a fresh consumer.
 
-## Scope
+This is an independent research preview. Use trusted programs and disposable environments only. The HTTP subset and local trust-only adapter are unsuitable for production.
 
-Experimental and independent of Anthropic and Open Rattle. The proofs cover specific operations. The public decoder loop, arbitrary predicates and operating-system delivery have no end-to-end correctness theorem here. Read the [verification and trust assumptions](docs/verification.md) before using results. Rattle is a research preview. Keep it away from production and untrusted programs.
-
-[MIT license](LICENSE) · [Roadmap](docs/roadmap.md)
+[MIT license](LICENSE) · [Roadmap](docs/roadmap.md) · [Data layer design](docs/database.md)

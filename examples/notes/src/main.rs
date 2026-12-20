@@ -1,0 +1,100 @@
+//! A sequential HTTP/1.1 notes service for a disposable loopback environment.
+mod model;
+
+use model::{parse_id, Changeset, Note};
+use pack_http::{encode_response, Request, RequestParser, Status};
+use pack_repo::{Error, LocalRepo};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::time::Duration;
+
+fn route(repo: &LocalRepo<'_>, request: Request) -> Result<(Status, Vec<u8>), Error> {
+    let path = request.target.as_slice();
+    let method = request.method.as_slice();
+    if method == b"POST" && path == b"/notes" {
+        let Some(change) = Changeset::cast(request.body) else {
+            return Ok((Status::BadRequest, Vec::new()));
+        };
+        let saved = Note::create(repo, change)?;
+        return Ok((Status::Created, saved.id.to_string().into_bytes()));
+    }
+    if (method == b"GET" || method == b"HEAD") && path.starts_with(b"/notes/") {
+        if let Some(id) = parse_id(&path[7..]) {
+            if let Some(note) = Note::find(repo, id)? {
+                return Ok((Status::Ok, note.body));
+            }
+        }
+    }
+    Ok((Status::NotFound, Vec::new()))
+}
+
+fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
+    let timeout = Duration::from_secs(5);
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut parser = RequestParser::new(8192, 256);
+    let mut buf = [0; 4096];
+    let mut count = 0;
+    loop {
+        let size = match stream.read(&mut buf) {
+            Ok(0) => {
+                if parser.finish().is_err() {
+                    stream.write_all(&encode_response(Status::BadRequest, b"", true, false))?;
+                }
+                return Ok(());
+            }
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let mut rest = &buf[..size];
+        while !rest.is_empty() {
+            let (used, next) = match parser.push(rest) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    return stream.write_all(&encode_response(error.status(), b"", true, false));
+                }
+            };
+            if used == 0 {
+                return Ok(());
+            }
+            rest = &rest[used..];
+            if let Some(request) = next {
+                count += 1;
+                let head = request.method.as_slice() == b"HEAD";
+                let close = request.close || count >= 16;
+                let (status, body) = match route(repo, request) {
+                    Ok(reply) => reply,
+                    Err(_) => {
+                        return stream.write_all(&encode_response(
+                            Status::InternalServerError,
+                            b"",
+                            true,
+                            head,
+                        ))
+                    }
+                };
+                stream.write_all(&encode_response(status, &body, close, head))?;
+                if close {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let repo = LocalRepo::new(5432, "pack", "pack_app").unwrap();
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+    let listener = TcpListener::bind(addr).expect("could not bind loopback");
+    println!("Ready on 127.0.0.1:8080");
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = serve(stream, &repo);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}

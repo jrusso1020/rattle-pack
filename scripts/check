@@ -2,12 +2,22 @@
 # Fast compatibility gate. All inputs are local to the checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Each library must remain usable on its own, even outside the workspace.
+cargo metadata --offline --locked --no-deps --format-version 1 | python3 -c '
+import json, sys
+from pathlib import Path
+workspace = json.load(sys.stdin)
+crates = Path(workspace["workspace_root"]) / "crates"
+for package in workspace["packages"]:
+    if Path(package["manifest_path"]).parent.parent == crates and package["dependencies"]:
+        sys.exit(package["name"] + " must build with only the standard library")
+'
 scripts/project --check
 scripts/test-rejection
 cargo fmt --all --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo test --locked --offline --workspace
-for example in shrink short_io fragments; do
+for example in shrink short_io fragments pipeline; do
   cargo run --quiet --locked --offline --example "$example"
 done
 cargo build --quiet --locked --offline -p pack-demo

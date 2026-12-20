@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Assemble one disposable crate for rattle-run, preserving package contracts.
+set -euo pipefail
+
+if (( $# < 3 )); then
+  echo 'Usage: scripts/stage DIR SOURCE PKG_NAMES...' >&2
+  exit 2
+fi
+repo=$(cd "$(dirname "$0")/.." && pwd)
+dir=$1
+source=$2
+shift 2
+case "$source" in
+  *.rs) entry=main.rs ;;
+  *.rt) entry=main.rt ;;
+  *) echo 'Stage expects a .rs or .rt entry point.' >&2; exit 2 ;;
+esac
+if [[ ! -f $source || -e $dir/src || -e $dir/specs || -e $dir/proofs ]]; then
+  echo 'Stage requires an existing source and a fresh destination.' >&2
+  exit 2
+fi
+seen=' '
+for pkg in "$@"; do
+  if [[ ! $pkg =~ ^[a-z][a-z0-9_]*$ || ! -f $repo/crates/$pkg/src/lib.rs ]]; then
+    echo "Unknown package: $pkg" >&2
+    exit 2
+  fi
+  if [[ $seen == *" $pkg "* ]]; then
+    echo "Package already selected: $pkg" >&2
+    exit 2
+  fi
+  seen+="$pkg "
+done
+
+# Match rattle-run's default crate name, since AnTT imports name that crate.
+name=$(basename "$dir")
+name=${name//[^A-Za-z0-9_]/_}
+[[ $name != [0-9]* ]] || name=_$name
+
+mkdir -p "$dir/src" "$dir/specs" "$dir/proofs/Invariants"
+cp "$source" "$dir/src/$entry"
+for peer in "$(dirname "$source")"/*.{rs,rt}; do
+  [[ -f $peer && ! $peer -ef $source && ${peer##*/} != main.rs && ${peer##*/} != main.rt ]] || continue
+  # An external package in the original binary becomes a crate-root module.
+  sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \
+    "$peer" > "$dir/src/${peer##*/}"
+done
+printf '%s\n' 'from RattleGenerated.Prelude use ThisTarget' \
+  'mod proofs ⦃this_target : ThisTarget⦄ where' \
+  'pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic' > "$dir/proofs/Lib.antt"
+printf '%s\n' 'from RattleGenerated.Prelude use ThisTarget' \
+  'mod invariants ⦃this_target : ThisTarget⦄ where' > "$dir/proofs/Invariants.antt"
+touch "$dir/specs/Lib.antt"
+
+stage_logic() {
+  local source_file=$1 staged_file=$2
+  mkdir -p "$(dirname "$staged_file")"
+  sed -E -e "s/Rattle\.pack_$pkg\.specs/Rattle.$name.specs.$namespace/g" \
+    -e "s/Rattle\.pack_$pkg\.crate\.proofs/Rattle.$name.crate.proofs.$namespace/g" \
+    -e "s/Rattle\.pack_$pkg\./Rattle.$name./g" \
+    -e "s/verified-/pack_$pkg-verified-/g" \
+    -e "s/(^|[^[:alnum:]_-])default_tactic/\1pack_$pkg-default_tactic/g" \
+    -e "s/^mod proofs /mod $namespace /" \
+    -e "s/^mod invariants /mod $namespace /" \
+    "$source_file" > "$staged_file"
+}
+
+for pkg in "$@"; do
+  package="$repo/crates/$pkg"
+  namespace=Package_$pkg
+  cp -R "$package/src" "$dir/src/pack_$pkg"
+  mv "$dir/src/pack_$pkg/lib.rs" "$dir/src/pack_$pkg.rs"
+  printf '\nmod pack_%s;\n' "$pkg" >> "$dir/src/$entry"
+
+  if [[ -f $package/specs/Lib.antt ]]; then
+    specs="$dir/specs/$namespace.antt"
+    stage_logic "$package/specs/Lib.antt" "$specs"
+    while IFS= read -r -d '' file; do
+      relative=${file#"$package/specs/"}
+      [[ $relative == Lib.antt ]] || stage_logic "$file" "$dir/specs/$namespace/$relative"
+    done < <(find "$package/specs" -type f -name '*.antt' -print0)
+    printf 'pub mod %s\npub from %s use *\n' "$namespace" "$namespace" >> "$dir/specs/Lib.antt"
+    # A module alias is separate from the declarations exported by use *.
+    while IFS= read -r alias; do
+      grep -Fqx -- "$alias" "$dir/specs/Lib.antt" ||
+        printf '%s\n' "$alias" >> "$dir/specs/Lib.antt"
+    done < <(sed -n '/^pub use /p' "$specs")
+  fi
+
+  if [[ -f $package/proofs/Lib.antt ]]; then
+    stage_logic "$package/proofs/Lib.antt" "$dir/proofs/$namespace.antt"
+    printf 'pub mod %s\npub from %s use *\n' "$namespace" "$namespace" >> "$dir/proofs/Lib.antt"
+  fi
+  if [[ -f $package/proofs/Invariants.antt ]]; then
+    stage_logic "$package/proofs/Invariants.antt" "$dir/proofs/Invariants/$namespace.antt"
+    printf 'pub mod %s\npub from %s use *\n' "$namespace" "$namespace" >> "$dir/proofs/Invariants.antt"
+  fi
+done

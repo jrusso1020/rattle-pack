@@ -1,0 +1,45 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from native.List use take, drop
+from std.List use List, ◌++◌
+from std.Bool use Bool, false
+from std.Path use ◌≡◌
+pub from Rattle.core.specs.Sequences.Search use Computes
+
+from Prim.Native.Nat use ◌≤◌, ◌-◌
+from native.List use length, get_elem?
+pub from native.List use replicate
+from std.List use [], ◌∷◌
+from std.Bool use true
+from std.Option use some as Some
+from std.Logic use ◌⊎◌
+abbrev pub without : List ℕ → ℕ → List ℕ
+without xs i = take i xs ++ drop (i + 1) xs
+
+pub data Reduced (start : List ℕ) : List ℕ → Type 0 where
+    unchanged : Reduced start start
+    removed : (xs : List ℕ) (i : ℕ) → Reduced start xs → Reduced start (without xs i)
+
+abbrev pub Checked : (List ℕ → Bool) → List ℕ → ℕ → Type 0
+Checked test xs n = (i : ℕ) → i < n → test (without xs i) ≡ false
+
+
+-- Carry through the exhausted suffix to the rightmost digit that can increase.
+abbrev pub Full : List ℕ → ℕ → ℕ → Type 0
+Full xs radix start = (i x : ℕ) → start ≤ i → i < length xs →
+    get_elem? xs i ≡ Some x → radix ≤ x + 1
+
+abbrev pub Next : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Next xs radix bound ys =
+    ((i : ℕ) × (x : ℕ) × (i < length xs) × (get_elem? xs i ≡ Some x) × (x + 1 < radix)
+      × Full xs radix (i + 1)
+      × (ys ≡ (take i xs ++ [ x + 1 ]) ++ replicate (length xs - (i + 1)) 0))
+    ⊎ (Full xs radix 0 × (length xs < bound) × (0 < radix)
+      × (ys ≡ replicate (length xs + 1) 0))
+
+abbrev pub Last : List ℕ → ℕ → ℕ → Type 0
+Last xs radix bound = Full xs radix 0 × (bound ≤ length xs ⊎ radix ≡ 0)
+
+abbrev pub Mapped : {A : Type 0} → List ℕ → List A → List A → Type 0
+Mapped ids alphabet values =
+    (i id : ℕ) → i < length values → get_elem? ids i ≡ Some id →
+      (id < length alphabet) × (get_elem? values i ≡ get_elem? alphabet id)

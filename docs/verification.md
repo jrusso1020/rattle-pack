@@ -8,13 +8,21 @@ Each package calls functions with AnTT postconditions in its own Rattle module. 
 
 | Package and source | Functional contract | Behavior checked by examples and tests |
 | --- | --- | --- |
-| [pack_check](../crates/check/src/verified.rt) | The longest equal prefix fits both inputs, agrees byte for byte and ends at a mismatch or an input boundary. For a positive bound, the draw is the exact remainder. A valid chunk advances within the input. The midpoint stays in the active half-open interval. | Assembly of the report, corpus order, signed range conversion, text generation, replay, predicate calls and budgets |
-| [pack_iotest](../crates/iotest/src/verified.rt) | A read copies exactly the smallest permitted count, leaves the target tail intact and consumes only that prefix. A write appends the exact accepted prefix. Removing a valid schedule index returns its old ID and concatenates the exact two remaining slices. | Enumerating the entire bounded space, seeking a smaller failure, advancing scripts and recovering after errors |
-| [pack_frame](../crates/frame/src/verified.rt) | The encoder accepts exactly in-limit lengths and returns the four-byte big-endian length followed by the original bytes. A header step updates the base-256 prefix, checks the completed length and resets the header. With positive remaining length, a payload step consumes one byte and emits exactly at completion, preserving previous outputs. | The public loop's dispatch across arbitrary chunks, empty-frame handling, sticky rejection, EOF classification and complete round trips |
+| [pack_check](../crates/check/src/verified.rt) | Longest equal prefix, exact seeded case and replay for bytes, printable ASCII, unsigned and signed integers. Search returns the first failing case or every case passed. The original and reduced value fail. Attempts stay within budget. Signed conversion has a checked inverse. | Public report construction, capture of the diagnostic, concrete user predicates and compatibility with saved vectors |
+| [pack_iotest](../crates/iotest/src/verified.rt) | Exact prefix transfer and remaining bytes. The schedule cursor starts empty and advances by the exact length-major lexicographic successor or exhausts. Replay returns the mapped sequence or rejects an invalid ID. Minimization preserves failure by deletions and rules out each further single deletion. | Script consumption, handling zero progress, recovery after errors, composition with standard I/O helpers |
+| [pack_frame](../crates/frame/src/verified.rt) | Exact length-prefixed encoding. The public decoder loop implements a byte-by-byte specification including output, state, rejection and EOF. Arbitrary finite chunk partitions have the same final state, messages and EOF result as concatenation. | Concrete round trips, transport delivery, interaction with scripted failures |
+| [pack_http](../crates/http/src/verified.rt) | Bounded decimal accumulation and exact consumption and appending of a body prefix | [HTTP grammar](../crates/http), fragmentation and pipeline boundaries, response encoding, reference comparison |
+| [pack_repo](../crates/repo/src/verified.rt) | Decoding bounded message lengths and appending the exact counted parameter bytes in a Bind message | Session state, result decoding, SQL execution, server behavior and database persistence |
 
-The [comparison invariant](../crates/check/proofs/Invariants.antt) records equality up to the current offset and decreases the distance to the comparison limit. The frame [specification](../crates/frame/specs/Lib.antt) defines a prefix step modulo 2³² and imports the standard big-endian representation. No package adds axioms. The separate [accounting example](../contracts/src/main.rt) remains a small tutorial.
+### Search and decoder assumptions
 
-A verdict for a Rust-dialect wrapper does not establish all of its functional behavior. Runtime assertions can still panic. The 115,200 repaired cases are a finite regression test. No general theorem here establishes that an arbitrary property is true, a failure is globally minimal, every possible stream round-trips, or a network delivers data.
+The [search contracts](../crates/check/specs/Check.antt) describe the callback through its postcondition. To interpret a reported pass or failure as a property of the input, supply a deterministic, terminating callback whose contract describes that property. A weak callback specification gives a weak guarantee. The [schedule minimizer](../crates/iotest/src/verified.rt) requires a stable predicate across reachable callback states. The schedule predicate returns true for a failure. The property checker returns false for a failure.
+
+When byte or printable text shrinking finishes with attempts left, each single deletion and each smaller value at one position passes. Integer shrinking with budget left reaches the target or has a passing immediate neighbor toward it. These are local guarantees. A budget cutoff can leave more reductions available. No result establishes a global minimum or correctness of an arbitrary property outside the generated cases.
+
+The [decoder specification](../crates/frame/specs/Lib.antt) defines a separate step and scan, the append law and the partition theorem. [Loop invariants](../crates/frame/proofs/Invariants.antt) connect that scan to the actual unread suffix. Rejection is absorbing. The theorem covers partitioning a fixed byte stream. Whether the sender delivered those bytes is outside its scope.
+
+No package adds axioms. The [accounting example](../contracts/src/main.rt) remains a small tutorial. The [stream lab](../examples/stream-lab) and [database service](../examples/notes) are regression checks, including 115,200 repaired cases and a real PostgreSQL round trip. Runtime assertions may still panic.
 
 ## Rattle on Linux
 
@@ -32,9 +40,11 @@ scripts/rattle
 )
 ```
 
-The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the four demos and negative controls in a network-disabled container. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the examples and negative controls in a network-disabled build container, then checks the database service on private loopback. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
 
-`scripts/rattle examples` runs the individual examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The staging script qualifies the checker's invariant names for that module layout and uses the checker's default tactic when all packages are linked. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
+`scripts/rattle examples` runs the four in-memory library examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The [staging script](../scripts/stage) qualifies each package’s proof names and specification imports for that layout. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
+
+Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include both the parameter example and Notes against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker.
 
 ## Negative proof test
 
@@ -47,9 +57,17 @@ Each control starts from a clean, proved program. The script edits one line at a
 | Changed code | Required failure |
 | --- | --- |
 | Stop comparison at offset zero | Maximality of the common prefix |
+| Report exhaustion at the first failure | Every earlier case passed |
+| End byte shrinking before checking smaller values | Local stopping criterion |
+| Return the passing end of the integer search | Failure preservation |
+| Accept an out-of-range schedule digit | Valid carry |
+| Keep a deletion when the candidate passes | Minimizer invariant |
 | Skip the read copy | Exact destination contents |
 | Append a payload byte twice | Partial payload contents |
 | Write a little-endian length | Exact encoded wire bytes |
+| Discard a decoder chunk suffix | Decoder loop agrees with the scan |
+| Drop the HTTP body prefix | Exact appended bytes |
+| Omit a PostgreSQL parameter value | Complete Bind field |
 | Ignore the accepted count | Remaining-byte accounting |
 
 For your own trusted program, supply a crate directory with `src/main.rt`, an alternative main file and the exact goal identifier printed in the compiler's suggested import.
@@ -66,7 +84,8 @@ For development with [Bazel 9.3.1 and upstream's build instructions](https://git
 
 ```sh
 bazel test --override_module=rattle="$RATTLE" --test_output=errors //crates/...
-bazel run --override_module=rattle="$RATTLE" //demo:demo
+bazel build --override_module=rattle="$RATTLE" //examples/notes:notes
+bazel run --override_module=rattle="$RATTLE" //examples/stream-lab:demo
 bazel run --override_module=rattle="$RATTLE" //contracts:accounting
 ```
 

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Smoke test the real server with disposable PostgreSQL on a private loopback.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+client= db= app= sample=
+cleanup() {
+  for id in "$sample" "$app" "$db" "$client"; do
+    if [[ -n $id ]]; then docker rm -fv "$id" >/dev/null || true; fi
+  done
+  rm -r -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+if (( $# == 0 )); then
+  scripts/rattle server "$tmp/notes"
+elif (( $# <= 2 )) && [[ -f $1 ]]; then
+  cp "$1" "$tmp/notes"
+else
+  echo "Usage: scripts/notes [path-to-linux-amd64-server [parameter-example]]" >&2
+  exit 2
+fi
+chmod 755 "$tmp/notes"
+
+# No container publishes a port. The database is never on the host network.
+python=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+postgres=postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+base=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+isolate=(--platform linux/amd64 --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
+client=$(docker run -d "${isolate[@]}" --network none "$python" sleep 900)
+db=$(docker run -d --platform linux/amd64 --network "container:$client" \
+  --tmpfs /var/lib/postgresql/data -e POSTGRES_DB=pack -e POSTGRES_HOST_AUTH_METHOD=trust \
+  "$postgres" -c listen_addresses=127.0.0.1)
+for ((i=0; i<90; i++)); do
+  if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d pack >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+sql() { docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres -d pack "$@"; }
+sql <examples/notes/migrations/001_notes.sql
+if (( $# == 2 )); then
+  cp "$2" "$tmp/parameter"
+  chmod 755 "$tmp/parameter"
+  sample=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/parameter)
+  docker cp "$tmp/parameter" "$sample:/tmp/parameter"
+  docker start -a "$sample"
+  [[ $(docker inspect -f '{{.State.ExitCode}}' "$sample") == 0 ]]
+fi
+app=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/notes)
+docker cp "$tmp/notes" "$app:/tmp/notes"
+docker start "$app" >/dev/null
+docker exec -i "$client" python - <<'PY'
+import socket, time
+for _ in range(60):
+    try:
+        with socket.create_connection(("127.0.0.1", 8080), timeout=1):
+            break
+    except OSError:
+        time.sleep(.25)
+else:
+    raise SystemExit("server did not bind loopback")
+PY
+docker exec -i "$client" python - <scripts/test-server.py
+rows=$(sql -At <<'SQL'
+SELECT count(*) = 2 AND
+  bool_and(CASE id WHEN 1 THEN body = 'Ada''s note; $1'
+                   WHEN 2 THEN body = repeat('x', 256) ELSE false END)
+FROM public.notes;
+SQL
+)
+[[ $rows == t ]] || { echo 'Stored rows do not match HTTP responses.' >&2; exit 1; }
+echo 'PostgreSQL independently confirmed both records.'
+docker stop -t 10 "$db" >/dev/null
+docker exec -i "$client" python - --offline-db <scripts/test-server.py

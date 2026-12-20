@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_frame.crate.given use verified-impl-Decoder-push-given
+from Rattle.pack_frame.specs use scan
+from std.Path use ◌≡◌
+
+abbrev pub verified-impl-Decoder-push {𝓁} : verified-impl-Decoder-push-given {𝓁, _}
+verified-impl-Decoder-push = record {
+  loop-self = λ now.
+    scan now.rest.now (now.self.old, now.frames.old) ≡ scan now.args.chunk.now (now.args.self.old, now.args.frames.old);
+}

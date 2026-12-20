@@ -1,6 +1,80 @@
-from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌%◌
+from Rattle.pack_frame.types use verified-Decoder as Decoder, verified-FrameError as FrameError
+from RattleGenerated.Prelude use ℕ, Result, Err, Ok, ◌*◌, ◌+◌, ◌-◌, ◌%◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 pub use Rattle.core.specs.Numbers.Bits as bits
 
 abbrev pub next_byte : ℕ → ℕ → ℕ
 next_byte prefix byte = (256 * prefix + byte) % 4294967296
+
+abbrev pub initial : ℕ → Decoder
+initial limit = record {
+  max_payload = limit; header = 0; header_bytes = 0; remaining = 0; payload = []; rejected = false;
+}
+
+abbrev pub Observation : Type 0
+Observation = Decoder × List (List ℕ)
+
+-- The byte stream's abstract transition. Output already owned by the caller is
+-- part of the observation so exact append and error preservation are visible.
+abbrev pub step : ℕ → Observation → Observation
+step byte (old, frames) =
+  let size = next_byte old.header byte in
+  let pending = old.payload ++ [ byte ] in
+  let cleared = record old { header = 0; header_bytes = 0 } in
+  cond old.rejected (old, frames)
+    (cond (ltb 0 old.remaining)
+      (cond (eqb old.remaining 1)
+        (record old { remaining = 0; payload = [] }, frames ++ [ pending ])
+        (record old { remaining = old.remaining - 1; payload = pending }, frames))
+      (cond (ltb old.header_bytes 3)
+        (record old { header = size; header_bytes = old.header_bytes + 1 }, frames)
+        (cond (leb size old.max_payload)
+          (cond (eqb size 0)
+            (record cleared { remaining = 0; payload = [] }, frames ++ [ old.payload ])
+            (record cleared { remaining = size }, frames))
+          (record cleared { rejected = true }, frames))))
+
+abbrev pub scan : List ℕ → Observation → Observation
+scan [] before = before
+scan (byte ∷ rest) before = scan rest (step byte before)
+
+-- Folding a concatenation is folding the second segment from the full
+-- observation produced by the first. Empty input is the induction base.
+pub scan_append : (first rest : List ℕ) (before : Observation)
+  → scan (first ++ rest) before ≡ scan rest (scan first before)
+scan_append [] _ _ = refl
+scan_append (byte ∷ more) rest before = scan_append more rest (step byte before)
+
+abbrev pub concatenate : List (List ℕ) → List ℕ
+concatenate [] = []
+concatenate (chunk ∷ rest) = chunk ++ concatenate rest
+
+abbrev pub scan_chunks : List (List ℕ) → Observation → Observation
+scan_chunks [] before = before
+scan_chunks (chunk ∷ rest) before = scan_chunks rest (scan chunk before)
+
+pub scan_partition : (chunks : List (List ℕ)) (before : Observation)
+  → scan (concatenate chunks) before ≡ scan_chunks chunks before
+scan_partition [] _ = refl
+scan_partition (chunk ∷ rest) before =
+  scan_append chunk (concatenate rest) before ∙ scan_partition rest (scan chunk before)
+
+pub scan_rejected : (bytes : List ℕ) (before : Observation) → before.0.rejected ≡ true
+  → scan bytes before ≡ before
+scan_rejected [] _ _ = refl
+scan_rejected (byte ∷ rest) before rejected =
+  let stopped : step byte before ≡ before = grind_qf only rejected in
+  ap (scan rest) stopped ∙ scan_rejected rest before rejected
+
+abbrev pub push_result : Decoder → Result Unit FrameError
+push_result state = cond state.rejected (Err FrameError.TooLarge) (Ok tt)
+
+abbrev pub eof : Decoder → Result Unit FrameError
+eof state =
+  cond state.rejected (Err FrameError.TooLarge)
+    (cond (ltb 0 state.remaining) (Err FrameError.TruncatedPayload)
+      (cond (ltb 0 state.header_bytes) (Err FrameError.TruncatedHeader) (Ok tt)))

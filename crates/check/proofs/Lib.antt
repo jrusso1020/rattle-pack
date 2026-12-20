@@ -1,4 +1,7 @@
-from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 
-pub ruleset default_tactic = (auto, take_next)
+from Rattle.pack_check.specs.Check use ascii_step, bytes_step
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+
+pub ruleset default_tactic = (with_elements, with_exact_clones, take_next, bytes_step, ascii_step, encode_ascii)

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Check the disposable note service over its loopback HTTP socket."""
+
+import argparse
+from contextlib import contextmanager
+import socket
+import time
+
+
+ADDRESS = ("127.0.0.1", 8080)
+FIRST_NOTE = b"Ada's note; $1"
+SECOND_NOTE = b"x" * 256
+
+
+@contextmanager
+def connect():
+    with socket.create_connection(ADDRESS, timeout=5) as sock:
+        with sock.makefile("rb") as reader:
+            yield sock, reader
+
+
+def request(method, path, body=None, close=False):
+    head = b"%s %s HTTP/1.1\r\nHost: localhost\r\n" % (method, path)
+    if body is not None:
+        head += b"Content-Length: %d\r\n" % len(body)
+    if close:
+        head += b"Connection: close\r\n"
+    return head + b"\r\n" + (body or b"")
+
+
+def response(reader, expected, head_only=False):
+    line = reader.readline(1024)
+    parts = line.rstrip(b"\r\n").split(b" ", 2)
+    assert line.endswith(b"\r\n") and len(parts) == 3 and parts[0] == b"HTTP/1.1", line
+    assert parts[1] == str(expected).encode("ascii"), (expected, line)
+
+    headers = {}
+    for _ in range(20):
+        line = reader.readline(1024)
+        if line == b"\r\n":
+            break
+        assert line.endswith(b"\r\n"), line
+        name, separator, value = line[:-2].partition(b":")
+        name = name.lower()
+        assert separator and name not in headers, line
+        headers[name] = value.strip()
+    else:
+        raise AssertionError("response exceeded the expected header count")
+
+    length = headers[b"content-length"]
+    assert length.isdigit() and int(length) <= 1024, length
+    assert headers[b"x-content-type-options"] == b"nosniff", headers
+    assert headers[b"content-type"] in (
+        b"application/octet-stream",
+        b"text/plain; charset=utf-8",
+    ), headers
+    if head_only:
+        return headers, b""
+    body = reader.read(int(length))
+    assert len(body) == int(length), (length, body)
+    return headers, body
+
+
+def expect_closed(reader):
+    assert reader.read(1) == b"", "server sent extra bytes before closing"
+
+
+def call(method, path, expected, body=None):
+    with connect() as (sock, reader):
+        sock.sendall(request(method, path, body, close=True))
+        headers, result = response(reader, expected)
+        assert headers[b"connection"] == b"close"
+        expect_closed(reader)
+        return result
+
+
+def reject(wire, expected):
+    with connect() as (sock, reader):
+        sock.sendall(wire)
+        headers, _ = response(reader, expected)
+        assert headers[b"connection"] == b"close"
+        expect_closed(reader)
+
+
+def create_first_note():
+    with connect() as (sock, reader):
+        wire = request(b"POST", b"/notes", FIRST_NOTE)
+        head_end = len(wire) - len(FIRST_NOTE)
+        fragments = (
+            wire[:15],
+            wire[15 : head_end - 1],
+            wire[head_end - 1 : head_end + 5],
+            wire[head_end + 5 :],
+        )
+        for fragment in fragments:
+            sock.sendall(fragment)
+            time.sleep(0.01)
+        _, identifier = response(reader, 201)
+        assert identifier == b"1", identifier
+        print("POST /notes       201 Created, assigned id 1")
+
+        # These requests share a connection, while the socket reads each
+        # framed response separately and skips the HEAD representation bytes.
+        sock.sendall(
+            request(b"HEAD", b"/notes/1")
+            + request(b"GET", b"/notes/1")
+            + request(b"GET", b"/notes/999", close=True)
+        )
+        headers, body = response(reader, 200, head_only=True)
+        assert headers[b"content-length"] == str(len(FIRST_NOTE)).encode("ascii")
+        assert body == b""
+        assert response(reader, 200)[1] == FIRST_NOTE
+        print("GET  /notes/1     200 OK, stored text matched exactly")
+        headers, _ = response(reader, 404)
+        print("GET  /notes/999   404 Not Found on the same connection")
+        assert headers[b"connection"] == b"close"
+        expect_closed(reader)
+
+
+def check_partial_eof():
+    with connect() as (sock, reader):
+        sock.sendall(
+            b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nab"
+        )
+        sock.shutdown(socket.SHUT_WR)
+        if reader.peek(1):
+            response(reader, 400)
+        expect_closed(reader)
+
+
+def check_request_budget():
+    with connect() as (sock, reader):
+        sock.sendall(request(b"GET", b"/notes/1") * 16)
+        for _ in range(16):
+            assert response(reader, 200)[1] == FIRST_NOTE
+        expect_closed(reader)
+
+
+def check_healthy():
+    create_first_note()
+    assert call(b"GET", b"/notes/1", 200) == FIRST_NOTE
+    assert call(b"POST", b"/notes", 201, SECOND_NOTE) == b"2"
+    assert call(b"GET", b"/notes/2", 200) == SECOND_NOTE
+
+    for invalid in (b"", b"  ", b"a\x00", b"a\n", b"\x80"):
+        call(b"POST", b"/notes", 400, invalid)
+    call(b"PUT", b"/notes/1", 404)
+    call(b"GET", b"/missing", 404)
+
+    reject(
+        b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 257\r\n\r\n",
+        413,
+    )
+    reject(
+        b"POST /notes HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+        400,
+    )
+    reject(
+        b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+        400,
+    )
+    reject(
+        b"POST /notes HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n",
+        417,
+    )
+
+    beginning = b"GET /notes/1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Padding: "
+    ending = b"\r\n\r\n"
+    padding = b"z" * (8192 - len(beginning) - len(ending))
+    with connect() as (sock, reader):
+        sock.sendall(beginning + padding + ending)
+        assert response(reader, 200)[1] == FIRST_NOTE
+        expect_closed(reader)
+    reject(beginning + padding + b"z" + ending[:-1], 431)
+
+    check_partial_eof()
+    call(b"GET", b"/notes/3", 404)
+    check_request_budget()
+    print("HTTP note service passed loopback acceptance checks.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline-db", action="store_true")
+    if parser.parse_args().offline_db:
+        call(b"GET", b"/notes/1", 500)
+        print("Unavailable database returned a framed 500 response.")
+    else:
+        check_healthy()
+
+
+if __name__ == "__main__":
+    main()

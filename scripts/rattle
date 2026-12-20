@@ -7,32 +7,12 @@ work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 export XDG_CACHE_HOME="$work/cache"
 
-# rattle-run accepts a single crate. Stage unchanged library sources as
-# sibling modules. Bazel users can depend on the separate library targets.
+# Build the same libraries as modules for the single-crate preview compiler.
 run_example() {
-  local name=$1 source=$2 pkg
+  local name=$1 source=$2
   shift 2
   local dir="$work/$name"
-  mkdir -p "$dir/src" "$dir/proofs"
-  cp "$source" "$dir/src/main.rs"
-  for pkg in "$@"; do
-    cp -R "crates/$pkg/src" "$dir/src/pack_$pkg"
-    mv "$dir/src/pack_$pkg/lib.rs" "$dir/src/pack_$pkg.rs"
-    printf '\nmod pack_%s;\n' "$pkg" >> "$dir/src/main.rs"
-    if [[ -d crates/$pkg/specs ]]; then
-      cp -R "crates/$pkg/specs" "$dir/"
-    fi
-    # The checker's loop proof refers to compiler-generated names. In a
-    # single-crate build the module name becomes part of that identifier.
-    if [[ $pkg == check || ! -f $dir/proofs/Lib.antt ]]; then
-      cp "crates/$pkg/proofs/Lib.antt" "$dir/proofs/"
-    fi
-    if [[ -f crates/$pkg/proofs/Invariants.antt ]]; then
-      sed -e "s/Rattle\.pack_$pkg\.crate/Rattle.$name.crate/g" \
-          -e "s/verified-/pack_$pkg-verified-/g" \
-          "crates/$pkg/proofs/Invariants.antt" > "$dir/proofs/Invariants.antt"
-    fi
-  done
+  scripts/stage "$dir" "$source" "$@"
   echo "Checking $name"
   if [[ $name == demo ]]; then
     rattle-run --proved --threads 3 --build-only -o "$work/client" "$dir" >/dev/null
@@ -66,13 +46,30 @@ contract() {
   echo 'Checking package contracts against deliberately broken functions'
   mutate check common_prefix-returns-then-offset-eq0-clause-maximal \
     '    while offset < common {' '    while offset < common { if offset == 0 { return offset; }'
+  mutate check first_failure-returns-then-not-property-clause-prefix \
+    '            return case;' '            return cases;'
+  mutate check shrink_bytes-returns-clause-stop \
+    '        let mut index = 0;' '        if attempts < limit { break; } let mut index = 0;'
+  mutate check shrink_integer-returns-clause-failing \
+    '    (distance_value(original, target, failing), attempts)' \
+    '    (distance_value(original, target, passing), attempts)'
   mutate iotest read_prefix-returns-clause-buffer \
     '    target.split_at_mut(count).0.copy_from_slice(prefix);' ''
+  mutate iotest minimize_schedule-loop-index-preserved \
+    '        if fails(trial.as_slice()) {' '        if !fails(trial.as_slice()) {'
+  mutate iotest carry-returns-then-add-radix \
+    '        if digit < radix && digit + 1 < radix {' '        if digit < radix && digit + 1 <= radix {'
   mutate frame push_payload_byte-returns-clause-partial \
     '    payload.push(byte);' '    payload.push(byte); payload.push(byte);'
   mutate frame encode_frame-returns \
     '    encoded.extend_from_slice(&size.to_be_bytes());' \
     '    encoded.extend_from_slice(&size.to_le_bytes());'
+  mutate frame impl-Decoder-push-loop-self-preserved \
+    '            rest = tail;' '            rest = &[];'
+  mutate http append_body-returns-clause-bytes \
+    '    body.extend_from_slice(input.split_at(count).0);' ''
+  mutate repo bind_text-returns-clause-accepted \
+    '    out.extend_from_slice(value);' ''
   echo 'Checking the remaining-byte contract'
   sed 's/^    pending - n$/    pending/' contracts/src/main.rt > "$work/ignored.rt"
   scripts/expect-rejection contracts "$work/ignored.rt" remaining-returns-goal
@@ -83,12 +80,19 @@ case "${1:-all}" in
     run_example shrink crates/check/examples/shrink.rs check
     run_example short_io crates/iotest/examples/short_io.rs iotest
     run_example fragments crates/frame/examples/fragments.rs frame
+    run_example pipeline crates/http/examples/pipeline.rs http
+    ;;
+  server)
+    [[ $# == 2 ]] || { echo 'Usage: scripts/rattle server OUTPUT' >&2; exit 2; }
+    scripts/stage "$work/notes" examples/notes/src/main.rs http repo
+    rattle-run --proved --threads 3 --build-only -o "$2" "$work/notes" >/dev/null
+    exit 0
     ;;
   demo|contract) ;;
-  *) echo "Usage: $0 [all|demo|examples|contract]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [all|demo|examples|contract|server OUTPUT]" >&2; exit 2 ;;
 esac
 if [[ ${1:-all} == demo || ${1:-all} == all ]]; then
-  run_example demo demo/src/main.rs check frame iotest
+  run_example demo examples/stream-lab/src/main.rs check frame iotest http
 fi
 if [[ ${1:-all} == contract || ${1:-all} == all ]]; then
   contract

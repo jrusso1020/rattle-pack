@@ -1,24 +1,26 @@
 # Development priorities
 
-One repository keeps the examples, proof checks and API changes together. The three libraries depend only on the standard library. A consumer can take any one without the demo. The format is deliberately small so a different codec can reuse both test libraries.
+One repository keeps public APIs, examples and proof checks together. All five libraries depend only on the standard library. [Applications](../examples) have their own manifests and build targets.
 
-## Implemented through v0.2
+## Implemented through v0.3
 
-| Priority | Work | Verification |
-| --- | --- | --- |
-| P0 | Byte assertions, seeded byte, integer and printable ASCII checks | First mismatch proof, reproducible vectors, direct replay and bounded shrinking |
-| P0 | Scripted transport and bounded framing | Transfer, encoding and per-byte state transition contracts |
-| P0 | Negative proof checks | Five deliberate errors, plus harness tests for stale, unrelated and crash diagnostics |
-| P1 | Enumerate read and write schedules, minimize the input and schedule | Replay the saved witness in a second process and test the repair against 115,200 combinations |
-| P1 | Functional contracts on production operations in each library | [Proof scope and limitations](verification.md#functional-coverage) |
+| Area | Evidence |
+| --- | --- |
+| Seeded property testing | Functional contracts on byte, printable ASCII, signed and unsigned search, replay and local shrinking |
+| Scripted I/O | Exact transfers, bounded schedule succession, ID replay and single-deletion minimization |
+| Length-prefixed streams | Public decoder and partition proof, saved failure replay and 115,200 repaired combinations |
+| HTTP/1.1 subset | Bounded parser, response writer, independent reference, fragmented pipelines and fault schedules |
+| Local PostgreSQL | Bound parameter queries, typed example model, changeset and [real server](../examples/notes) on isolated loopback |
+| Verification | [Proof scope](verification.md#functional-coverage), deliberate breakage, independent package builds and an external README consumer |
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P2 | Compose decoder steps | Show that every partition of the same wire yields the same completed frames and decoder state. |
-| P2 | Second protocol consumer | Run the same fault corpus through an independently implemented codec. |
-| P2 | HTTP integration | Compare message boundaries against a written grammar and a separate reference, including fragmented bodies and persistent connections. |
+| P1 | Prove HTTP message boundaries | Relate the streaming parser to the written subset including malformed input, EOF and the unconsumed next request. |
+| P1 | Extend [the data layer](database.md) | Build a second model, test constraint errors and transactions against disposable PostgreSQL, then extract shared repository operations. |
+| P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
+| P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 
 ## Design references
 

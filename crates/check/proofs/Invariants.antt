@@ -1,13 +1,92 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.pack_check.crate.given use verified-common_prefix-given
-from Prim.Native.Nat use ◌-◌, ◌≤◌
-from native.List use take
+from Rattle.pack_check.crate.given use verified-common_prefix-given, verified-first_failure-given, verified-shrink_integer-given, verified-generate_bytes-given, verified-shrink_bytes-given, verified-render_text-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, get_or, length, take
+from Rattle.pack_check.specs.Check use ascii_prefix, bytes_for, length_for, DeletionsPass, ReductionsPass, ValuesPass
+from native.Bool use ltb
+from std.Bool use cond, false, true
+from std.Option use some
 from std.Path use ◌≡◌
 
 abbrev pub verified-common_prefix {𝓁} : verified-common_prefix-given {𝓁, _}
 verified-common_prefix = record {
   loop-offset = λ at. (at.offset ≤ at.common) × (take at.offset at.expected.now ≡ take at.offset at.actual.now);
   loop-offset-measure = λ at. at.common - at.offset;
+}
+
+abbrev pub verified-first_failure {𝓁} : (g : _) → verified-first_failure-given {𝓁, _} g
+verified-first_failure g = record {
+  loop-case = λ now. (now.case ≤ now.args.cases)
+    × ((before : ℕ) → before < now.case → g.F-Fn.post now.args.property.now before true);
+  loop-case-measure = λ now. now.cases - now.case;
+}
+
+abbrev at_distance : ℕ → ℕ → ℕ → ℕ
+at_distance original target distance = cond (ltb original target) (target - distance) (target + distance)
+
+abbrev pub verified-shrink_integer {𝓁} : (g : _) → verified-shrink_integer-given {𝓁, _} g
+verified-shrink_integer g = record {
+  loop-attempts = λ it.
+      (1 ≤ it.attempts × it.attempts ≤ it.args.limit)
+      × (it.passing < it.failing × it.failing ≤ (it.args.original - it.args.target) + (it.args.target - it.args.original))
+      × g.F-Fn.post it.args.property.now (at_distance it.args.original it.args.target it.passing) true
+      × (g.F-Fn.post it.args.property.now it.args.original false
+          → g.F-Fn.post it.args.property.now (at_distance it.args.original it.args.target it.failing) false);
+  loop-attempts-measure = λ it. it.limit - it.attempts;
+}
+
+abbrev pub verified-generate_bytes {𝓁} : verified-generate_bytes-given {𝓁, _}
+verified-generate_bytes = record {
+  loop-index = λ it. (length it.bytes ≡ it.index)
+    × (it.alphabet ≡ cond it.args.printable 95 256)
+    × (it.count ≡ length_for it.args.seed it.args.case it.args.cap)
+    × (it.index ≤ it.count × it.count ≤ it.args.cap)
+    × (it.bytes ≡ bytes_for it.args.seed it.args.case (cond it.args.printable 95 256) it.index);
+  loop-index-measure = λ it. it.count - it.index;
+}
+
+abbrev pub verified-shrink_bytes {𝓁} : (g : _) → verified-shrink_bytes-given {𝓁, _} g
+verified-shrink_bytes g = record {
+  search = λ it. (it.attempts ≤ it.args.limit × length it.bytes ≤ length it.args.original.now)
+      × (it.args.limit ≡ 0 → it.bytes ≡ it.args.original.now)
+      × (g.F-Fn.post it.args.property.now it.args.original false
+        → g.F-Fn.post it.args.property.now (record { now = it.bytes }) false);
+  search-measure = λ it. it.limit - it.attempts;
+  loop-chunk = λ it. (it.chunk ≤ length it.bytes)
+      × (it.chunk ≡ 0 → DeletionsPass (g.F-Fn.post it.args.property.now) it.bytes (length it.bytes)) × (it.attempts-initial ≤ it.attempts × it.attempts ≤ it.args.limit × length it.bytes ≤ length it.args.original.now)
+      × (it.args.limit ≡ 0 → it.bytes ≡ it.args.original.now)
+      × (g.F-Fn.post it.args.property.now it.args.original false
+        → g.F-Fn.post it.args.property.now (record { now = it.bytes }) false);
+  loop-chunk-measure = λ it. it.chunk;
+  loop-start = λ it. (it.start ≤ length it.bytes × 0 < it.chunk)
+      × (it.chunk ≡ 1 → DeletionsPass (g.F-Fn.post it.args.property.now) it.bytes it.start) × (it.attempts-initial ≤ it.attempts × it.attempts ≤ it.args.limit × length it.bytes ≤ length it.args.original.now)
+      × (it.args.limit ≡ 0 → it.bytes ≡ it.args.original.now)
+      × (g.F-Fn.post it.args.property.now it.args.original false
+        → g.F-Fn.post it.args.property.now (record { now = it.bytes }) false);
+  loop-start-measure = λ it. length it.bytes - it.start;
+  loop-index = λ it. (it.index ≤ length it.bytes)
+      × DeletionsPass (g.F-Fn.post it.args.property.now) it.bytes (length it.bytes)
+      × ReductionsPass (g.F-Fn.post it.args.property.now) it.bytes it.index × (it.attempts-initial ≤ it.attempts × it.attempts ≤ it.args.limit × length it.bytes ≤ length it.args.original.now)
+      × (it.args.limit ≡ 0 → it.bytes ≡ it.args.original.now)
+      × (g.F-Fn.post it.args.property.now it.args.original false
+        → g.F-Fn.post it.args.property.now (record { now = it.bytes }) false);
+  loop-index-measure = λ it. length it.bytes - it.index;
+  loop-smaller-1 = λ it. (it.index < length it.bytes × it.smaller ≤ it.previous)
+      × (it.previous ≡ get_or it.bytes it.index 0)
+      × DeletionsPass (g.F-Fn.post it.args.property.now) it.bytes (length it.bytes)
+      × ReductionsPass (g.F-Fn.post it.args.property.now) it.bytes it.index
+      × ValuesPass (g.F-Fn.post it.args.property.now) it.bytes it.index it.smaller × (it.attempts-initial ≤ it.attempts × it.attempts ≤ it.args.limit × length it.bytes ≤ length it.args.original.now)
+      × (it.args.limit ≡ 0 → it.bytes ≡ it.args.original.now)
+      × (g.F-Fn.post it.args.property.now it.args.original false
+        → g.F-Fn.post it.args.property.now (record { now = it.bytes }) false);
+  loop-smaller-1-measure = λ it. it.previous - it.smaller;
+}
+
+abbrev pub verified-render_text {𝓁} : verified-render_text-given {𝓁, _}
+verified-render_text = record {
+  loop-index = λ it. (it.index ≤ length it.args.indices.now)
+    × (it.output ≡ ascii_prefix it.args.indices.now it.index);
+  loop-index-measure = λ it. length it.indices - it.index;
 }

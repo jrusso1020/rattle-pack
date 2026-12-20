@@ -1,0 +1,102 @@
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌
+from Prim.Native.Nat use bit_xor, suc, zero
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true
+from RattleIntegers.Integer use ℤ, pos, positive_part, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleOwnership.References use RefValue
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, ◌≡◌
+
+abbrev step : ℕ
+step = 11400714819323198485
+
+abbrev modulus : ℕ
+modulus = 18446744073709551616
+
+abbrev pub mix : ℕ → ℕ
+mix bits =
+  let a = (bit_xor bits (bits / 1073741824) * 13787848793156543929) % modulus in
+  let b = (bit_xor a (a / 134217728) * 10723151780598845931) % modulus in
+  bit_xor b (b / 2147483648)
+
+abbrev pub state : ℕ → ℕ → ℕ
+state seed case = mix ((seed + (step * case) % modulus) % modulus)
+
+abbrev pub length_for : ℕ → ℕ → ℕ → ℕ
+length_for seed case cap =
+  cond (eqb case 0) 0 (cond (eqb case 1) cap (mix ((state seed case + step) % modulus) % (cap + 1)))
+
+abbrev pub byte_at : ℕ → ℕ → ℕ → ℕ
+byte_at seed case index =
+  let step_number = index + cond (eqb case 1) 1 2 in
+  mix ((state seed case + (step * step_number) % modulus) % modulus) % 256
+
+abbrev pub bytes_for : ℕ → ℕ → ℕ → ℕ → List ℕ
+bytes_for _ _ _ zero = []
+bytes_for seed case alphabet (suc count) =
+  bytes_for seed case alphabet count ++ [ byte_at seed case count % alphabet ]
+
+pub bytes_step : (seed case alphabet count : ℕ)
+  → bytes_for seed case alphabet (count + 1) ≡ bytes_for seed case alphabet count ++ [ byte_at seed case count % alphabet ]
+bytes_step seed case alphabet count =
+  let next : count + 1 ≡ suc count = omega in
+  ap (bytes_for seed case alphabet) next
+
+abbrev pub ascii_prefix : List ℕ → ℕ → List ℕ
+ascii_prefix _ zero = []
+ascii_prefix bytes (suc count) =
+  ascii_prefix bytes count ++ [ 32 + get_or bytes count 0 % 95 ]
+
+pub ascii_step : (bytes : List ℕ) (count : ℕ)
+  → ascii_prefix bytes (count + 1) ≡ ascii_prefix bytes count ++ [ 32 + get_or bytes count 0 % 95 ]
+ascii_step bytes count =
+  let next : count + 1 ≡ suc count = omega in
+  ap (ascii_prefix bytes) next
+
+abbrev pub rendered : List ℕ → List ℕ
+rendered bytes = ascii_prefix bytes (length bytes)
+
+abbrev pub deleting : List ℕ → ℕ → List ℕ
+deleting bytes index = take index bytes ++ drop (index + 1) bytes
+
+abbrev pub reducing : List ℕ → ℕ → ℕ → List ℕ
+reducing bytes index byte = (take index bytes ++ [ byte ]) ++ drop (index + 1) bytes
+
+abbrev pub DeletionsPass {𝓁} : (RefValue (List ℕ) → Bool → Type 𝓁) → List ℕ → ℕ → Type 𝓁
+DeletionsPass post bytes end =
+  (i : ℕ) → i < end → post (record { now = deleting bytes i }) true
+
+abbrev pub ValuesPass {𝓁} : (RefValue (List ℕ) → Bool → Type 𝓁) → List ℕ → ℕ → ℕ → Type 𝓁
+ValuesPass post bytes i end =
+  (byte : ℕ) → byte < end → post (record { now = reducing bytes i byte }) true
+
+abbrev pub ReductionsPass {𝓁} : (RefValue (List ℕ) → Bool → Type 𝓁) → List ℕ → ℕ → Type 𝓁
+ReductionsPass post bytes end =
+  (i : ℕ) → i < end → ValuesPass post bytes i (get_or bytes i 0)
+
+abbrev pub LocalStop {𝓁} : (RefValue (List ℕ) → Bool → Type 𝓁) → List ℕ → Type 𝓁
+LocalStop post bytes = DeletionsPass post bytes (length bytes) × ReductionsPass post bytes (length bytes)
+
+
+abbrev pub integer_for : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+integer_for seed case low high target =
+  let draw = low + state seed case % (high - low + 1) in
+  cond (ltb high low) low
+    (cond (eqb case 0) low
+      (cond (eqb case 1) high
+        (cond (eqb case 2) (cond (ltb low target) (cond (ltb target high) target draw) draw) draw)))
+
+abbrev pub signed_code : ℤ → ℕ
+signed_code value = positive_part (value +ℤ pos 9223372036854775808)
+
+abbrev pub signed_value : ℕ → ℤ
+signed_value word = pos word -ℤ pos 9223372036854775808
+
+abbrev pub signed_target : ℤ → ℤ → ℤ
+signed_target low high =
+  cond (ltb_ℤ (pos 0) low) low (cond (ltb_ℤ high (pos 0)) high (pos 0))
+
+abbrev pub signed_case : ℕ → ℕ → ℤ → ℤ → ℤ
+signed_case seed case low high =
+  signed_value (integer_for seed case (signed_code low) (signed_code high) (signed_code (signed_target low high)))

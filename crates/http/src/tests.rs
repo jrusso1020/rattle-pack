@@ -1,0 +1,141 @@
+use super::{encode_response, ParseError, Request, RequestParser, Status};
+
+fn feed(parser: &mut RequestParser, mut bytes: &[u8], requests: &mut Vec<Request>) {
+    while !bytes.is_empty() {
+        let (used, next) = parser.push(bytes).unwrap();
+        assert!(used > 0 && used <= bytes.len());
+        if let Some(request) = next {
+            requests.push(request);
+        }
+        bytes = &bytes[used..];
+    }
+}
+
+#[test]
+fn parses_pipelined_requests_at_every_split() {
+    let wire = b"POST /x?q=%20 HTTP/1.1\r\nHost: example.test:8080\r\ncontent-length:\t5 \r\n\r\n\r\n\r\nZGET /y HTTP/1.1\r\nHOST: example.test\r\nConnection: keep-alive, ClOsE\r\n\r\n";
+    let mut split = 0;
+    while split <= wire.len() {
+        let mut parser = RequestParser::new(128, 5);
+        let mut requests = Vec::new();
+        feed(&mut parser, &wire[..split], &mut requests);
+        feed(&mut parser, &wire[split..], &mut requests);
+        assert!(parser.finish().is_ok());
+        assert!(requests.len() == 2);
+        assert!(requests[0].method.as_slice() == b"POST");
+        assert!(requests[0].target.as_slice() == b"/x?q=%20");
+        assert!(requests[0].body.as_slice() == b"\r\n\r\nZ");
+        assert!(!requests[0].close);
+        assert!(requests[1].method.as_slice() == b"GET");
+        assert!(requests[1].target.as_slice() == b"/y");
+        assert!(requests[1].body.is_empty());
+        assert!(requests[1].close);
+        split += 1;
+    }
+}
+
+#[test]
+fn checks_inclusive_limits_and_sticky_failure() {
+    let wire = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx";
+    let head_len = wire.len() - 1;
+    let mut exact = RequestParser::new(head_len, 1);
+    let (used, parsed) = exact.push(wire).unwrap();
+    assert!(used == wire.len() && parsed.unwrap().body.as_slice() == b"x");
+    assert!(exact.finish().is_ok());
+
+    let mut short_head = RequestParser::new(head_len - 1, 1);
+    assert!(short_head.push(wire).unwrap_err() == ParseError::HeaderTooLarge);
+    assert!(short_head.push(b"").unwrap_err() == ParseError::HeaderTooLarge);
+    assert!(short_head.finish().unwrap_err() == ParseError::HeaderTooLarge);
+
+    let mut short_body = RequestParser::new(head_len, 0);
+    assert!(short_body.push(&wire[..head_len]).unwrap_err() == ParseError::BodyTooLarge);
+
+    let mut zero_head = RequestParser::new(0, 0);
+    assert!(zero_head.push(b"").unwrap().0 == 0);
+    assert!(zero_head.push(b"G").unwrap_err() == ParseError::HeaderTooLarge);
+}
+
+#[test]
+fn distinguishes_truncated_head_and_body_from_clean_eof() {
+    let mut parser = RequestParser::new(128, 4);
+    assert!(parser.finish().is_ok());
+    let first = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n";
+    assert!(parser.push(first).unwrap().1.is_none());
+    assert!(parser.finish().unwrap_err() == ParseError::TruncatedHead);
+    assert!(parser.push(b"\r\nab").unwrap().1.is_none());
+    assert!(parser.push(b"").unwrap().1.is_none());
+    assert!(parser.finish().unwrap_err() == ParseError::TruncatedBody);
+    assert!(parser.push(b"c").unwrap().1.unwrap().body.as_slice() == b"abc");
+    assert!(parser.finish().is_ok());
+}
+
+#[test]
+fn rejects_invalid_syntax_and_ambiguous_framing() {
+    let bad: [&[u8]; 17] = [
+        b"GET / HTTP/1.1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nHOST: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a, b\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a:65536\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost : a\r\n\r\n",
+        b"GET / HTTP/1.1\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nX-Test: a\0b\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nX-Test: a\rb\r\n\r\n",
+        b"GET  / HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.0\r\nHost: a\r\n\r\n",
+        b"GET /bad%z0 HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET /bad#xx HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nCONTENT-LENGTH: 1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1, 1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: +1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close,\r\n\r\n",
+    ];
+    for wire in bad {
+        let mut parser = RequestParser::new(128, 5);
+        assert!(parser.push(wire).unwrap_err() == ParseError::BadRequest);
+    }
+}
+
+#[test]
+fn rejects_unsupported_framing_and_expectations() {
+    let mut combined = RequestParser::new(128, 3);
+    let wire =
+        b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    assert!(combined.push(wire).unwrap_err() == ParseError::UnsupportedFraming);
+    let mut expectation = RequestParser::new(128, 3);
+    let wire = b"POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n";
+    let error = expectation.push(wire).unwrap_err();
+    assert!(error == ParseError::UnsupportedExpectation);
+    assert!(error.status() == Status::ExpectationFailed);
+}
+
+#[test]
+fn decimal_length_handles_padding_and_machine_overflow() {
+    let mut accepted = RequestParser::new(128, 1);
+    let wire = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0001\r\n\r\nz";
+    let (_, request) = accepted.push(wire).unwrap();
+    assert!(request.unwrap().body.as_slice() == b"z");
+
+    let mut overflowing = RequestParser::new(128, usize::MAX);
+    let wire = b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551616\r\n\r\n";
+    assert!(overflowing.push(wire).unwrap_err() == ParseError::BodyTooLarge);
+    let mut maximal = RequestParser::new(128, usize::MAX);
+    let length = usize::MAX.to_string();
+    let mut head = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: ".to_vec();
+    head.extend_from_slice(length.as_bytes());
+    head.extend_from_slice(b"\r\n\r\n");
+    assert!(maximal.push(head.as_slice()).unwrap().1.is_none());
+    assert!(maximal.finish().unwrap_err() == ParseError::TruncatedBody);
+}
+
+#[test]
+fn encodes_binary_and_head_responses_with_consistent_lengths() {
+    let response = encode_response(Status::Created, b"\0\r\n", true, false);
+    assert!(
+        response.as_slice()
+            == b"HTTP/1.1 201 Created\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n\0\r\n"
+    );
+    let head = encode_response(Status::Ok, b"abc", false, true);
+    assert!(head.as_slice() == b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\n\r\n");
+}

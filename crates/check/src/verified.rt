@@ -46,3 +46,428 @@ pub fn common_prefix(expected: &[u8], actual: &[u8]) -> usize
     }
     offset
 }
+
+/// Search in ascending order and return the case count as the success sentinel.
+#[total]
+pub fn first_failure<F: Fn(u32) -> bool + Unconditional>(cases: u32, property: &F) -> u32
+    ensures bound { result ≤ cases }
+    ensures prefix { (before : ℕ) → before < result → F-Fn.post property.now before true }
+    ensures failure { result < cases → F-Fn.post property.now result false }
+{
+    let mut case = 0;
+    while case < cases {
+        if !property(case) {
+            return case;
+        }
+        case += 1;
+    }
+    case
+}
+
+#[total]
+fn distance_value(original: u64, target: u64, distance: u64) -> u64
+    requires { distance ≤ (original - target) + (target - original) }
+    ensures { result ≡ cond (ltb original target) (target - distance) (target + distance) }
+{
+    if original < target { target - distance } else { target + distance }
+}
+
+/// Retain a failing value and search toward the target while the budget lasts.
+#[total]
+pub fn shrink_integer<F: Fn(u64) -> bool + Unconditional>(original: u64, target: u64, limit: u32, property: &F) -> (u64, u32)
+    ensures budget { result.1 ≤ limit }
+    ensures initial { limit ≡ 0 → result.0 ≡ original }
+    ensures interval { min original target ≤ result.0 × result.0 ≤ max original target }
+    ensures failing { F-Fn.post property.now original false → F-Fn.post property.now result.0 false }
+    ensures stopped { result.1 < limit × result.0 ≢ target → F-Fn.post property.now (cond (ltb original target) (result.0 + 1) (result.0 - 1)) true }
+{
+    if original == target || limit == 0 {
+        return (original, 0);
+    }
+    if !property(target) {
+        return (target, 1);
+    }
+
+    let mut attempts = 1;
+    let mut passing = 0;
+    let mut failing = original.abs_diff(target);
+    while attempts < limit && failing - passing > 1 {
+        let middle = shrink_midpoint(passing, failing);
+        let candidate = distance_value(original, target, middle);
+        attempts += 1;
+        if property(candidate) {
+            passing = middle;
+        } else {
+            failing = middle;
+        }
+    }
+    (distance_value(original, target, failing), attempts)
+}
+
+const STEP: u64 = 0x9e3779b97f4a7c15;
+
+#[total]
+fn mix(bits: u64) -> u64
+    ensures { result ≡ specs.mix bits }
+{
+    let a = (bits ^ (bits >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    let b = (a ^ (a >> 27)).wrapping_mul(0x94d049bb133111eb);
+    b ^ (b >> 31)
+}
+
+#[total]
+pub fn case_seed(seed: u64, case: u32) -> u64
+    ensures { result ≡ specs.state seed case }
+{
+    mix(seed.wrapping_add(STEP.wrapping_mul(case as u64)))
+}
+
+#[total]
+fn case_len(seed: u64, case: u32, cap: u16) -> usize
+    ensures exact { result ≡ specs.length_for seed case cap }
+    ensures bound { result ≤ cap }
+{
+    if case == 0 {
+        return 0;
+    }
+    if case == 1 {
+        return cap as usize;
+    }
+    bounded_draw(mix(case_seed(seed, case).wrapping_add(STEP)), cap as u64 + 1) as usize
+}
+
+#[total]
+fn byte_at(seed: u64, case: u32, index: usize) -> u8
+    requires { index < 65535 }
+    ensures { result ≡ specs.byte_at seed case index }
+{
+    let step_number = index as u64 + if case == 1 { 1 } else { 2 };
+    let word = case_seed(seed, case).wrapping_add(STEP.wrapping_mul(step_number));
+    (mix(word) % 256) as u8
+}
+
+#[total]
+pub fn generate_bytes(seed: u64, case: u32, cap: u16, printable: bool) -> Vec<u8>
+    ensures size { length result ≡ specs.length_for seed case cap }
+    ensures bytes { result ≡ specs.bytes_for seed case (cond printable 95 256) (specs.length_for seed case cap) }
+{
+    let count = case_len(seed, case, cap);
+    let alphabet = if printable { 95u64 } else { 256u64 };
+    let mut bytes = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        bytes.push(bounded_draw(byte_at(seed, case, index) as u64, alphabet) as u8);
+        index += 1;
+    }
+    bytes
+}
+
+/// Try deletions and smaller bytes, keeping only inputs that fail.
+#[total]
+pub fn shrink_bytes<F: Fn(&[u8]) -> bool + Unconditional>(original: &[u8], limit: u32, property: &F) -> (Vec<u8>, u32)
+    ensures budget { result.1 ≤ limit }
+    ensures size { length result.0 ≤ length original.now }
+    ensures initial { limit ≡ 0 → result.0 ≡ original.now }
+    ensures failing { F-Fn.post property.now original false → F-Fn.post property.now (record { now = result.0 }) false }
+    ensures stop { result.1 < limit → specs.LocalStop (F-Fn.post property.now) result.0 }
+{
+    let mut bytes = original.to_vec();
+    let mut candidate = Vec::new();
+    let mut attempts = 0;
+
+    'search: while attempts < limit {
+        let mut chunk = bytes.len();
+        while chunk > 0 {
+            let mut start = 0;
+            while start < bytes.len() {
+                if attempts == limit {
+                    break 'search;
+                }
+                let end = cut_end(start, bytes.len(), chunk);
+                candidate.clear();
+                candidate.extend_from_slice(&bytes[..start]);
+                candidate.extend_from_slice(&bytes[end..]);
+                attempts += 1;
+                if !property(candidate.as_slice()) {
+                    std::mem::swap(&mut bytes, &mut candidate);
+                    continue 'search;
+                }
+                start = end;
+            }
+            chunk /= 2;
+        }
+
+        let mut index = 0;
+        while index < bytes.len() {
+            let previous = bytes[index];
+            let mut smaller = 0;
+            while smaller < previous {
+                if attempts == limit {
+                    break 'search;
+                }
+                candidate.clear();
+                candidate.extend_from_slice(&bytes[..index]);
+                candidate.push(smaller);
+                candidate.extend_from_slice(&bytes[index + 1..]);
+                attempts += 1;
+                if !property(candidate.as_slice()) {
+                    std::mem::swap(&mut bytes, &mut candidate);
+                    continue 'search;
+                }
+                smaller += 1;
+            }
+            index += 1;
+        }
+
+        break;
+    }
+
+    (bytes, attempts)
+}
+
+#[total]
+pub fn ordered_case(seed: u64, case: u32, min: u64, max: u64, target: u64) -> u64
+    ensures exact { result ≡ specs.integer_for seed case min max target }
+    ensures bounds { min ≤ max → min ≤ result × result ≤ max }
+{
+    if min > max || case == 0 {
+        return min;
+    }
+    if case == 1 {
+        return max;
+    }
+    if case == 2 && min < target && target < max {
+        return target;
+    }
+    let draw = case_seed(seed, case);
+    let span = max - min;
+    if span == u64::MAX {
+        return draw;
+    }
+    min + bounded_draw(draw, span + 1)
+}
+
+/// Property execution over the exact seeded byte corpus.
+#[total]
+pub fn run_bytes<F: Fn(&[u8]) -> bool + Unconditional>(seed: u64, cases: u32, cap: u16, printable: bool, limit: u32, property: &F) -> Option<(u32, Vec<u8>, Vec<u8>, u32)>
+    ensures result {
+        elim result [
+        | None ↦ (i : ℕ) → i < cases → F-Fn.post property.now (record { now = specs.bytes_for seed i (cond printable 95 256) (specs.length_for seed i cap) }) true
+        | Some found ↦ (found.0 < cases)
+            × (found.1 ≡ specs.bytes_for seed found.0 (cond printable 95 256) (specs.length_for seed found.0 cap))
+            × F-Fn.post property.now (record { now = found.1 }) false
+            × F-Fn.post property.now (record { now = found.2 }) false
+            × (found.3 ≤ limit)
+            × ((i : ℕ) → i < found.0 → F-Fn.post property.now (record { now = specs.bytes_for seed i (cond printable 95 256) (specs.length_for seed i cap) }) true)
+            × (found.3 < limit → specs.LocalStop (F-Fn.post property.now) found.2)
+        ]
+    }
+{
+    let case = first_failure(cases, &|i: u32| -> bool
+        ensures { F-Fn.post property.now (record { now = specs.bytes_for seed.now i (cond printable.now 95 256) (specs.length_for seed.now i cap.now) }) result }
+        {
+            let input = generate_bytes(seed, i, cap, printable);
+            property(input.as_slice())
+        }
+    );
+    if case == cases {
+        return None;
+    }
+    let original = generate_bytes(seed, case, cap, printable);
+    let (shrunk, attempts) = shrink_bytes(original.as_slice(), limit, property);
+    Some((case, original, shrunk, attempts))
+}
+
+/// Property execution over the exact seeded ordered integer corpus.
+#[total]
+pub fn run_integer<F: Fn(u64) -> bool + Unconditional>(
+    seed: u64,
+    cases: u32,
+    low: u64,
+    high: u64,
+    target: u64,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, u64, u64, u32)>
+    ensures result {
+        elim result [
+        | None ↦ (i : ℕ) → i < cases → F-Fn.post property.now (specs.integer_for seed i low high target) true
+        | Some found ↦ (found.0 < cases)
+            × (found.1 ≡ specs.integer_for seed found.0 low high target)
+            × (low ≤ high → low ≤ found.1 × found.1 ≤ high)
+            × F-Fn.post property.now found.1 false
+            × F-Fn.post property.now found.2 false
+            × (found.3 ≤ limit)
+            × (min found.1 target ≤ found.2 × found.2 ≤ max found.1 target)
+            × (found.3 < limit × found.2 ≢ target
+                → F-Fn.post property.now (cond (ltb found.1 target) (found.2 + 1) (found.2 - 1)) true)
+            × ((i : ℕ) → i < found.0 → F-Fn.post property.now (specs.integer_for seed i low high target) true)
+        ]
+    }
+{
+    let case = first_failure(cases, &|i: u32| -> bool
+        ensures { F-Fn.post property.now (specs.integer_for seed.now i low.now high.now target.now) result }
+        {
+            property(ordered_case(seed, i, low, high, target))
+        }
+    );
+    if case == cases {
+        return None;
+    }
+    let original = ordered_case(seed, case, low, high, target);
+    let (shrunk, attempts) = shrink_integer(original, target, limit, property);
+    Some((case, original, shrunk, attempts))
+}
+
+#[total]
+pub fn render_text(indices: &[u8]) -> String
+    ensures { result ≡ specs.rendered indices.now }
+{
+    let mut output = String::new();
+    let mut index = 0;
+    while index < indices.len() {
+        output.push(char::from(32 + indices[index] % 95));
+        index += 1;
+    }
+    output
+}
+
+#[total]
+pub fn run_text<F: Fn(&str) -> bool + Unconditional>(seed: u64, cases: u32, cap: u16, limit: u32, property: &F) -> Option<(u32, String, String, u32, Vec<u8>)>
+    ensures outcome {
+        elim result [
+        | None ↦ (i : ℕ) → i < cases → F-Fn.post property.now (record { now = specs.rendered (specs.bytes_for seed i 95 (specs.length_for seed i cap)) }) true
+        | Some found ↦ (found.0 < cases)
+            × (found.1 ≡ specs.rendered (specs.bytes_for seed found.0 95 (specs.length_for seed found.0 cap)))
+            × F-Fn.post property.now (record { now = found.1 }) false
+            × F-Fn.post property.now (record { now = found.2 }) false
+            × (found.3 ≤ limit)
+            × (found.2 ≡ specs.rendered found.4)
+            × (found.3 < limit → specs.LocalStop
+                (λ candidate passed. F-Fn.post property.now (record { now = specs.rendered candidate.now }) passed)
+                found.4)
+            × ((i : ℕ) → i < found.0 → F-Fn.post property.now (record { now = specs.rendered (specs.bytes_for seed i 95 (specs.length_for seed i cap)) }) true)
+        ]
+    }
+{
+    let result = run_bytes(seed, cases, cap, true, limit, &|indices: &[u8]| -> bool
+        ensures { F-Fn.post property.now (record { now = specs.rendered indices.now }) result }
+        {
+            let text = render_text(indices);
+            property(text.as_str())
+        }
+    );
+    let (case, original, shrunk, attempts) = result?;
+    Some((
+        case,
+        render_text(original.as_slice()),
+        render_text(shrunk.as_slice()),
+        attempts,
+        shrunk,
+    ))
+}
+
+#[total]
+fn encode_signed(value: i64) -> u64
+    ensures { result ≡ specs.signed_code value }
+    ensures inverse { specs.signed_value result ≡ value }
+{
+    (value as i128 + 9223372036854775808i128) as u64
+}
+
+#[total]
+fn decode_signed(word: u64) -> i64
+    ensures { result ≡ specs.signed_value word }
+    ensures inverse { specs.signed_code result ≡ word }
+{
+    (word as i128 - 9223372036854775808i128) as i64
+}
+
+#[total]
+fn signed_bounds(low: i64, high: i64) -> (u64, u64, u64)
+    ensures exact { (result.0 ≡ specs.signed_code low) × (result.1 ≡ specs.signed_code high) × (result.2 ≡ specs.signed_code (specs.signed_target low high)) }
+    ensures order { low ≤ℤ high → result.0 ≤ result.2 × result.2 ≤ result.1 }
+{
+    let target = if low > 0 { low } else if high < 0 { high } else { 0 };
+    (encode_signed(low), encode_signed(high), encode_signed(target))
+}
+
+#[total]
+pub fn replay_signed(seed: u64, cases: u32, case: u32, low: i64, high: i64) -> Option<i64>
+    ensures exact { result ≡ cond (ltb case cases) (Some (specs.signed_case seed case low high)) None }
+    ensures bounds { (value : ℤ) → result ≡ Some value × low ≤ℤ high → low ≤ℤ value × value ≤ℤ high }
+{
+    if case >= cases {
+        return None;
+    }
+    let (first, last, target) = signed_bounds(low, high);
+    Some(decode_signed(ordered_case(seed, case, first, last, target)))
+}
+
+#[total]
+pub fn run_signed<F: Fn(i64) -> bool + Unconditional>(
+    seed: u64,
+    cases: u32,
+    low: i64,
+    high: i64,
+    limit: u32,
+    property: &F,
+) -> Option<(u32, i64, i64, u32)>
+    ensures outcome {
+        elim result [
+        | None ↦ (i : ℕ) → i < cases → F-Fn.post property.now (specs.signed_case seed i low high) true
+        | Some found ↦ (found.0 < cases)
+            × (found.1 ≡ specs.signed_case seed found.0 low high)
+            × F-Fn.post property.now found.1 false
+            × F-Fn.post property.now found.2 false
+            × (found.3 ≤ limit)
+            × ((i : ℕ) → i < found.0 → F-Fn.post property.now (specs.signed_case seed i low high) true)
+            × (low ≤ℤ high → (low ≤ℤ found.1 × found.1 ≤ℤ high) × (low ≤ℤ found.2 × found.2 ≤ℤ high))
+            × (found.3 < limit × found.2 <ℤ specs.signed_target low high
+                → F-Fn.post property.now (found.2 +ℤ pos 1) true)
+            × (found.3 < limit × specs.signed_target low high <ℤ found.2
+                → F-Fn.post property.now (found.2 -ℤ pos 1) true)
+        ]
+    }
+{
+    let (first, last, target) = signed_bounds(low, high);
+    let run = run_integer(seed, cases, first, last, target, limit, &|word: u64| -> bool
+        ensures { F-Fn.post property.now (specs.signed_value word) result }
+        {
+            property(decode_signed(word))
+        }
+    );
+    let (case, original, shrunk, attempts) = run?;
+    Some((case, decode_signed(original), decode_signed(shrunk), attempts))
+}
+
+#[total]
+pub fn replay_bytes(seed: u64, cases: u32, case: u32, cap: u16) -> Option<Vec<u8>>
+    ensures { result ≡ cond (ltb case cases) (Some (specs.bytes_for seed case 256 (specs.length_for seed case cap))) None }
+{
+    if case >= cases {
+        return None;
+    }
+    Some(generate_bytes(seed, case, cap, false))
+}
+
+#[total]
+pub fn replay_integer(seed: u64, cases: u32, case: u32, low: u64, high: u64, target: u64) -> Option<u64>
+    ensures { result ≡ cond (ltb case cases) (Some (specs.integer_for seed case low high target)) None }
+{
+    if case >= cases {
+        return None;
+    }
+    Some(ordered_case(seed, case, low, high, target))
+}
+
+#[total]
+pub fn replay_text(seed: u64, cases: u32, case: u32, cap: u16) -> Option<String>
+    ensures { result ≡ cond (ltb case cases) (Some (specs.rendered (specs.bytes_for seed case 95 (specs.length_for seed case cap)))) None }
+{
+    if case >= cases {
+        return None;
+    }
+    let indices = generate_bytes(seed, case, cap, true);
+    Some(render_text(indices.as_slice()))
+}

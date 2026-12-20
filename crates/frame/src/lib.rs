@@ -3,94 +3,11 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameError {
-    /// The payload length exceeds the configured limit.
-    TooLarge,
-    /// The stream ended partway through a length prefix.
-    TruncatedHeader,
-    /// The stream ended before the declared payload length.
-    TruncatedPayload,
-}
+pub use verified::{Decoder, FrameError};
 
 /// Encode one frame. The limit counts only payload bytes.
 pub fn encode(payload: &[u8], max_payload: u32) -> Result<Vec<u8>, FrameError> {
     verified::encode_frame(payload, max_payload).ok_or(FrameError::TooLarge)
-}
-
-/// Incremental decoder. Retains at most one partial frame between calls.
-pub struct Decoder {
-    max_payload: u32,
-    header: u32,
-    header_bytes: u8,
-    remaining: u32,
-    payload: Vec<u8>,
-    rejected: bool,
-}
-
-impl Decoder {
-    pub fn new(max_payload: u32) -> Self {
-        Self {
-            max_payload,
-            header: 0,
-            header_bytes: 0,
-            remaining: 0,
-            payload: Vec::new(),
-            rejected: false,
-        }
-    }
-
-    /// Consume a chunk and append completed frames in stream order.
-    ///
-    /// An oversized header ends decoding at that header and ignores the rest
-    /// of the chunk. Frames already appended to the output remain available.
-    pub fn push(&mut self, chunk: &[u8], frames: &mut Vec<Vec<u8>>) -> Result<(), FrameError> {
-        if self.rejected {
-            return Err(FrameError::TooLarge);
-        }
-        let mut index = 0;
-        while index < chunk.len() {
-            let byte = chunk[index];
-            index += 1;
-            if self.remaining > 0 {
-                verified::push_payload_byte(&mut self.payload, &mut self.remaining, frames, byte);
-            } else {
-                match verified::push_header_byte(
-                    &mut self.header,
-                    &mut self.header_bytes,
-                    byte,
-                    self.max_payload,
-                ) {
-                    Ok(None) => {}
-                    Ok(Some(size)) => {
-                        self.remaining = size;
-                        if size == 0 {
-                            verified::emit_frame(&mut self.payload, frames);
-                        }
-                    }
-                    Err(()) => {
-                        self.rejected = true;
-                        return Err(FrameError::TooLarge);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Check whether EOF is at a frame boundary.
-    pub fn finish(&self) -> Result<(), FrameError> {
-        if self.rejected {
-            return Err(FrameError::TooLarge);
-        }
-        if self.remaining > 0 {
-            return Err(FrameError::TruncatedPayload);
-        }
-        if self.header_bytes > 0 {
-            return Err(FrameError::TruncatedHeader);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -145,6 +62,31 @@ mod tests {
         assert!(frames.len() == 1);
         assert!(frames[0].len() == 1);
         assert!(frames[0][0] == 8);
+    }
+
+    #[test]
+    fn three_chunks_preserve_output_and_rejection_across_every_cut() {
+        let wire = &[0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        let mut first = 0;
+        while first <= wire.len() {
+            let mut second = first;
+            while second <= wire.len() {
+                let mut decoder = Decoder::new(1);
+                let mut frames = Vec::from([Vec::from([21])]);
+                let first_result = decoder.push(&wire[..first], &mut frames);
+                let second_result = decoder.push(&wire[first..second], &mut frames);
+                assert!(first_result.is_err() == (first >= 13));
+                assert!(second_result.is_err() == (second >= 13));
+                assert!(decoder.push(&wire[second..], &mut frames) == Err(FrameError::TooLarge));
+                assert!(decoder.finish() == Err(FrameError::TooLarge));
+                assert!(frames.len() == 3);
+                assert!(frames[0].len() == 1 && frames[0][0] == 21);
+                assert!(frames[1].len() == 1 && frames[1][0] == 8);
+                assert!(frames[2].is_empty());
+                second += 1;
+            }
+            first += 1;
+        }
     }
 
     #[test]

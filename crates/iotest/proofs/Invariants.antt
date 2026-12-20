@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_iotest.crate.given use verified-minimize_schedule-given
+from Rattle.pack_iotest.specs use Checked, Computes, Reduced
+from Rattle.core.specs.Traits.Calls use Reaches
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌*◌
+from native.List use length
+from std.List use List
+from std.Bool use Bool, true
+from std.Path use ◌≡◌
+
+from Rattle.pack_iotest.crate.given use verified-carry-given, verified-decode_schedule-given
+from Rattle.pack_iotest.specs use Full, Mapped
+abbrev pub verified-minimize_schedule {𝓁} : (g : _) → verified-minimize_schedule-given {𝓁, _} g
+verified-minimize_schedule g = record {
+  loop-index = λ at. at.index ≤ length at.ids
+      × Reduced at.args.schedule.now at.ids
+      × Reaches g.F-FnMut.post at.args.fails at.fails
+      × ((test : List ℕ → Bool) → Computes g.F-FnMut.post at.args.fails test →
+          (test at.args.schedule.now ≡ true) × (test at.ids ≡ true) × Checked test at.ids at.index);
+}
+
+abbrev pub verified-carry {𝓁} : verified-carry-given {𝓁, _}
+verified-carry = record {
+    loop-pivot = λ at. at.pivot ≤ length at.ids.now × Full at.ids.now at.radix at.pivot;
+    loop-pivot-measure = λ at. at.pivot;
+}
+
+abbrev pub verified-decode_schedule {𝓁} : (g : _) → verified-decode_schedule-given {𝓁, _} g
+verified-decode_schedule g = record {
+    loop-index = λ at. at.index ≤ length at.ids.now × (length at.steps ≡ at.index)
+        × Mapped at.ids.now at.alphabet.now at.steps;
+}
