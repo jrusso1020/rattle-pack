@@ -58,3 +58,5 @@ For the prebuilt route, use a disposable upstream checkout at the stated revisio
 ## Fast local loop
 
 With stable Rust, rustfmt and Clippy installed, run `scripts/check`. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. Use `cargo test -p pack_frame` to narrow the run to one package.
+
+For a single command that tests the crates, runs the integrated demo and contract program, and runs the README snippet in a fresh consumer module, use `RATTLE=/absolute/path/to/rattle/rattle scripts/bazel-check`. Set `CHECKED=take` only when using the recorded library evidence. This gate needs network access for Bazel dependencies.

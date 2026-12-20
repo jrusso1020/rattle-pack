@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Linux with Bazel 9.3.1, gcc and a complete upstream Rattle checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RATTLE:?Set RATTLE to the inner rattle folder of a built upstream checkout}"
+root=$(cd "$RATTLE" && pwd)
+bazel=${BAZEL:-bazel}
+flags=("--override_module=rattle=$root" --jobs=2)
+case "${CHECKED:-off}" in
+  take) flags+=(--define checked=take) ;;
+  off) ;;
+  *) echo 'CHECKED must be take or off.' >&2; exit 2 ;;
+esac
+"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test
+"$bazel" run "${flags[@]}" //demo:demo
+"$bazel" run "${flags[@]}" //contracts:accounting
+
+# Resolve the packages from a different main module. The example comes
+# straight from the public guide to keep it in sync with the API.
+pack=$PWD
+client=$(mktemp -d)
+trap 'rm -r -- "$client"' EXIT
+mkdir -p "$client/src"
+awk '/^```rust$/{show=1;next} /^```$/{show=0} show' README.md > "$client/src/main.rs"
+cd "$client"
+cat > MODULE.bazel <<'MODULE'
+bazel_dep(name = "rattle")
+bazel_dep(name = "rattle_pack")
+MODULE
+cat > BUILD.bazel <<'BUILD'
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "sample",
+    deps = [
+        "@rattle_pack//crates/check:pack_check",
+        "@rattle_pack//crates/frame:pack_frame",
+        "@rattle//library/std",
+    ],
+)
+BUILD
+"$bazel" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:sample
