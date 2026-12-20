@@ -19,3 +19,11 @@ pub(super) fn bind_text(out: &mut Vec<u8>, value: &[u8]) -> bool {
     out.extend_from_slice(value);
     true
 }
+
+/// ReadyForQuery carries exactly one byte giving the transaction state.
+pub(super) fn ready_state(body: &[u8], state: u8) -> bool {
+    match body {
+        [actual] => *actual == state,
+        _ => false,
+    }
+}

@@ -1,0 +1,123 @@
+//! Executed predicates for model validation and row decoding.
+
+ghost { from native.List use get_elem? };
+
+#[total]
+pub fn positive_id(value: i64) -> bool
+    ensures yes { result ≡ true → pos 0 <ℤ value }
+    ensures no { result ≡ false → value ≤ℤ pos 0 }
+{
+    value > 0
+}
+
+#[total]
+pub fn valid_page(value: u16) -> bool
+    ensures yes { result ≡ true → 0 < value × value ≤ 64 }
+    ensures no { result ≡ false → value ≡ 0 ⊎ 64 < value }
+{
+    value > 0 && value <= 64
+}
+
+#[total]
+pub fn within_page(count: usize, limit: u16) -> bool
+    ensures exact { result ≡ leb count limit }
+{
+    count <= limit as usize
+}
+
+#[total]
+pub fn column(fields: &[Option<Vec<u8>>], index: usize) -> Option<Option<&[u8]>>
+    ensures exact {
+        elim result [
+        | None ↦ get_elem? fields.now index ≡ None
+        | Some field ↦ elim field [
+            | None ↦ get_elem? fields.now index ≡ Some None
+            | Some value ↦ get_elem? fields.now index ≡ Some (Some value.now)
+          ]
+        ]
+    }
+{
+    if index >= fields.len() {
+        return None;
+    }
+    Some(match &fields[index] {
+        None => None,
+        Some(value) => Some(value.as_slice()),
+    })
+}
+
+#[total]
+fn parse_identity(bytes: &[u8]) -> Option<u64>
+    ensures exact { result ≡ specs.identity bytes.now }
+    ensures bounds { (id : ℕ) → result ≡ Some id → 0 < id × id ≤ 9223372036854775807 }
+{
+    if bytes.is_empty() || bytes.len() > 19 {
+        return None;
+    }
+    let first = bytes[0];
+    if !(b'1'..=b'9').contains(&first) {
+        return None;
+    }
+
+    let mut value = (first - b'0') as u64;
+    let mut index = 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        let digit = (byte - b'0') as u64;
+        if value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
+            return None;
+        }
+        value = value * 10 + digit;
+        index += 1;
+    }
+    Some(value)
+}
+
+#[total]
+pub fn text_code(bytes: &[u8], max: u16) -> u8
+    ensures exact { result ≡ specs.text_class bytes.now max }
+{
+    if bytes.is_empty() {
+        return 1;
+    }
+    if bytes.len() > max as usize {
+        return 2;
+    }
+
+    let mut nonblank = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if !(b' '..=b'~').contains(&byte) {
+            return 3;
+        }
+        nonblank = nonblank || byte != b' ';
+        index += 1;
+    }
+    if nonblank { 0 } else { 4 }
+}
+
+
+#[total]
+pub fn parse_id(bytes: &[u8]) -> Option<i64>
+    ensures exact { result ≡ elim (specs.identity bytes.now) [ None ↦ None | Some id ↦ Some (pos id) ] }
+    ensures positive { (id : ℤ) → result ≡ Some id → pos 0 <ℤ id }
+{
+    let value = parse_identity(bytes)?;
+    Some(value as i64)
+}
+
+#[total]
+pub fn checked_text(bytes: &[u8], max: u16) -> Result<Vec<u8>, u8>
+    ensures exact { result ≡ cond (eqb (specs.text_class bytes.now max) 0) (Ok bytes.now) (Err (specs.text_class bytes.now max)) }
+{
+    let code = text_code(bytes, max);
+    if code == 0 {
+        Ok(bytes.to_vec())
+    } else {
+        Err(code)
+    }
+}

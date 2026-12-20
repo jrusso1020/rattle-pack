@@ -1,0 +1,30 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub decimal : ℕ → List ℕ → Option ℕ
+decimal value [] = some value
+decimal value (byte ∷ rest) =
+  let next = value * 10 + (byte - 48) in
+  cond (leb 48 byte && leb byte 57 && leb next 9223372036854775807)
+    (decimal next rest) none
+
+abbrev pub identity : List ℕ → Option ℕ
+identity bytes =
+  let first = get_or bytes 0 0 in
+  cond (ltb 0 (length bytes) && leb (length bytes) 19 && leb 49 first && leb first 57)
+    (decimal (first - 48) (drop 1 bytes)) none
+
+abbrev pub text_tail : Bool → List ℕ → ℕ
+text_tail nonblank [] = cond nonblank 0 4
+text_tail nonblank (byte ∷ rest) =
+  cond (leb 32 byte && leb byte 126)
+    (text_tail (nonblank || not (eqb byte 32)) rest) 3
+
+abbrev pub text_class : List ℕ → ℕ → ℕ
+text_class bytes max =
+  cond (eqb (length bytes) 0) 1
+    (cond (ltb max (length bytes)) 2 (text_tail false bytes))

@@ -11,8 +11,15 @@ Each package calls functions with AnTT postconditions in its own Rattle module. 
 | [pack_check](../crates/check/src/verified.rt) | Longest equal prefix, exact seeded case and replay for bytes, printable ASCII, unsigned and signed integers. Search returns the first failing case or every case passed. The original and reduced value fail. Attempts stay within budget. Signed conversion has a checked inverse. | Public report construction, capture of the diagnostic, concrete user predicates and compatibility with saved vectors |
 | [pack_iotest](../crates/iotest/src/verified.rt) | Exact prefix transfer and remaining bytes. The schedule cursor starts empty and advances by the exact length-major lexicographic successor or exhausts. Replay returns the mapped sequence or rejects an invalid ID. Minimization preserves failure by deletions and rules out each further single deletion. | Script consumption, handling zero progress, recovery after errors, composition with standard I/O helpers |
 | [pack_frame](../crates/frame/src/verified.rt) | Exact length-prefixed encoding. The public decoder loop implements a byte-by-byte specification including output, state, rejection and EOF. Arbitrary finite chunk partitions have the same final state, messages and EOF result as concatenation. | Concrete round trips, transport delivery, interaction with scripted failures |
-| [pack_http](../crates/http/src/verified.rt) | Bounded decimal accumulation and exact consumption and appending of a body prefix | [HTTP grammar](../crates/http), fragmentation and pipeline boundaries, response encoding, reference comparison |
-| [pack_repo](../crates/repo/src/verified.rt) | Decoding bounded message lengths and appending the exact counted parameter bytes in a Bind message | Session state, result decoding, SQL execution, server behavior and database persistence |
+| [pack_http](../crates/http/src/verified.rt) | Bounded head scanning, byte conservation, split laws for head and body, consumption, decimal limits, sticky rejection and EOF. The grammar decision is an explicit input to the framing contract. | [Concrete grammar](../crates/http/src/syntax.rs), malformed request corpus, response encoding, pipelining and independent reference comparison |
+| [pack_model](../crates/model/src/verified.rt) | Canonical positive decimal IDs up to the signed 64-bit maximum, exact text classification and accepted bytes, column access with missing and null results, page limits and row counts | Typed adapter calls, SQL placeholder order, field errors, model decoding and changesets |
+| [pack_repo](../crates/repo/src/verified.rt) | Bounded message length, exact counted parameter bytes in Bind and exact one-byte ReadyForQuery state | Protocol transcript tests, row order, error recovery, transaction outcomes and real persistence |
+
+### HTTP and storage boundaries
+
+[The HTTP specification](../crates/http/specs/Lib.antt) scans up to the first complete head or its inclusive cap. The scanner preserves the head and unconsumed suffix across a split. The body law separates the consumed prefix from any following request. Given a grammar callback with a matching postcondition, the framing driver uses the decision for the exact collected bytes and configured body limit. The public wrapper establishes the framing relation for a grammar decision. It leaves the concrete interpretation of methods, targets, header values and declared lengths to the grammar. This is a partial HTTP/1.1 implementation.
+
+[Dispatch](../examples/dispatch) tests those layers together. A PostgreSQL permission change on the disposable cluster forces the activity insert to fail after the ticket update. Fresh reads and an independent SQL query check consistency. The statement, transaction protocol and database engine are outside the functional proof. The adapter reports an uncertain commit separately and the app never retries it.
 
 ### Search and decoder assumptions
 
@@ -42,9 +49,9 @@ scripts/rattle
 
 The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the examples and negative controls in a network-disabled build container, then checks the database service on private loopback. The separate Bazel job runs on a disposable GitHub-hosted Linux VM with network access for dependency resolution. It uses read-only repository permissions and disables credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
 
-`scripts/rattle examples` runs the four in-memory library examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The [staging script](../scripts/stage) qualifies each package’s proof names and specification imports for that layout. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
+`scripts/rattle examples` runs the five in-memory library examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The [staging script](../scripts/stage) qualifies each package’s proof names and specification imports for that layout. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
 
-Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include both the parameter example and Notes against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker.
+Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include the parameter example, Notes and Dispatch against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker. The equivalent commands for Dispatch are `scripts/rattle dispatch /tmp/dispatch` and `scripts/dispatch /tmp/dispatch`.
 
 ## Negative proof test
 
@@ -66,8 +73,12 @@ Each control starts from a clean, proved program. The script edits one line at a
 | Append a payload byte twice | Partial payload contents |
 | Write a little-endian length | Exact encoded wire bytes |
 | Discard a decoder chunk suffix | Decoder loop agrees with the scan |
+| Discard the suffix after a head byte | Head scanner transition |
+| Send the suffix to the grammar instead of the collected head | Grammar callback correspondence |
 | Drop the HTTP body prefix | Exact appended bytes |
 | Omit a PostgreSQL parameter value | Complete Bind field |
+| Accept a malformed ReadyForQuery field | Exact status byte |
+| Omit a digit during ID accumulation | Decimal parser invariant |
 | Ignore the accepted count | Remaining-byte accounting |
 
 For your own trusted program, supply a crate directory with `src/main.rt`, an alternative main file and the exact goal identifier printed in the compiler's suggested import.
@@ -84,7 +95,7 @@ For development with [Bazel 9.3.1 and upstream's build instructions](https://git
 
 ```sh
 bazel test --override_module=rattle="$RATTLE" --test_output=errors //crates/...
-bazel build --override_module=rattle="$RATTLE" //examples/notes:notes
+bazel build --override_module=rattle="$RATTLE" //examples/notes:notes //examples/dispatch:dispatch
 bazel run --override_module=rattle="$RATTLE" //examples/stream-lab:demo
 bazel run --override_module=rattle="$RATTLE" //contracts:accounting
 ```

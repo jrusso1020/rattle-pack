@@ -1,1 +1,1 @@
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use with_elements as default_tactic

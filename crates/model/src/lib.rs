@@ -1,0 +1,402 @@
+//! Validated values, row decoding and typed query descriptions.
+
+#[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
+mod verified;
+
+use std::marker::PhantomData;
+
+/// A positive identity that fits a signed 64-bit database column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Id(i64);
+
+impl Id {
+    pub fn new(value: i64) -> Option<Self> {
+        if verified::positive_id(value) {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// Parse canonical decimal bytes. A sign, leading zero or overflow is invalid.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        verified::parse_id(bytes).map(Self)
+    }
+
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A stable validation reason suitable for reporting without field contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldCode {
+    Required,
+    TooLong,
+    InvalidText,
+    Blank,
+    InvalidId,
+    InvalidValue,
+    Conflict,
+}
+
+/// A validation error against an application-chosen field name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: &'static str,
+    pub code: FieldCode,
+}
+
+/// A validated application write or errors for its writable fields.
+pub type Changeset<T> = Result<T, Vec<FieldError>>;
+
+/// Nonblank printable ASCII validated against a caller-supplied byte limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text(Vec<u8>);
+
+impl Text {
+    pub fn parse(bytes: &[u8], max: u16) -> Result<Self, FieldCode> {
+        match verified::checked_text(bytes, max) {
+            Ok(value) => Ok(Self(value)),
+            Err(1) => Err(FieldCode::Required),
+            Err(2) => Err(FieldCode::TooLong),
+            Err(3) => Err(FieldCode::InvalidText),
+            Err(_) => Err(FieldCode::Blank),
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// A malformed database row or field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowError {
+    FieldCount { expected: usize, actual: usize },
+    MissingColumn { column: usize },
+    Null { column: usize },
+    Invalid { column: usize, code: FieldCode },
+}
+
+/// Read-only access to columns in an exact-width raw text row.
+pub struct Row<'a> {
+    fields: &'a [Option<Vec<u8>>],
+}
+
+impl<'a> Row<'a> {
+    pub fn new(fields: &'a [Option<Vec<u8>>], expected: usize) -> Result<Self, RowError> {
+        if fields.len() != expected {
+            return Err(RowError::FieldCount {
+                expected,
+                actual: fields.len(),
+            });
+        }
+        Ok(Self { fields })
+    }
+
+    /// SQL NULL is distinct from an empty byte string.
+    pub fn optional(&self, column: usize) -> Result<Option<&'a [u8]>, RowError> {
+        verified::column(self.fields, column).ok_or(RowError::MissingColumn { column })
+    }
+
+    pub fn required(&self, column: usize) -> Result<&'a [u8], RowError> {
+        self.optional(column)?.ok_or(RowError::Null { column })
+    }
+
+    pub fn id(&self, column: usize) -> Result<Id, RowError> {
+        Id::parse(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidId,
+        })
+    }
+
+    pub fn text(&self, column: usize, max: u16) -> Result<Text, RowError> {
+        Text::parse(self.required(column)?, max).map_err(|code| RowError::Invalid { column, code })
+    }
+}
+
+/// An application type that can check and decode its raw selected fields.
+pub trait Model: Sized {
+    fn from_row(row: &[Option<Vec<u8>>]) -> Result<Self, RowError>;
+}
+
+/// Raw text fields in column order. SQL NULL is distinct from an empty value.
+pub type RawRow = Vec<Option<Vec<u8>>>;
+
+/// Raw rows from a repository adapter, in returned order.
+pub type RawRows = Vec<RawRow>;
+
+/// Failure while executing and decoding a typed query.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FetchError<E> {
+    Adapter(E),
+    TooManyRows {
+        limit: u16,
+        actual: usize,
+    },
+    /// `row` is the zero-based row index.
+    Decode {
+        row: usize,
+        error: RowError,
+    },
+}
+
+/// A maximum result count between one and 64 rows inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageLimit(u16);
+
+impl PageLimit {
+    pub fn new(value: u16) -> Option<Self> {
+        if verified::valid_page(value) {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// A value to bind separately from a trusted statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Param<'a> {
+    Text(&'a [u8]),
+    Id(Id),
+    Limit(PageLimit),
+}
+
+impl Param<'_> {
+    pub fn to_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Text(bytes) => bytes.to_vec(),
+            Self::Id(id) => id.get().to_string().into_bytes(),
+            Self::Limit(limit) => limit.get().to_string().into_bytes(),
+        }
+    }
+}
+
+/// A static SQL statement, ordered bindings and expected row model.
+///
+/// The application owns the SQL and placeholder positions. The repository
+/// enforces the result count during execution.
+pub struct Query<'a, M: Model> {
+    sql: &'static str,
+    params: &'a [Param<'a>],
+    limit: PageLimit,
+    model: PhantomData<M>,
+}
+
+impl<'a, M: Model> Query<'a, M> {
+    pub fn one(sql: &'static str, params: &'a [Param<'a>]) -> Self {
+        Self::many(sql, params, PageLimit(1))
+    }
+
+    pub fn many(sql: &'static str, params: &'a [Param<'a>], limit: PageLimit) -> Self {
+        Self {
+            sql,
+            params,
+            limit,
+            model: PhantomData,
+        }
+    }
+
+    pub fn sql(&self) -> &'static str {
+        self.sql
+    }
+
+    pub fn params(&self) -> &'a [Param<'a>] {
+        self.params
+    }
+
+    pub fn max_rows(&self) -> u16 {
+        self.limit.get()
+    }
+
+    pub fn bind_values(&self) -> Vec<Vec<u8>> {
+        let mut values = Vec::with_capacity(self.params.len());
+        for &param in self.params {
+            values.push(param.to_bytes());
+        }
+        values
+    }
+
+    /// Decode one result row using the query's model.
+    pub fn decode(&self, row: &[Option<Vec<u8>>]) -> Result<M, RowError> {
+        M::from_row(row)
+    }
+
+    /// Call the adapter once, validate the count, and decode rows in order.
+    /// The adapter should enforce the supplied count while reading the result.
+    pub fn fetch<E, F>(&self, execute: F) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnOnce(&'static str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let bindings = self.bind_values();
+        let mut params = Vec::with_capacity(bindings.len());
+        for value in &bindings {
+            params.push(value.as_slice());
+        }
+        let limit = self.max_rows();
+        let returned = execute(self.sql(), &params, limit as usize).map_err(FetchError::Adapter)?;
+        if !verified::within_page(returned.len(), limit) {
+            return Err(FetchError::TooManyRows {
+                limit,
+                actual: returned.len(),
+            });
+        }
+        let mut decoded = Vec::with_capacity(returned.len());
+        for (row, fields) in returned.iter().enumerate() {
+            decoded.push(
+                self.decode(fields)
+                    .map_err(|error| FetchError::Decode { row, error })?,
+            );
+        }
+        Ok(decoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_fit_the_positive_signed_domain() {
+        assert_eq!(Id::new(-1), None);
+        assert_eq!(Id::new(0), None);
+        assert_eq!(Id::new(i64::MAX).unwrap().get(), i64::MAX);
+        assert_eq!(Id::parse(b"9223372036854775807"), Id::new(i64::MAX));
+        assert_eq!(Id::parse(b"9223372036854775808"), None);
+        assert_eq!(Id::parse(b"99999999999999999999"), None);
+        assert_eq!(Id::parse(b""), None);
+        assert_eq!(Id::parse(b"0"), None);
+        assert_eq!(Id::parse(b"01"), None);
+        assert_eq!(Id::parse(b"+1"), None);
+        assert_eq!(Id::parse(b"-1"), None);
+        assert_eq!(Id::parse(b"1 "), None);
+        assert_eq!(Id::parse(b"1\0"), None);
+        assert_eq!(Id::parse(b"1"), Id::new(1));
+    }
+
+    #[test]
+    fn text_reports_stable_codes_and_keeps_spelling() {
+        assert_eq!(Text::parse(b"", 2), Err(FieldCode::Required));
+        assert_eq!(Text::parse(b"x", 0), Err(FieldCode::TooLong));
+        assert_eq!(Text::parse(b"x\n", 1), Err(FieldCode::TooLong));
+        assert_eq!(Text::parse(b"x\n", 2), Err(FieldCode::InvalidText));
+        assert_eq!(Text::parse(&[127], 8), Err(FieldCode::InvalidText));
+        assert_eq!(Text::parse(b"  ", 2), Err(FieldCode::Blank));
+        assert_eq!(
+            Text::parse(b" Ada's work; $1 ", 16).unwrap().as_bytes(),
+            b" Ada's work; $1 "
+        );
+    }
+
+    #[test]
+    fn rows_distinguish_missing_null_empty_and_invalid() {
+        let fields = [None, Some(Vec::new()), Some(b"24".to_vec())];
+        assert!(matches!(
+            Row::new(&fields, 4),
+            Err(RowError::FieldCount {
+                expected: 4,
+                actual: 3
+            })
+        ));
+        let row = Row::new(&fields, 3).unwrap();
+        assert_eq!(row.optional(0), Ok(None));
+        assert_eq!(row.required(0), Err(RowError::Null { column: 0 }));
+        assert_eq!(row.required(1).unwrap(), b"");
+        assert_eq!(
+            row.id(1),
+            Err(RowError::Invalid {
+                column: 1,
+                code: FieldCode::InvalidId
+            })
+        );
+        assert_eq!(
+            row.text(1, 64),
+            Err(RowError::Invalid {
+                column: 1,
+                code: FieldCode::Required
+            })
+        );
+        assert_eq!(row.id(2).unwrap().get(), 24);
+        assert_eq!(row.optional(3), Err(RowError::MissingColumn { column: 3 }));
+    }
+
+    struct Record(Id);
+
+    impl Model for Record {
+        fn from_row(row: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
+            Ok(Self(Row::new(row, 1)?.id(0)?))
+        }
+    }
+
+    #[test]
+    fn queries_keep_bindings_ordered_and_decode_the_selected_model() {
+        assert!(PageLimit::new(0).is_none());
+        assert!(PageLimit::new(65).is_none());
+        let limit = PageLimit::new(64).unwrap();
+        let params = [
+            Param::Text(b"Ada's note; $1"),
+            Param::Id(Id::new(2).unwrap()),
+            Param::Limit(limit),
+        ];
+        let sql = "SELECT id FROM tasks WHERE title = $1 AND project_id = $2 LIMIT $3";
+        let query = Query::<Record>::many(sql, &params, limit);
+        assert_eq!(query.sql(), sql);
+        assert_eq!(query.max_rows(), 64);
+        assert_eq!(query.params(), &params);
+        assert_eq!(
+            query.bind_values(),
+            vec![b"Ada's note; $1".to_vec(), b"2".to_vec(), b"64".to_vec()]
+        );
+        assert_eq!(query.decode(&[Some(b"7".to_vec())]).unwrap().0.get(), 7);
+        assert_eq!(Query::<Record>::one("SELECT 1", &[]).max_rows(), 1);
+    }
+
+    #[test]
+    fn fetch_distinguishes_adapter_count_and_row_errors() {
+        let params = [Param::Id(Id::new(27).unwrap())];
+        let sql = "SELECT id FROM tickets WHERE id = $1";
+        let query = Query::<Record>::one(sql, &params);
+        let good = query
+            .fetch(|statement, bound, max| {
+                assert_eq!(statement, sql);
+                assert!(bound.len() == 1 && bound[0] == b"27");
+                assert_eq!(max, 1);
+                Ok::<RawRows, ()>(vec![vec![Some(b"27".to_vec())]])
+            })
+            .unwrap();
+        assert_eq!(good[0].0.get(), 27);
+        assert!(query
+            .fetch(|_, _, _| Ok::<RawRows, ()>(vec![]))
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            query.fetch(|_, _, _| Err("offline")),
+            Err(FetchError::Adapter("offline"))
+        ));
+        assert!(matches!(
+            query.fetch(|_, _, _| Ok::<RawRows, ()>(vec![vec![None], vec![None]])),
+            Err(FetchError::TooManyRows {
+                limit: 1,
+                actual: 2
+            })
+        ));
+        let list = Query::<Record>::many(sql, &params, PageLimit::new(2).unwrap());
+        assert!(matches!(
+            list.fetch(|_, _, _| Ok::<RawRows, ()>(vec![vec![Some(b"27".to_vec())], vec![None]])),
+            Err(FetchError::Decode {
+                row: 1,
+                error: RowError::Null { column: 0 }
+            })
+        ));
+    }
+}

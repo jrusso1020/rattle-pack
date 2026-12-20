@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, length
+from Rattle.pack_model.crate.given use verified-parse_identity-given, verified-text_code-given
+from Rattle.pack_model.specs.Model use decimal, identity, text_class, text_tail
+from std.Path use ◌≡◌
+
+abbrev pub verified-parse_identity {𝓁} : verified-parse_identity-given {𝓁, _}
+verified-parse_identity = record {
+  loop-index = λ it. (it.index ≤ length it.args.bytes.now)
+    × (0 < it.value × it.value ≤ 9223372036854775807)
+    × (decimal it.value (drop it.index it.args.bytes.now) ≡ identity it.args.bytes.now);
+  loop-index-measure = λ it. length it.bytes - it.index;
+}
+
+abbrev pub verified-text_code {𝓁} : verified-text_code-given {𝓁, _}
+verified-text_code = record {
+  loop-index = λ it. (it.index ≤ length it.args.bytes.now)
+    × (text_tail it.nonblank (drop it.index it.args.bytes.now) ≡ text_class it.args.bytes.now it.args.max);
+  loop-index-measure = λ it. length it.bytes - it.index;
+}

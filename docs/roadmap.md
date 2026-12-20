@@ -1,24 +1,25 @@
 # Development priorities
 
-One repository keeps public APIs, examples and proof checks together. All five libraries depend only on the standard library. [Applications](../examples) have their own manifests and build targets.
+One repository keeps public APIs, examples and proof checks together. All six libraries depend only on the standard library. [Applications](../examples) have their own manifests and build targets.
 
-## Implemented through v0.3
+## Implemented through v0.4
 
 | Area | Evidence |
 | --- | --- |
 | Seeded property testing | Functional contracts on byte, printable ASCII, signed and unsigned search, replay and local shrinking |
 | Scripted I/O | Exact transfers, bounded schedule succession, ID replay and single-deletion minimization |
 | Length-prefixed streams | Public decoder and partition proof, saved failure replay and 115,200 repaired combinations |
-| HTTP/1.1 subset | Bounded parser, response writer, independent reference, fragmented pipelines and fault schedules |
-| Local PostgreSQL | Bound parameter queries, typed example model, changeset and [real server](../examples/notes) on isolated loopback |
+| HTTP/1.1 subset | Bounded head and body split proofs, explicit grammar boundary, EOF classification and reference comparison |
+| Local PostgreSQL | Bound parameters, multirow queries, explicit transactions, commit uncertainty and live rollback checks |
+| Typed models | Positive IDs, changesets, bounded typed queries and decoded records across three [Dispatch](../examples/dispatch) models |
 | Verification | [Proof scope](verification.md#functional-coverage), deliberate breakage, independent package builds and an external README consumer |
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Prove HTTP message boundaries | Relate the streaming parser to the written subset including malformed input, EOF and the unconsumed next request. |
-| P1 | Extend [the data layer](database.md) | Build a second model, test constraint errors and transactions against disposable PostgreSQL, then extract shared repository operations. |
+| P1 | Prove the head grammar | Connect the concrete grammar to a complete decision specification including duplicate lengths, required Host and rejected transfer codings. |
+| P1 | Extend [the data layer](database.md) | Map named database constraints to typed errors and test simultaneous transactions on separate sessions. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

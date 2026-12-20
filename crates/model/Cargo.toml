@@ -1,0 +1,10 @@
+[package]
+name = "pack_model"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+description = "Validated values, row decoding and typed query descriptions for Rattle"
+
+[features]
+default = ["rust-compat"]
+rust-compat = []

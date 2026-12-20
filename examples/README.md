@@ -1,17 +1,18 @@
 # Runnable examples
 
-Both programs consume public library APIs. Start with one trace, then follow the links to the code you want to reuse.
+All three programs consume public library APIs. Start with one trace, then follow the links to the code you want to reuse.
 
 | Program | Trace | Libraries |
 | --- | --- | --- |
+| [Dispatch](dispatch) | Terminal → HTTP → changeset → versioned ticket and history → framed export | [http](../crates/http), [model](../crates/model), [repo](../crates/repo), [frame](../crates/frame), plus check and iotest in tests |
 | [Notes](notes) | HTTP bytes → request → changeset → note → PostgreSQL → HTTP response | [http](../crates/http), [repo](../crates/repo) |
 | [Stream lab](stream-lab) | Seed → failing write → smaller input and schedule → replay → repair → HTTP comparison | [check](../crates/check), [iotest](../crates/iotest), [frame](../crates/frame), [http](../crates/http) |
 
-Run `scripts/showcase` from the root to exercise both programs with Rattle. See [prerequisites](../README.md#see-it-work). With a trusted extracted toolchain, set `RATTLE_TOOLS` to the directory containing `bin/rattle-run`. If Docker shares only part of your filesystem, set `RATTLE_TMP` to an existing shared directory and keep the toolchain on a shared path too.
+Run `scripts/showcase` from the root to exercise all three with Rattle. Use `scripts/showcase console` to explore Dispatch interactively. See [prerequisites](../README.md#see-it-work). With a trusted extracted toolchain, set `RATTLE_TOOLS` to the directory containing `bin/rattle-run`. If Docker shares only part of your filesystem, set `RATTLE_TMP` to an existing shared directory and keep the toolchain on a shared path too.
 
 ## Try just one library
 
-Each row points to a complete consumer with one library dependency. The first four commands use stable Rust offline. The last one builds the parameter example with Rattle and runs it against the disposable database as part of the full check.
+Each row points to a complete consumer with one library dependency. The first five commands use stable Rust offline. The last one builds the parameter example with Rattle and runs it against the disposable database as part of the full check.
 
 | Source | Command | Expected result |
 | --- | --- | --- |
@@ -19,6 +20,7 @@ Each row points to a complete consumer with one library dependency. The first fo
 | [short_io.rs](../crates/iotest/examples/short_io.rs) | `cargo run --offline --example short_io` | Interrupted reads and writes complete successfully |
 | [fragments.rs](../crates/frame/examples/fragments.rs) | `cargo run --offline --example fragments` | One message arrives in three fragments |
 | [pipeline.rs](../crates/http/examples/pipeline.rs) | `cargo run --offline --example pipeline` | A split body ends exactly where the next request begins |
+| [typed_query.rs](../crates/model/examples/typed_query.rs) | `cargo run --offline --example typed_query` | Typed bindings and a decoded ticket with an in-memory adapter |
 | [parameter.rs](../crates/repo/examples/parameter.rs) | `scripts/showcase ci` | PostgreSQL echoes a bound value without using a table |
 
 ## Where does an example belong?

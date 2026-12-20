@@ -1,0 +1,178 @@
+from Rattle.pack_http.types use
+  verified-HeadStop as HeadStop, verified-ParseError as Error, verified-Request as Request, verified-RequestParser as Parser
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌-◌, min, Option, None, Some, Result, Ok, Err
+from Prim.Native.Nat use suc, zero
+from Rattle.std.specs.Lemmas.Streams use take_least, drop_least
+from native.Bool use eqb, leb
+from native.List use drop, drop-append, get_or, length, take
+from std.Bool use Bool, cond, false
+from std.List use List, [], append_assoc, ◌∷◌, ◌++◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A complete head ends in the four bytes CR LF CR LF.
+abbrev pub head_end : List ℕ → Bool
+head_end head =
+  let n = length head in
+  cond (leb 4 n)
+    (cond (eqb (get_or head (n - 4) 0) 13)
+      (cond (eqb (get_or head (n - 3) 0) 10)
+        (cond (eqb (get_or head (n - 2) 0) 13) (eqb (get_or head (n - 1) 0) 10) false)
+        false)
+      false)
+    false
+
+pub record HeadScan : Type 0 where
+  pub head : List ℕ
+  pub rest : List ℕ
+  pub stop : HeadStop
+
+abbrev pub head_result : List ℕ → List ℕ → HeadStop → HeadScan
+head_result head rest stop = record { head = head; rest = rest; stop = stop }
+
+pub data HeadTransition : Type 0 where
+  full_before : HeadTransition
+  complete : HeadTransition
+  full_after : HeadTransition
+  more : HeadTransition
+
+abbrev classify : ℕ → List ℕ → ℕ → HeadTransition
+classify cap head byte =
+  let grown = head ++ [ byte ] in
+  cond (leb cap (length head)) full_before
+    (cond (head_end grown) complete
+      (cond (leb cap (length grown)) full_after more))
+
+abbrev observe : List ℕ → ℕ → List ℕ → HeadTransition → HeadScan → HeadScan
+observe head byte rest transition next =
+  let grown = head ++ [ byte ] in
+  elim transition [
+    | full_before ↦ head_result head (byte ∷ rest) HeadStop.Full
+    | complete ↦ head_result grown rest HeadStop.Ready
+    | full_after ↦ head_result grown rest HeadStop.Full
+    | more ↦ next
+  ]
+
+abbrev pub scan_head : ℕ → List ℕ → List ℕ → HeadScan
+scan_head cap head [] = head_result head [] HeadStop.Waiting
+scan_head cap head (byte ∷ rest) =
+  observe head byte rest (classify cap head byte) (scan_head cap (head ++ [ byte ]) rest)
+
+abbrev pub resume_head : ℕ → HeadScan → List ℕ → HeadScan
+resume_head cap first rest = elim first.stop [
+  | HeadStop.Waiting ↦ scan_head cap first.head rest
+  | HeadStop.Ready ↦ record first { rest = first.rest ++ rest }
+  | HeadStop.Full ↦ record first { rest = first.rest ++ rest }
+]
+
+-- Processing a split presents the same bounded head to the grammar and
+-- leaves the same suffix. Completion and cap failure both stop immediately.
+pub scan_head_append : (cap : ℕ) (head first rest : List ℕ)
+  → scan_head cap head (first ++ rest) ≡ resume_head cap (scan_head cap head first) rest
+scan_head_append cap head [] rest = refl
+scan_head_append cap head (byte ∷ first) rest =
+  let grown = head ++ [ byte ] in
+  elim (classify cap head byte) as (λ transition.
+    observe head byte (first ++ rest) transition (scan_head cap grown (first ++ rest)) ≡
+      resume_head cap (observe head byte first transition (scan_head cap grown first)) rest)
+    [ full_before ↦ refl
+    | complete ↦ refl
+    | full_after ↦ refl
+    | more ↦ scan_head_append cap grown first rest ]
+
+pub scan_head_split : (cap : ℕ) (head input : List ℕ)
+  → let after = scan_head cap head input in after.head ++ after.rest ≡ head ++ input
+scan_head_split cap head [] = refl
+scan_head_split cap head (byte ∷ rest) =
+  let grown = head ++ [ byte ] in
+  let split : grown ++ rest ≡ head ++ (byte ∷ rest) = append_assoc head [ byte ] rest in
+  elim (classify cap head byte) as (λ transition.
+    let after = observe head byte rest transition (scan_head cap grown rest) in
+    after.head ++ after.rest ≡ head ++ (byte ∷ rest))
+    [ full_before ↦ refl
+    | complete ↦ split
+    | full_after ↦ split
+    | more ↦ scan_head_split cap grown rest ∙ split ]
+
+take_body_append : (count : ℕ) (first rest : List ℕ)
+  → take count (first ++ rest) ≡ take count first ++ take (count - length first) rest
+take_body_append zero first rest =
+  let remaining : 0 - length first ≡ 0 = omega in
+  rw remaining refl
+take_body_append (suc count) [] _ = grind_qf
+take_body_append (suc count) (byte ∷ first) rest =
+  let remaining : suc count - length (byte ∷ first) ≡ count - length first = omega in
+  rw remaining (ap (byte ∷◌) (take_body_append count first rest))
+
+-- A body consumes the same prefix and leaves the same pipelined bytes when
+-- the second chunk is supplied separately with the unfilled byte count.
+pub body_partition : (count : ℕ) (first rest : List ℕ)
+  → let input = first ++ rest in
+    let used = min (length input) count in
+    (take used input ≡ take count first ++ take (count - length first) rest)
+    × (drop used input ≡ drop count first ++ drop (count - length first) rest)
+body_partition count first rest =
+  (take_least count (first ++ rest) ∙ take_body_append count first rest,
+    drop_least count (first ++ rest) ∙ drop-append count first rest)
+
+abbrev pub parser_initial : ℕ → ℕ → Parser
+parser_initial max_head max_body = record {
+  max_head = max_head; max_body = max_body; head = []; request = None; remaining = 0; failure = None;
+}
+
+abbrev pub parser_eof : Parser → Result Unit Error
+parser_eof old = elim old.failure [
+  | Some error ↦ Err error
+  | None ↦ elim old.request [
+    | Some pending ↦ Err Error.TruncatedBody
+    | None ↦ cond (eqb (length old.head) 0) (Ok tt) (Err Error.TruncatedHead)
+  ]
+]
+
+abbrev pub Reply : Type 0
+Reply = ℕ × Option Request
+
+abbrev pub HeadDecision : Type 0
+HeadDecision = Result (Request × ℕ) Error
+
+abbrev pub deliver : Parser → Request → List ℕ → ℕ → Parser × Reply
+deliver old request input used =
+  let count = min (length input) old.remaining in
+  let pending = old.remaining - count in
+  let updated = record request { body = request.body ++ take count input } in
+  cond (eqb pending 0)
+    (record old { request = None; remaining = 0 }, (used + count, Some updated))
+    (record old { request = Some updated; remaining = pending }, (used + count, None))
+
+abbrev pub apply_head : Parser → HeadDecision → List ℕ → ℕ → Parser × Result Reply Error
+apply_head old decision rest used = elim decision [
+  | Err error ↦ (record old { failure = Some error }, Err error)
+  | Ok pair ↦ let blank = record pair.0 { body = [] } in
+    let delivered = deliver (record old { head = []; remaining = pair.1 }) blank rest used in
+    cond (leb pair.1 old.max_body) (delivered.0, Ok delivered.1)
+      (record old { failure = Some Error.BodyTooLarge }, Err Error.BodyTooLarge)
+]
+
+-- The concrete grammar is called once, on exactly the collected head. Its
+-- decision determines the transition, without requiring a grammar model.
+abbrev pub recorded_push : (List ℕ → ℕ → HeadDecision → Type 0) → Parser → List ℕ → Parser → Result Reply Error → Type 0
+recorded_push admits old input after reply =
+  let outcome : Parser × Result Reply Error = (after, reply) in
+  elim old.failure [
+    | Some error ↦ outcome ≡ (old, Err error)
+    | None ↦ elim old.request [
+        | Some request ↦ let next = deliver (record old { request = None }) request input 0 in
+          outcome ≡ (next.0, Ok next.1)
+        | None ↦ let scanned = scan_head old.max_head old.head input in
+          let collected = record old { head = scanned.head } in
+          let used = length input - length scanned.rest in
+          elim scanned.stop [
+            | HeadStop.Waiting ↦ outcome ≡ (collected, Ok (used, None))
+            | HeadStop.Full ↦ outcome ≡ (record collected { failure = Some Error.HeaderTooLarge }, Err Error.HeaderTooLarge)
+            | HeadStop.Ready ↦ (decision : HeadDecision) × admits scanned.head old.max_body decision
+              × (outcome ≡ apply_head collected decision scanned.rest used)
+          ]
+      ]
+  ]
+
+abbrev pub observed_push : Parser → List ℕ → Parser → Result Reply Error → Type 0
+observed_push = recorded_push (λ _ _ _. Unit)

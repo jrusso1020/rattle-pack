@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_http.crate.given use verified-take_head-given
+from Rattle.pack_http.specs use scan_head
+from std.Path use ◌≡◌
+
+abbrev pub verified-take_head {𝓁} : verified-take_head-given {𝓁, _}
+verified-take_head = record {
+  loop-rest = λ at.
+    scan_head at.cap at.head.old at.rest.now ≡ scan_head at.args.cap at.args.head.old at.args.input.now;
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build both showcases with the pinned Rattle compiler, then run local PostgreSQL.
+# Build the selected showcases with the pinned Rattle compiler, then run local PostgreSQL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d "${RATTLE_TMP:-$PWD}/.showcase.XXXXXXXX")
@@ -9,9 +9,9 @@ cleanup() {
   rm -r -- "$tmp"
 }
 trap cleanup EXIT
-case "${1:-both}" in
-  both|lab|notes|ci) mode=${1:-both} ;;
-  *) echo 'Usage: scripts/showcase [lab|notes|both|ci]' >&2; exit 2 ;;
+case "${1:-all}" in
+  all|both|lab|notes|dispatch|console|ci) mode=${1:-all} ;;
+  *) echo 'Usage: scripts/showcase [all|lab|notes|dispatch|console|both|ci]' >&2; exit 2 ;;
 esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
@@ -42,14 +42,19 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       scripts/rattle
       scripts/stage /tmp/parameter-example crates/repo/examples/parameter.rs repo
       rattle-run --proved --threads 3 --build-only -o /tmp/parameter /tmp/parameter-example >/dev/null
-    elif [[ $1 != notes ]]; then
+    elif [[ $1 == lab || $1 == both || $1 == all ]]; then
       scripts/rattle demo
     fi
-    if [[ $1 != lab ]]; then scripts/rattle server /tmp/notes; fi
+    case "$1" in
+      notes|both|all|ci) scripts/rattle server /tmp/notes ;;
+    esac
+    case "$1" in
+      dispatch|console|all|ci) scripts/rattle dispatch /tmp/dispatch ;;
+    esac
   ' bash "$mode")
 docker start -a "$builder"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
-if [[ $mode != lab ]]; then
+if [[ $mode == notes || $mode == both || $mode == all || $mode == ci ]]; then
   echo 'Running the server and SQL checks on private loopback.'
   docker cp "$builder:/tmp/notes" "$tmp/notes"
   if [[ $mode == ci ]]; then
@@ -57,5 +62,15 @@ if [[ $mode != lab ]]; then
     scripts/notes "$tmp/notes" "$tmp/parameter"
   else
     scripts/notes "$tmp/notes"
+  fi
+fi
+
+if [[ $mode == dispatch || $mode == console || $mode == all || $mode == ci ]]; then
+  echo 'Starting Dispatch with a disposable database.'
+  docker cp "$builder:/tmp/dispatch" "$tmp/dispatch"
+  if [[ $mode == console ]]; then
+    scripts/dispatch "$tmp/dispatch" console
+  else
+    scripts/dispatch "$tmp/dispatch"
   fi
 fi

@@ -1,0 +1,179 @@
+//! A project board for isolated loopback development.
+mod input;
+mod output;
+mod store;
+
+#[cfg(test)]
+mod tests;
+
+use output::{list, Json};
+use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
+use pack_model::{FieldError, Id};
+use pack_repo::LocalRepo;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::time::Duration;
+use store::Problem;
+
+enum Response {
+    Json(Status, String),
+    Export(Vec<u8>),
+}
+
+enum Failure {
+    Invalid,
+    Fields(Vec<FieldError>),
+    Store(Problem),
+}
+
+impl From<Problem> for Failure {
+    fn from(problem: Problem) -> Self {
+        Self::Store(problem)
+    }
+}
+
+impl From<Vec<FieldError>> for Failure {
+    fn from(errors: Vec<FieldError>) -> Self {
+        Self::Fields(errors)
+    }
+}
+
+fn id(bytes: &[u8]) -> Result<Id, Failure> {
+    Id::parse(bytes).ok_or(Failure::Invalid)
+}
+
+fn route(repo: &LocalRepo<'_>, req: Request) -> Result<Response, Failure> {
+    let mut target = req.target.splitn(2, |b| *b == b'?');
+    let path = target.next().ok_or(Failure::Invalid)?;
+    let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
+    let query = target.next();
+    let get = matches!(req.method.as_slice(), b"GET" | b"HEAD");
+    let post = req.method == b"POST";
+    if get && !req.body.is_empty() || post && query.is_some() {
+        return Err(Failure::Invalid);
+    }
+    let after = match query {
+        None => None,
+        Some(bytes) => Some(id(bytes
+            .strip_prefix(b"after=")
+            .ok_or(Failure::Invalid)?)?),
+    };
+    let ok = Status::Ok;
+    let created = Status::Created;
+    let (status, json) = match parts.as_slice() {
+        [b"", b"projects"] if get => (ok, list(&store::projects(repo, after)?)),
+        [b"", b"projects"] if post => (
+            created,
+            store::create_project(repo, input::project(&req.body)?)?.json(),
+        ),
+        [b"", b"projects", p, b"tickets"] if get => (ok, list(&store::board(repo, id(p)?, after)?)),
+        [b"", b"projects", p, b"tickets"] if post => (
+            created,
+            store::create_ticket(repo, id(p)?, input::ticket(&req.body)?)?.json(),
+        ),
+        [b"", b"projects", p, b"tickets", t] if get => {
+            if after.is_some() {
+                return Err(Failure::Invalid);
+            }
+            (ok, store::find(repo, id(p)?, id(t)?)?.json())
+        }
+        [b"", b"projects", p, b"tickets", t, b"move"] if post => (
+            ok,
+            store::move_ticket(repo, id(p)?, id(t)?, input::movement(&req.body)?)?.json(),
+        ),
+        [b"", b"projects", p, b"tickets", t, b"history"] if get => {
+            (ok, list(&store::history(repo, id(p)?, id(t)?, after)?))
+        }
+        [b"", b"projects", p, b"tickets", t, b"export"] if get => {
+            let events = store::history(repo, id(p)?, id(t)?, after)?;
+            return Ok(Response::Export(
+                output::frames(&events).ok_or(Problem::Storage)?,
+            ));
+        }
+        _ => return Err(Failure::Store(Problem::Missing)),
+    };
+    Ok(Response::Json(status, json))
+}
+
+fn fail(failure: Failure) -> Response {
+    let (status, code) = match failure {
+        Failure::Invalid => (Status::BadRequest, "invalid_request"),
+        Failure::Fields(fields) => {
+            return Response::Json(
+                Status::BadRequest,
+                format!("{{\"errors\":{}}}", list(&fields)),
+            )
+        }
+        Failure::Store(Problem::Missing) => (Status::NotFound, "not_found"),
+        Failure::Store(Problem::Conflict) => (Status::Conflict, "conflict"),
+        Failure::Store(Problem::Storage) => (Status::InternalServerError, "storage_failure"),
+    };
+    Response::Json(status, format!("{{\"error\":\"{code}\"}}"))
+}
+
+fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
+    let timeout = Duration::from_secs(5);
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut parser = RequestParser::new(8192, 1024);
+    let mut buf = [0; 4096];
+    let mut count = 0;
+    loop {
+        let size = match stream.read(&mut buf) {
+            Ok(0) => {
+                if parser.finish().is_err() {
+                    stream.write_all(&encode_response(Status::BadRequest, b"", true, false))?;
+                }
+                return Ok(());
+            }
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let mut rest = &buf[..size];
+        while !rest.is_empty() {
+            let (used, next) = match parser.push(rest) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    return stream.write_all(&encode_response(error.status(), b"", true, false))
+                }
+            };
+            if used == 0 {
+                return Ok(());
+            }
+            rest = &rest[used..];
+            if let Some(request) = next {
+                count += 1;
+                let head = request.method == b"HEAD";
+                let mut close = request.close || count >= 16;
+                let result = route(repo, request).unwrap_or_else(fail);
+                let wire = match result {
+                    Response::Json(status, json) => {
+                        close |= status == Status::InternalServerError;
+                        encode_json_response(status, json.as_bytes(), close, head)
+                    }
+                    Response::Export(body) => encode_response(Status::Ok, &body, close, head),
+                };
+                stream.write_all(&wire)?;
+                if close {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let repo = LocalRepo::new(5432, "pack", "dispatch_app").unwrap();
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+    let listener = TcpListener::bind(addr).expect("could not bind loopback");
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = serve(stream, &repo);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}

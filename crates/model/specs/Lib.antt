@@ -1,0 +1,2 @@
+pub mod Model
+pub from Rattle.pack_model.specs.Model use identity, text_class

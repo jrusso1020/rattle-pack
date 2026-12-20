@@ -11,8 +11,8 @@ case "${CHECKED:-off}" in
   off) ;;
   *) echo 'CHECKED must be take or off.' >&2; exit 2 ;;
 esac
-"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/repo:repo_test
-"$bazel" build "${flags[@]}" //examples/notes:notes
+"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/repo:repo_test //crates/model:model_test
+"$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch
 "$bazel" run "${flags[@]}" //examples/stream-lab:demo
 "$bazel" run "${flags[@]}" //contracts:accounting
 

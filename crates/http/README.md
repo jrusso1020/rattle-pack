@@ -18,11 +18,30 @@ Construct `RequestParser` with inclusive limits for head and body bytes. The hea
 
 Pass each received chunk to `push`. If a request completes, use the returned byte count to pass any rest of the chunk back to `push`. A parse error is permanent and the caller should close the connection. `finish` checks EOF for an unfinished head or body. Apply the request's `close` decision before dispatching any later request.
 
-`encode_response` emits a fixed status line, an exact decimal content length, and an optional `Connection: close` field. For HEAD, pass the representation bytes and set `head_only` to omit them from the wire. The encoder identifies bodies as `application/octet-stream` and disables content sniffing. The caller controls when to close and how to retry writes.
+`encode_response` emits `application/octet-stream` and `encode_json_response`
+emits `application/json`. Both provide an exact decimal content length, an
+optional `Connection: close` field, and a header that disables content
+sniffing. For HEAD, pass the representation bytes and set `head_only` to omit
+them from the wire. The caller controls when to close and how to retry writes.
 
 ## Verified operations and tests
 
-`length_digit` is the decimal accumulator used while checking body lengths. Its contract proves successful steps equal the base-ten calculation, and excess values are rejected without overflow. `append_body` proves the exact count consumed, the exact appended byte prefix, and the change to the remaining body length. Its functional contract applies on normal return, which may require allocation.
+The running parser's constructor, head loop, body transition, and EOF check
+refine the byte-stream model in `specs/Lib.antt`. The head loop stops on the
+first CRLFCRLF or when its limit rules out completing the head. The head split
+law preserves both the bytes sent to the grammar and the untouched suffix.
+The body contract accounts for every appended byte, the length still due,
+and the number of bytes left for the caller. The body split law gives the
+same body prefix and remainder after splitting the input. The model also
+specifies rejection, its persistence, and the distinct EOF results.
+
+The concrete head grammar makes one bounded decision over the exact collected
+bytes and configured body limit. The framing proof applies to any grammar
+decision, and the callback contract relates the decision to that precise input
+under a pure grammar model. Syntax tests cover the concrete grammar rules.
+The decimal digit primitive separately proves that excess body lengths are
+rejected without overflow. The parser contracts describe normal returns,
+which may require allocation.
 
 Unit tests cover every split of a two-request pipeline, inclusive bounds, sticky failures, EOF, header grammar, unsupported framing, overflowing lengths, and binary and HEAD response encoding.
 

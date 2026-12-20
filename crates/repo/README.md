@@ -1,11 +1,19 @@
 # pack_repo
 
-A small PostgreSQL v3 adapter for isolated development. It connects only to IPv4 loopback and requires a server that accepts the session without a password. There is no TLS or password exchange. Use disposable data and keep trust authentication isolated.
+A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loopback and uses passwordless authentication inside a private test network with disposable data.
 
-[Bind a value](examples/parameter.rs) with `LocalRepo::query_one("SELECT $1::text", &[value])`. The statement is a static string. PostgreSQL must be able to infer parameter types. Use placeholders for values and keep table and column names fixed. The adapter sends Parse, Bind, Execute and Sync in a fresh session for each call.
+## Queries
 
-- A successful call returns zero or one row. Fields are optional byte vectors in text format. SQL NULL and an empty field are distinct. Validate column count, encoding and application invariants when constructing a model.
-- SQL and each of up to 16 text parameters are limited to 8192 bytes and exclude NUL. Responses are bounded to 64 fields per row and 65536 bytes per message body. More than one row is an error.
-- Timeouts apply per socket operation. A failure after sending a write can follow a commit. Never assume that an error implies rollback. The adapter does no automatic retry.
+[Bind a value](examples/parameter.rs) with `LocalRepo::query_one("SELECT $1::text", &[value])`. Use static statements and placeholders for values. PostgreSQL infers parameter types from the statement. The adapter sends Parse, Bind, Execute and Sync in a fresh session for each standalone query.
 
-The [wire contracts](src/verified.rt) check message length decoding and the length and contents of an appended Bind field. Run `cargo test -p pack_repo` offline or `scripts/showcase notes` for a real database round trip. The [consumer](../../examples/notes) owns the schema, migration, SQL and validation. See the [data layer plan](../../docs/database.md) for future modeling, transactions and pooling.
+- `query_one` returns zero or one row. `query_many` returns rows in wire order up to the supplied cap of 0 through 64. An additional row produces `TooManyRows` and closes the session. A cap of zero suits statements without a result set. Put a bounded `LIMIT` and a deterministic `ORDER BY` in list queries.
+- Fields are optional byte vectors in text format. SQL NULL and an empty field are distinct. Validate column count, encoding and application invariants when constructing a model.
+- SQL and each of up to 16 text parameters are limited to 8192 bytes and exclude NUL. Responses are bounded to 64 fields per row, 65536 bytes per message body, and 128 message frames per query. Timeouts apply per socket operation.
+
+## Transactions
+
+Use `LocalRepo::begin` to obtain a dedicated `Transaction`. Its `query_one` and `query_many` methods accept static statements starting with SELECT, INSERT, UPDATE, DELETE or WITH, following optional ASCII whitespace. The same session processes each statement in order. To end the transaction, consume it with `commit` or `rollback`.
+
+A statement rejected by PostgreSQL leaves the transaction available for rollback after the adapter receives its failed-transaction status. A wire error, transport failure or excess result closes the session. Dropping an open session lets PostgreSQL roll back the transaction. Commit succeeds after the server confirms both `COMMIT` and the idle state. An unconfirmed commit returns `UnknownOutcome`. Reconcile it against durable data before reissuing a write. A standalone write can also commit before the client sees a transport error. [PostgreSQL message flow](https://www.postgresql.org/docs/current/protocol-flow.html).
+
+The [wire contracts](src/verified.rt) cover message lengths, appended Bind fields and the exact byte used to validate ReadyForQuery state. PostgreSQL controls database execution and durability. Run `cargo test -p pack_repo` for transcript tests or `scripts/showcase notes` for a live round trip. The [consumer](../../examples/notes) owns the schema, migration, SQL and validation.

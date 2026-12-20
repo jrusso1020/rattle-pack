@@ -1,0 +1,98 @@
+use super::*;
+use pack_check::{check, Config};
+use pack_frame::Decoder;
+use pack_iotest::{ReadStep, ScriptedReader};
+use pack_model::{Model, Text};
+
+#[test]
+fn writable_fields_are_explicit_and_decoded_once() {
+    let ticket = input::ticket(b"title=Calibrate+%22N%22%26%2B%2520&priority=high")
+        .ok()
+        .unwrap();
+    assert_eq!(ticket.title.as_bytes(), b"Calibrate \"N\"&+%20");
+    for form in [
+        "title=t&priority=high&id=7",
+        "title=t&priority=high&project_id=3",
+        "title=t&title=t&priority=high",
+        "title=t&priority=low",
+        "title=%&priority=high",
+        "title=%2&priority=high",
+        "title=%xy&priority=high",
+        "title=%00&priority=high",
+        "title=t&priority=high&status=done",
+    ] {
+        assert!(input::ticket(form.as_bytes()).is_err());
+    }
+    let errors = input::ticket(b"title=+&priority=").err().unwrap();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].field, "title");
+    assert_eq!(errors[1].field, "priority");
+    assert!(input::project(b"name=a&name=b").is_err());
+    assert!(input::movement(b"version=01&status=doing").is_err());
+}
+
+#[test]
+fn row_shape_and_json_escaping() {
+    let id = Some(b"1".to_vec());
+    assert!(store::Project::from_row(&[id.clone(), None]).is_err());
+    assert!(store::Ticket::from_row(std::slice::from_ref(&id)).is_err());
+    assert!(store::Activity::from_row(&[id.clone(), id.clone(), Some(b"lost".to_vec())]).is_err());
+    let project = store::Project::from_row(&[id, Some(b"A\\\"B".to_vec())]).unwrap();
+    assert_eq!(project.json(), r#"{"id":1,"name":"A\\\"B"}"#);
+}
+
+#[test]
+fn seeded_history_survives_short_reads_and_interruptions() {
+    check(
+        Config {
+            seed: 7001,
+            cases: 128,
+            max_len: 10,
+            max_shrink_attempts: 128,
+        },
+        |data| {
+            let mut events = Vec::new();
+            let mut steps = Vec::new();
+            for (index, &value) in data.iter().enumerate() {
+                let label: &[u8] = match value % 3 {
+                    0 => b"open",
+                    1 => b"doing",
+                    _ => b"done",
+                };
+                events.push(store::Activity {
+                    ticket: Id::new(9).unwrap(),
+                    version: Id::new(index as i64 + 1).unwrap(),
+                    status: Text::parse(label, 5).unwrap(),
+                });
+                steps.push(ReadStep::Error(ErrorKind::Interrupted));
+                steps.push(ReadStep::Limit(1 + value as usize % 11));
+            }
+            let Some(wire) = output::frames(&events) else {
+                return false;
+            };
+            let mut reader = ScriptedReader::new(&wire, &steps);
+            let mut decoder = Decoder::new(128);
+            let mut decoded = Vec::new();
+            let mut buf = [0; 13];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if decoder.push(&buf[..n], &mut decoded).is_err() {
+                            return false;
+                        }
+                    }
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return false,
+                }
+            }
+            decoder.finish().is_ok()
+                && decoded.len() == events.len()
+                && events
+                    .iter()
+                    .zip(decoded)
+                    .all(|(event, bytes)| event.json().as_bytes() == bytes)
+        },
+    )
+    .unwrap();
+}

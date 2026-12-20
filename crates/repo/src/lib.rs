@@ -1,8 +1,12 @@
-//! Single-row PostgreSQL v3 extended queries for isolated loopback development.
+//! Bounded PostgreSQL v3 queries and transactions for isolated loopback development.
 //! Only non-password authentication on a private loopback is supported.
 
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
+
+mod transaction;
+
+pub use transaction::Transaction;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -16,12 +20,19 @@ pub enum Error {
     Rejected,
     Protocol,
     TooManyRows,
+    /// The transaction cannot continue. A failed session can only be rolled back or dropped.
+    TransactionAborted,
+    /// PostgreSQL reported an uncertain outcome, or a commit could not be confirmed.
+    UnknownOutcome,
 }
 
 /// Raw text fields in column order. SQL NULL is distinct from an empty field.
 pub type Row = Vec<Option<Vec<u8>>>;
 
-/// Connection settings. Each query gets a fresh session, with no retries.
+/// Maximum number of rows retained for one query.
+pub const MAX_ROWS: usize = 64;
+
+/// Connection settings. Standalone queries and transactions start fresh sessions.
 pub struct LocalRepo<'a> {
     port: u16,
     database: &'a str,
@@ -44,7 +55,33 @@ impl<'a> LocalRepo<'a> {
     /// are sent separately in text format. The server must infer their types.
     /// A connection error after sending a write can mean the write committed.
     pub fn query_one(&self, sql: &'static str, params: &[&[u8]]) -> Result<Option<Row>, Error> {
-        let request = prepare(sql, params)?;
+        let mut rows = self.query_many(sql, params, 1)?;
+        Ok(rows.pop())
+    }
+
+    /// Run a standalone query with an inclusive result cap up to [MAX_ROWS].
+    /// If an implicit write fails after it was sent, it may have committed.
+    pub fn query_many(
+        &self,
+        sql: &'static str,
+        params: &[&[u8]],
+        max_rows: usize,
+    ) -> Result<Vec<Row>, Error> {
+        let request = query_request(sql, params, max_rows)?;
+        let mut stream = self.connect()?;
+        let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows);
+        if synchronized(&result) {
+            terminate(&mut stream);
+        }
+        result
+    }
+
+    /// Open a private session and begin one explicit transaction.
+    pub fn begin(&self) -> Result<Transaction, Error> {
+        Transaction::begin(self.connect()?)
+    }
+
+    fn connect(&self) -> Result<TcpStream, Error> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
         let timeout = Duration::from_secs(3);
         let mut stream =
@@ -64,11 +101,26 @@ impl<'a> LocalRepo<'a> {
         message(&mut packet, &start);
         stream.write_all(&packet).map_err(|_| Error::Unavailable)?;
         authenticate(&mut stream)?;
-        stream.write_all(&request).map_err(|_| Error::Unavailable)?;
-        let result = receive(&mut stream);
-        let _ = stream.write_all(b"X\0\0\0\x04");
-        result
+        Ok(stream)
     }
+}
+
+fn query_request(sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<u8>, Error> {
+    if max_rows > MAX_ROWS {
+        return Err(Error::InvalidInput);
+    }
+    prepare(sql, params)
+}
+
+fn synchronized<T>(result: &Result<T, Error>) -> bool {
+    matches!(
+        result,
+        Ok(_) | Err(Error::Rejected | Error::TransactionAborted)
+    )
+}
+
+fn terminate<W: Write>(stream: &mut W) {
+    let _ = stream.write_all(b"X\0\0\0\x04");
 }
 
 fn valid_name(s: &str) -> bool {
@@ -147,47 +199,144 @@ fn read_message<R: Read>(stream: &mut R) -> Result<(u8, Vec<u8>), Error> {
     stream
         .read_exact(&mut body)
         .map_err(|_| Error::Unavailable)?;
-    if head[0] == b'E' {
-        return Err(Error::Rejected);
-    }
     Ok((head[0], body))
 }
 
 fn authenticate<R: Read>(stream: &mut R) -> Result<(), Error> {
     let (tag, body) = read_message(stream)?;
+    if tag == b'E' {
+        return Err(Error::Rejected);
+    }
     if tag != b'R' || body.as_slice() != [0, 0, 0, 0] {
         return Err(Error::UnsupportedAuthentication);
     }
     for _ in 0..64 {
         let (tag, body) = read_message(stream)?;
         match tag {
+            b'E' => return Err(Error::Rejected),
             b'K' | b'S' | b'N' => {}
-            b'Z' if body.as_slice() == b"I" => return Ok(()),
+            b'Z' if verified::ready_state(body.as_slice(), b'I') => return Ok(()),
             _ => return Err(Error::Protocol),
         }
     }
     Err(Error::Protocol)
 }
 
-fn receive<R: Read>(stream: &mut R) -> Result<Option<Row>, Error> {
-    let mut result = None;
-    let mut phase = 0;
-    for _ in 0..64 {
+#[derive(Clone, Copy)]
+struct Cycle {
+    success: u8,
+    failure: u8,
+    command: Option<&'static [u8]>,
+}
+
+const AUTOCOMMIT: Cycle = Cycle {
+    success: b'I',
+    failure: b'I',
+    command: None,
+};
+
+enum Phase {
+    Parse,
+    Bind,
+    Execute,
+    Complete,
+    Rejected(Error),
+}
+
+fn exchange<S: Read + Write>(
+    stream: &mut S,
+    request: &[u8],
+    cycle: Cycle,
+    max_rows: usize,
+) -> Result<Vec<Row>, Error> {
+    stream.write_all(request).map_err(|_| Error::Unavailable)?;
+    receive(stream, cycle, max_rows)
+}
+
+fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Vec<Row>, Error> {
+    let mut rows = Vec::new();
+    let mut phase = Phase::Parse;
+    for _ in 0..(MAX_ROWS + 64) {
         let (tag, body) = read_message(stream)?;
-        match tag {
-            b'N' => {}
-            b'1' if phase == 0 && body.is_empty() => phase = 1,
-            b'2' if phase == 1 && body.is_empty() => phase = 2,
-            b'D' if phase == 2 => {
-                if result.is_some() {
+        if tag == b'N' {
+            continue;
+        }
+        phase = match (phase, tag) {
+            (Phase::Parse, b'1') if body.is_empty() => Phase::Bind,
+            (Phase::Bind, b'2') if body.is_empty() => Phase::Execute,
+            (Phase::Execute, b'D') => {
+                if rows.len() == max_rows {
                     return Err(Error::TooManyRows);
                 }
-                result = Some(row(&body)?);
+                rows.push(row(body.as_slice())?);
+                Phase::Execute
             }
-            b'C' if phase == 2 && body.len() > 1 && body.last() == Some(&0) => phase = 3,
-            b'Z' if phase == 3 && body.as_slice() == b"I" => return Ok(result),
+            (Phase::Execute, b'C') => completion(cycle, body.as_slice())?,
+            (Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
+                Phase::Rejected(server_error(body.as_slice())?)
+            }
+            (Phase::Complete, b'E') if cycle.command.is_none() && cycle.success == b'I' => {
+                // Sync can reject an implicit commit after CommandComplete.
+                Phase::Rejected(server_error(body.as_slice())?)
+            }
+            (Phase::Complete, b'Z') if verified::ready_state(body.as_slice(), cycle.success) => {
+                return Ok(rows)
+            }
+            (Phase::Rejected(error), b'Z')
+                if verified::ready_state(body.as_slice(), cycle.failure) =>
+            {
+                return Err(error);
+            }
             _ => return Err(Error::Protocol),
+        };
+    }
+    Err(Error::Protocol)
+}
+
+fn completion(cycle: Cycle, body: &[u8]) -> Result<Phase, Error> {
+    if let Some(expected) = cycle.command {
+        if body == expected {
+            return Ok(Phase::Complete);
         }
+        if expected == b"COMMIT\0" && body == b"ROLLBACK\0" {
+            return Ok(Phase::Rejected(Error::TransactionAborted));
+        }
+    } else if body.len() > 1 && body.last() == Some(&0) && !body[..body.len() - 1].contains(&0) {
+        return Ok(Phase::Complete);
+    }
+    Err(Error::Protocol)
+}
+
+fn server_error(mut body: &[u8]) -> Result<Error, Error> {
+    let mut outcome = None;
+    while let Some((&field, rest)) = body.split_first() {
+        if field == 0 {
+            if rest.is_empty() {
+                return outcome.ok_or(Error::Protocol);
+            }
+            break;
+        }
+        let end = rest
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(Error::Protocol)?;
+        if field == b'C' {
+            let code = &rest[..end];
+            if outcome.is_some()
+                || code.len() != 5
+                || !code
+                    .iter()
+                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            {
+                return Err(Error::Protocol);
+            }
+            outcome = Some(if code == b"08007" || code == b"40003" {
+                Error::UnknownOutcome
+            } else {
+                Error::Rejected
+            });
+        }
+        body = &rest[end + 1..];
     }
     Err(Error::Protocol)
 }
@@ -236,12 +385,77 @@ mod tests {
         let mut challenge = &b"R\0\0\0\x08\0\0\0\x03"[..];
         assert!(authenticate(&mut challenge) == Err(Error::UnsupportedAuthentication));
         let mut error = &b"E\0\0\0\x04"[..];
-        assert!(receive(&mut error) == Err(Error::Rejected));
+        assert!(receive(&mut error, AUTOCOMMIT, 1) == Err(Error::Protocol));
         let mut early = &b"Z\0\0\0\x05I"[..];
-        assert!(receive(&mut early) == Err(Error::Protocol));
+        assert!(receive(&mut early, AUTOCOMMIT, 1) == Err(Error::Protocol));
         let mut extra = &b"1\0\0\0\x042\0\0\0\x04D\0\0\0\x06\0\0D\0\0\0\x06\0\0"[..];
-        assert!(receive(&mut extra) == Err(Error::TooManyRows));
+        assert!(receive(&mut extra, AUTOCOMMIT, 1) == Err(Error::TooManyRows));
         let mut missing_ready = &b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0dSELECT 0\0"[..];
-        assert!(receive(&mut missing_ready) == Err(Error::Unavailable));
+        assert!(receive(&mut missing_ready, AUTOCOMMIT, 1) == Err(Error::Unavailable));
+    }
+    // Construct bounded server packets using the wire length encoder.
+    fn backend(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
+        out.push(tag);
+        message(out, body);
+    }
+
+    fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        backend(&mut wire, b'1', b"");
+        backend(&mut wire, b'2', b"");
+        for &body in rows {
+            backend(&mut wire, b'D', body);
+        }
+        backend(&mut wire, b'C', complete);
+        backend(&mut wire, b'Z', ready);
+        wire
+    }
+
+    #[test]
+    fn preserves_row_order_and_distinguishes_result_limits() {
+        let first = b"\0\x01\0\0\0\x01a";
+        let second = b"\0\x01\xff\xff\xff\xff";
+        let wire = command(&[first, second], b"SELECT 2\0", b"I");
+        let rows = receive(&mut wire.as_slice(), AUTOCOMMIT, 2).unwrap();
+        assert!(rows.len() == 2);
+        assert!(rows[0][0].as_ref().unwrap().as_slice() == b"a");
+        assert!(rows[1][0].is_none());
+        assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 1) == Err(Error::TooManyRows));
+        assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0) == Err(Error::TooManyRows));
+        let wire = command(&[], b"UPDATE 0\0", b"I");
+        assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0)
+            .unwrap()
+            .is_empty());
+        assert!(query_request("SELECT 1", &[], MAX_ROWS + 1) == Err(Error::InvalidInput));
+    }
+
+    #[test]
+    fn requires_valid_single_ready_byte_and_completion() {
+        let ready = [b"I\0".as_slice(), b"T", b"E", b""];
+        for body in ready {
+            let wire = command(&[], b"SELECT 0\0", body);
+            assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0) == Err(Error::Protocol));
+        }
+        let wire = command(&[], b"SELECT\0trailing\0", b"I");
+        assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0) == Err(Error::Protocol));
+    }
+
+    #[test]
+    fn backend_error_requires_matching_ready_and_well_formed_sqlstate() {
+        let mut error = Vec::new();
+        backend(&mut error, b'E', b"SERROR\0C23505\0Mduplicate\0\0");
+        assert!(receive(&mut error.as_slice(), AUTOCOMMIT, 0) == Err(Error::Unavailable));
+        backend(&mut error, b'Z', b"I");
+        assert!(receive(&mut error.as_slice(), AUTOCOMMIT, 0) == Err(Error::Rejected));
+
+        let mut bad = Vec::new();
+        backend(&mut bad, b'E', b"C23505\0C23505\0\0");
+        backend(&mut bad, b'Z', b"I");
+        assert!(receive(&mut bad.as_slice(), AUTOCOMMIT, 0) == Err(Error::Protocol));
+
+        let mut unknown = Vec::new();
+        backend(&mut unknown, b'E', b"C08007\0\0");
+        backend(&mut unknown, b'Z', b"I");
+        assert!(receive(&mut unknown.as_slice(), AUTOCOMMIT, 0) == Err(Error::UnknownOutcome));
     }
 }

@@ -1,11 +1,13 @@
 # Rattle Pack
 
-Build a small HTTP service backed by PostgreSQL, or track down a lost byte in a streaming protocol. Five independent libraries for [Rattle](https://github.com/anthropics/rattle) provide the pieces. Each depends only on the standard library and has a stable Rust compatibility build.
+Build a PostgreSQL-backed issue tracker, trace a request through a transaction, or reproduce a lost byte in a stream. Six independent libraries for [Rattle](https://github.com/anthropics/rattle) provide the pieces. Each depends only on the standard library and has a stable Rust compatibility build.
 
 ## See it work
 
 | Start here | What to look for | Run from the repository root |
 | --- | --- | --- |
+| [Dispatch](examples/dispatch) | Move tickets on an interactive board, reject a stale edit and inspect the framed history. | `scripts/showcase console` |
+| [Dispatch walkthrough](examples/dispatch#break-the-second-write) | Force a failed history insert and check that the ticket update rolls back too. | `scripts/showcase dispatch` |
 | [Notes service](examples/notes) | Follow a request through validation, a bound SQL query and a response. Verify storage independently and see what happens when the database stops. | `scripts/showcase notes` |
 | [Stream lab](examples/stream-lab) | Shrink a 256-byte failure to two bytes, replay it in another process and test the repair across 115,200 combinations. Then exercise HTTP with the same tools. | `scripts/showcase lab` |
 
@@ -15,7 +17,7 @@ cd rattle-pack
 scripts/showcase
 ```
 
-This runs both [examples](examples) with proof checking. It needs Docker with Linux amd64 and AVX2 support, Bash, curl, tar, zstd and a SHA-256 utility. Allow several GB for the pinned [community compiler and library evidence](docs/verification.md#rattle-on-linux) (882 MiB download) and container images. PostgreSQL runs on isolated loopback with synthetic data and no published ports. The script removes the containers on exit.
+This runs all three [examples](examples) noninteractively with proof checking. It needs Docker with Linux amd64 and AVX2 support, Bash, curl, tar, zstd and a SHA-256 utility. Allow several GB for the pinned [community compiler and library evidence](docs/verification.md#rattle-on-linux) (882 MiB download) and container images. PostgreSQL runs on isolated loopback with synthetic data and no published ports. The script removes the containers on exit.
 
 For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`. Replay the failure with `cargo run --offline -p pack-demo -- --replay v1/0/0/0`. Use the Rattle path above for proof checking.
 
@@ -24,7 +26,8 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 | Library | What it gives you | Smallest example |
 | --- | --- | --- |
 | [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
-| [pack_repo](crates/repo) | Parameterized, single-row PostgreSQL queries on isolated loopback | [Bind a text value](crates/repo/examples/parameter.rs) |
+| [pack_model](crates/model) | Changesets, validated IDs and text, typed queries and row decoding | [Fetch a typed ticket](crates/model/examples/typed_query.rs) |
+| [pack_repo](crates/repo) | Bounded PostgreSQL queries and explicit transactions on isolated loopback | [Bind a text value](crates/repo/examples/parameter.rs) |
 | [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
 | [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
@@ -78,6 +81,7 @@ Add just the targets you use to your Rattle rule's `deps` alongside `@rattle//li
 "@rattle_pack//crates/iotest:pack_iotest",
 "@rattle_pack//crates/frame:pack_frame",
 "@rattle_pack//crates/http:pack_http",
+"@rattle_pack//crates/model:pack_model",
 "@rattle_pack//crates/repo:pack_repo",
 ```
 
@@ -85,7 +89,7 @@ For Cargo, keep the default `rust-compat` feature enabled and use a path depende
 
 ## What is proved?
 
-The [proof coverage table](docs/verification.md#functional-coverage) separates theorems from executable checks. For example, the frame decoder produces the same state and messages for any partition of the same bytes. The search proofs give local guarantees under callback contracts and attempt budgets. HTTP and PostgreSQL have proofs for specific wire operations. The service as a whole is integration-tested.
+The [proof coverage table](docs/verification.md#functional-coverage) separates theorems from executable checks. For example, the frame decoder produces the same state and messages for any partition of the same bytes. The search proofs give local guarantees under callback contracts and attempt budgets. The HTTP proofs cover bounded stream framing with an explicit head grammar boundary. Model validation and PostgreSQL wire helpers have their own contracts. The services, SQL and rollback behavior are integration-tested.
 
 Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for the Rattle examples, deliberate proof failures and the database round trip. The [Bazel gate](docs/verification.md#separate-crates) also builds separate packages and runs the property above in a fresh consumer.
 

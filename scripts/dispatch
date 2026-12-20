@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# A private service, a PostgreSQL instance and a terminal client share loopback.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. scripts/isolated-db
+
+if (( $# > 2 )) || [[ ${2:-tour} != tour && ${2:-tour} != console ]]; then
+  echo 'Usage: scripts/dispatch [linux-amd64-server [tour|console]]' >&2
+  exit 2
+fi
+if (( $# == 0 )); then
+  scripts/rattle dispatch "$tmp/dispatch"
+else
+  cp "$1" "$tmp/dispatch"
+fi
+chmod 755 "$tmp/dispatch"
+start_database
+sql -q <examples/dispatch/migrations/001_dispatch.sql
+start_app "$tmp/dispatch"
+docker cp examples/dispatch/client.py "$client:/tmp/client.py"
+if [[ ${2:-tour} == console ]]; then
+  flags=(-i)
+  if [[ -t 0 && -t 1 ]]; then flags+=(-t); fi
+  docker exec "${flags[@]}" "$client" python -B /tmp/client.py
+  exit
+fi
+docker cp examples/dispatch/acceptance.py "$client:/tmp/acceptance.py"
+check_dispatch() { docker exec "$client" python -B /tmp/acceptance.py "$1"; }
+check_dispatch tour
+# Fail the second write of an otherwise valid transition in this private cluster.
+sql -q -c 'REVOKE INSERT ON public.activity FROM dispatch_app'
+check_dispatch rollback
+sql -q -c 'GRANT INSERT ON public.activity TO dispatch_app'
+check_dispatch recovery
+verified=$(sql -At <<'SQL'
+SELECT (SELECT count(*) FROM projects) = 2
+   AND (SELECT count(*) FROM tickets) = 12
+   AND (SELECT count(*) FROM activity) = 17
+   AND (SELECT string_agg(status, ',' ORDER BY version) FROM activity WHERE ticket_id=1) = 'open,doing,done,open'
+   AND NOT EXISTS (
+     SELECT FROM tickets t
+     WHERE t.version <> (SELECT count(*) FROM activity a WHERE a.ticket_id=t.id)
+        OR NOT EXISTS (SELECT FROM activity a WHERE a.ticket_id=t.id AND a.version=t.version AND a.status=t.status)
+   );
+SQL
+)
+[[ $verified == t ]] || { echo 'Unexpected transaction results.' >&2; exit 1; }
+echo 'PostgreSQL confirmed 2 projects, 12 tickets and 17 activity records.'
+docker stop -t 10 "$db" >/dev/null
+check_dispatch offline

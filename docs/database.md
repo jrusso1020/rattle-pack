@@ -13,11 +13,19 @@ The first vertical slice is a notes application. A new note accepts only a body.
 3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. A fresh connection keeps a bad session from affecting later requests.
 4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
 
+## From one record to a project board
+
+[Dispatch](../examples/dispatch) uses three related records. The reusable [pack_model](../crates/model) owns checks for positive IDs and bounded text, row access, changesets and typed queries. The independent [pack_repo](../crates/repo) owns PostgreSQL messages, row caps and session state. The application supplies the adapter closure to `Query::fetch`. It can run the same decoding logic with a test double, a single query, or a transaction.
+
+The [application store](../examples/dispatch/src/store.rs) owns the queries. It updates the matching version and inserts a history row before committing. The [schema](../examples/dispatch/migrations/001_dispatch.sql) rejects duplicate versions of the same ticket and restricts the service role to specific write columns. A fresh read distinguishes stale edits from missing records. The application never automatically repeats a write. Lists use keyset pagination and enforce the same ten-row limit in SQL and at the adapter boundary.
+
+These APIs validate parameter representations and decoded results at runtime. They do not type-check SQL against the database schema. The application is responsible for placeholder order, query semantics and permission checks.
+
 ## Evolution
 
-- Extract a shared repository interface after a second model demonstrates which operations repeat. Keep generated IDs, timestamps and associations out of mutable input fields. Map stable constraint names to field-level changeset errors.
-- Add a typed query layer with a closed set of identifiers, parameter binding and bounded pagination. Test nullability, numeric limits and text encoding against the real adapter.
-- Add transactions with explicit commit and rollback states. Test cancellation, ambiguous commits, concurrent updates with optimistic locking and pool recovery before adding reuse. Migrations need an application compatibility window and a rollback rehearsal on disposable copies.
+- Keep generated IDs, timestamps and associations out of mutable input fields. Map stable constraint names to field-level changeset errors.
+- Explore a closed set of identifiers for composable filters. Test nullability, numeric limits and text encoding against the real adapter.
+- Test cancellation, concurrent connections and pool recovery before adding session reuse. Migrations need an application compatibility window and a rollback rehearsal on disposable copies.
 - Add explicit preloading and bounded associations. Consider code generation for the schema only after the first two models agree on a pattern. Avoid global state, hidden reads and automatic mass assignment.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. A server-side database failure returns a generic response. No SQL, request bodies or driver errors should enter application logs.

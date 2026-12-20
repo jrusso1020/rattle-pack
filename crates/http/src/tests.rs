@@ -1,4 +1,4 @@
-use super::{encode_response, ParseError, Request, RequestParser, Status};
+use super::{encode_json_response, encode_response, ParseError, Request, RequestParser, Status};
 
 fn feed(parser: &mut RequestParser, mut bytes: &[u8], requests: &mut Vec<Request>) {
     while !bytes.is_empty() {
@@ -138,4 +138,8 @@ fn encodes_binary_and_head_responses_with_consistent_lengths() {
     );
     let head = encode_response(Status::Ok, b"abc", false, true);
     assert!(head.as_slice() == b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\n\r\n");
+    let conflict = encode_json_response(Status::Conflict, b"{}", false, false);
+    assert!(conflict.as_slice() == b"HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\n\r\n{}");
+    let head = encode_json_response(Status::Conflict, b"{}", true, true);
+    assert!(head.as_slice() == b"HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
 }

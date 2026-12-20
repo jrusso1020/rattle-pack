@@ -1,0 +1,16 @@
+[package]
+name = "pack-dispatch"
+version = "0.4.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+pack_frame = { path = "../../crates/frame" }
+pack_http = { path = "../../crates/http" }
+pack_model = { path = "../../crates/model" }
+pack_repo = { path = "../../crates/repo" }
+
+[dev-dependencies]
+pack_check = { path = "../../crates/check" }
+pack_iotest = { path = "../../crates/iotest" }
