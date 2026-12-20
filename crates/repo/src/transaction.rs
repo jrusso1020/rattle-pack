@@ -33,6 +33,18 @@ pub struct Transaction {
     failed: bool,
 }
 
+pub(super) fn select(
+    mut stream: TcpStream,
+    request: &[u8],
+    limit: usize,
+) -> Result<Vec<Row>, Error> {
+    control(&mut stream, "BEGIN READ ONLY", BEGIN)?;
+    let rows = exchange(&mut stream, request, QUERY, limit)?;
+    control(&mut stream, "ROLLBACK", ROLLBACK)?;
+    terminate(&mut stream);
+    Ok(rows)
+}
+
 impl Transaction {
     pub(super) fn begin(mut stream: TcpStream) -> Result<Self, Error> {
         control(&mut stream, "BEGIN", BEGIN)?;
@@ -66,12 +78,52 @@ impl Transaction {
             return Err(Error::InvalidInput);
         }
         let request = query_request(sql, params, max_rows)?;
+        self.run(&request, max_rows)
+    }
+
+    /// Run a trusted renderer's SELECT on this session. The transaction can
+    /// see its own writes. Never pass user input as SQL.
+    pub fn select(
+        &mut self,
+        sql: &str,
+        params: &[&[u8]],
+        max_rows: usize,
+    ) -> Result<Vec<Row>, Error> {
+        if self.failed {
+            return Err(Error::TransactionAborted);
+        }
+        let request = super::select_request(sql, params, max_rows)?;
+        self.run(&request, max_rows)
+    }
+
+    /// Like query_many, with None for SQL NULL.
+    pub fn query_nullable(
+        &mut self,
+        sql: &'static str,
+        params: &[Option<&[u8]>],
+        max_rows: usize,
+    ) -> Result<Vec<Row>, Error> {
+        if self.failed {
+            return Err(Error::TransactionAborted);
+        }
+        if !is_data_statement(sql) || max_rows > super::MAX_ROWS {
+            return Err(Error::InvalidInput);
+        }
+        self.run(&super::prepare_nullable(sql, params)?, max_rows)
+    }
+
+    fn run(&mut self, request: &[u8], max_rows: usize) -> Result<Vec<Row>, Error> {
         let stream = self.stream.as_mut().ok_or(Error::TransactionAborted)?;
-        match exchange(stream, &request, QUERY, max_rows) {
+        match exchange(stream, request, QUERY, max_rows) {
             Ok(rows) => Ok(rows),
-            Err(Error::Rejected) => {
+            Err(
+                error @ (Error::Rejected
+                | Error::Constraint(_)
+                | Error::SerializationFailure
+                | Error::Deadlock),
+            ) => {
                 self.failed = true;
-                Err(Error::Rejected)
+                Err(error)
             }
             Err(error) => {
                 self.stream = None;
@@ -131,7 +183,12 @@ fn commit_once<S: Read + Write>(stream: &mut S) -> Result<(), Error> {
     let request = prepare("COMMIT", &[])?;
     match exchange(stream, &request, COMMIT, 0) {
         Ok(_) => Ok(()),
-        Err(Error::Rejected) => Err(Error::Rejected),
+        Err(
+            error @ (Error::Rejected
+            | Error::Constraint(_)
+            | Error::SerializationFailure
+            | Error::Deadlock),
+        ) => Err(error),
         Err(Error::TransactionAborted) => Err(Error::TransactionAborted),
         Err(_) => Err(Error::UnknownOutcome),
     }
@@ -187,7 +244,7 @@ mod tests {
         assert!(attempted_commit(rolled_back, false).0 == Err(Error::TransactionAborted));
 
         let rejected = b"E\0\0\0\x0cC40001\0\0Z\0\0\0\x05I";
-        assert!(attempted_commit(rejected, false).0 == Err(Error::Rejected));
+        assert!(attempted_commit(rejected, false).0 == Err(Error::SerializationFailure));
         let unknown = b"E\0\0\0\x0cC40003\0\0Z\0\0\0\x05I";
         assert!(attempted_commit(unknown, false).0 == Err(Error::UnknownOutcome));
 
@@ -214,7 +271,8 @@ mod tests {
 
         let query_error = b"E\0\0\0\x0cC23505\0\0Z\0\0\0\x05E";
         assert!(
-            super::super::receive(&mut query_error.as_slice(), QUERY, 1) == Err(Error::Rejected)
+            super::super::receive(&mut query_error.as_slice(), QUERY, 1)
+                == Err(Error::Constraint(super::super::Constraint::Unique))
         );
         assert!(
             super::super::receive(&mut query_error.as_slice(), COMMIT, 0) == Err(Error::Protocol)

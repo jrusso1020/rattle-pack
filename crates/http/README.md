@@ -35,15 +35,25 @@ and the number of bytes left for the caller. The body split law gives the
 same body prefix and remainder after splitting the input. The model also
 specifies rejection, its persistence, and the distinct EOF results.
 
-The concrete head grammar makes one bounded decision over the exact collected
-bytes and configured body limit. The framing proof applies to any grammar
-decision, and the callback contract relates the decision to that precise input
-under a pure grammar model. Syntax tests cover the concrete grammar rules.
-The decimal digit primitive separately proves that excess body lengths are
-rejected without overflow. The parser contracts describe normal returns,
-which may require allocation.
+The contract on `RequestParser::push` relates the concrete head decision to the
+exact collected bytes and configured body limit. The grammar model covers
+request-line splitting, the returned method and target bytes, URI percent
+escapes, CRLF lines, field names and values, optional whitespace, Host labels
+and ports, Content-Length, Connection tokens, and unsupported fields. It also
+specifies error precedence as the parser walks fields in wire order. The
+parser checks Content-Length syntax and its limit after validating those
+fields and the required Host. The decimal proof shows that rejecting an
+oversized prefix gives the same result as comparing the complete mathematical
+value to the limit. The stream contracts describe normal returns, which may
+require allocation.
+[Grammar atoms](specs/GrammarAtoms.antt) · [Head grammar](specs/GrammarHead.antt)
+· [Stream model](specs/Lib.antt).
 
-Unit tests cover every split of a two-request pipeline, inclusive bounds, sticky failures, EOF, header grammar, unsupported framing, overflowing lengths, and binary and HEAD response encoding.
+Unit tests cover every split of a two-request pipeline, inclusive bounds,
+sticky failures, EOF, grammar and error precedence, overflowing lengths, and
+binary and HEAD response encoding. The native mutation checks verify that
+the proofs reject passing the wrong bytes to the grammar, accepting a
+one-digit percent escape, rejecting port 1, and accepting a second Host.
 
 ```sh
 cargo test -p pack_http

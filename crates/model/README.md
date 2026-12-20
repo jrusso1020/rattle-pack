@@ -31,3 +31,51 @@ The [executed contracts](src/verified.rt) specify canonical decimal parsing and
 its exact value, text classification and byte preservation, indexing with
 distinct missing and NULL results, and the admissible page size. Database
 execution and consistency depend on the application and repository adapter.
+
+## Typed filters and associations
+
+Define a `Table<M>` with a schema, table name and list of selected columns
+in the order expected by `Model::from_row`. Declare `Column<M, T>` values for
+filters and ordering. The type `T` controls which value may be bound to that
+column. For example, `Column::<Ticket, Id>::new("project_id")` takes an `Id`
+filter and can be used only with a `Select<Ticket>`.
+
+`Select` combines equality, strictly greater-than and IN filters with AND.
+Append order terms with `order_by`. Use a unique final ordering key for
+repeatable paging. Each SELECT includes a required page limit and supplies it
+as the final binding. There are up to 15 filter bindings, plus the limit,
+and up to eight ordering terms.
+
+`Dialect::Postgres` uses `$1`, `$2` and so on. Select
+`Dialect::Sqlite` with `with_dialect` for `?1`, `?2` and so on; a caller
+supplies the compatible database adapter. The model crate renders and
+quotes validated identifiers and sends field values separately. It checks the
+projection allowlist but leaves schema correspondence to application code.
+`Row::i64` parses canonical signed decimal text. `Row::boolean` recognizes
+`t/f`, `true/false` and `1/0`.
+
+- `HasMany::preload` scopes a bounded child page to one parent.
+  `preload_many` uses a single IN query for a group of distinct parents
+  and returns parent-ordered groups. Its limit applies to the full child
+  result. Use more pages if you need every child.
+- `BelongsTo::preload_many` loads each distinct required parent once and
+  returns the parent rows plus a zero-based parent index per child. It
+  rejects missing, duplicate or unrelated parent rows. Both batched
+  operations skip the adapter for empty inputs.
+- Association loads validate every returned key using the model accessors
+  supplied at declaration time. `BelongsTo` accepts up to 64 children. Both
+  directions reserve one filter binding per distinct parent, within the
+  query's 15-binding filter budget. The adapter receives an explicit row cap.
+
+Run the [filter and association example](examples/associations.rs) with
+`cargo run -p pack_model --example associations`. It uses a local adapter
+callback and checks the exact scopes and binding order.
+
+Rattle checks the actual identifier grammar, quoted identifier insertion,
+numbered placeholder rendering, filter-slot admission and association
+key lookup. SQL expression semantics and database results are the
+adapter and application's responsibility.
+
+## Connect a driver
+
+The [Database and Session traits](src/database.rs) expose typed reads, explicit associations and transaction callbacks without a driver dependency. The [PostgreSQL adapter](../../adapters/postgres) is a complete example. See [adding another driver](../../docs/database.md#adding-a-driver) for the expected wire representation and tests.

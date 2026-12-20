@@ -1,4 +1,6 @@
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_exact_clones
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 
-pub ruleset default_tactic = (with_elements, with_exact_clones, drop_next)
+from native.List use drop_of_length-le
+
+pub ruleset default_tactic = (with_elements, with_exact_clones, drop_next, drop_of_length-le)

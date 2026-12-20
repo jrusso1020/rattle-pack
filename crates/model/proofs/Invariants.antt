@@ -1,17 +1,19 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
-from native.List use drop, length
-from Rattle.pack_model.crate.given use verified-parse_identity-given, verified-text_code-given
-from Rattle.pack_model.specs.Model use decimal, identity, text_class, text_tail
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, get_elem?, length
+from Rattle.pack_model.crate.given use verified-parse_identity-given, verified-text_code-given, verified-valid_identifier-given, verified-parent_index-given
+from Rattle.pack_model.specs.Model use decimal, identity, id_cap, text_class, text_tail, identifier, identifier_tail
+from std.Option use some
+from std.Logic use ◌≢◌
 from std.Path use ◌≡◌
 
 abbrev pub verified-parse_identity {𝓁} : verified-parse_identity-given {𝓁, _}
 verified-parse_identity = record {
   loop-index = λ it. (it.index ≤ length it.args.bytes.now)
-    × (0 < it.value × it.value ≤ 9223372036854775807)
-    × (decimal it.value (drop it.index it.args.bytes.now) ≡ identity it.args.bytes.now);
+    × (0 < it.value × it.value ≤ id_cap it.args.negative)
+    × (decimal (id_cap it.args.negative) it.value (drop it.index it.args.bytes.now) ≡ identity it.args.bytes.now it.args.negative);
   loop-index-measure = λ it. length it.bytes - it.index;
 }
 
@@ -20,4 +22,18 @@ verified-text_code = record {
   loop-index = λ it. (it.index ≤ length it.args.bytes.now)
     × (text_tail it.nonblank (drop it.index it.args.bytes.now) ≡ text_class it.args.bytes.now it.args.max);
   loop-index-measure = λ it. length it.bytes - it.index;
+}
+
+abbrev pub verified-valid_identifier {𝓁} : verified-valid_identifier-given {𝓁, _}
+verified-valid_identifier = record {
+  loop-index = λ it. (it.index ≤ length it.args.bytes.now)
+    × (identifier_tail (drop it.index it.args.bytes.now) ≡ identifier it.args.bytes.now);
+  loop-index-measure = λ it. length it.bytes - it.index;
+}
+
+abbrev pub verified-parent_index {𝓁} : verified-parent_index-given {𝓁, _}
+verified-parent_index = record {
+  loop-index = λ it. (it.index ≤ length it.args.keys.now)
+    × ((i : ℕ) → i < it.index → get_elem? it.args.keys.now i ≢ some it.args.wanted);
+  loop-index-measure = λ it. length it.keys - it.index;
 }

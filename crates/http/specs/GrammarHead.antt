@@ -1,0 +1,137 @@
+from Rattle.pack_http.types use
+  verified-ParseError as Error, verified-Request as Request, syntax-HeaderState as State
+from Rattle.pack_http.specs.GrammarAtoms use token, request_line, host, decimal_length
+from Rattle.pack_http.specs.Split use split_once
+from Rattle.core.specs.Text.Char use eq_ignore_ascii_case
+from RattleGenerated.Prelude use ℕ, ◌-◌, Option, None, Some, Result, Ok, Err
+from Prim.Native.Nat use zero, suc
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+abbrev pub decoded_line : List ℕ → Result (List ℕ × List ℕ) Error
+decoded_line input = elim (split_once input 10) [
+  | None ↦ Err Error.BadRequest
+  | Some parts ↦ let last = length parts.0 - 1 in
+    cond (eqb (get_or parts.0 last 0) 13)
+      (Ok (take last parts.0, parts.1)) (Err Error.BadRequest)
+]
+
+abbrev pub line_value : Result (RefValue (List ℕ) × RefValue (List ℕ)) Error → Result (List ℕ × List ℕ) Error
+line_value result = elim result [ Ok parts ↦ Ok (parts.0.now, parts.1.now) | Err error ↦ Err error ]
+
+abbrev pub ascii_eq : List ℕ → List ℕ → Bool
+ascii_eq [] [] = true
+ascii_eq [] (_ ∷ _) = false
+ascii_eq (_ ∷ _) [] = false
+ascii_eq (left ∷ rest) (right ∷ next) =
+  cond (eq_ignore_ascii_case left right) (ascii_eq rest next) false
+
+abbrev pub ows : ℕ → Bool
+ows byte = cond (eqb byte 32) true (eqb byte 9)
+
+abbrev pub trim_start : List ℕ → List ℕ
+trim_start [] = []
+trim_start (byte ∷ rest) = cond (ows byte) (trim_start rest) (byte ∷ rest)
+
+abbrev pub trim_end : List ℕ → ℕ → List ℕ
+trim_end value zero = []
+trim_end value (suc end) =
+  cond (ows (get_or value end 0)) (trim_end value end) (take (suc end) value)
+
+abbrev pub trim_value : List ℕ → List ℕ
+trim_value value = let left = trim_start value in trim_end left (length left)
+
+abbrev pub field_octet : ℕ → Bool
+field_octet byte = cond (eqb byte 9) true (cond (leb 32 byte) (leb byte 126) false)
+
+abbrev pub field_bytes : List ℕ → Bool
+field_bytes [] = true
+field_bytes (byte ∷ rest) = cond (field_octet byte) (field_bytes rest) false
+
+abbrev pub decoded_field : List ℕ → Result (List ℕ × List ℕ) Error
+decoded_field line = elim (split_once line 58) [
+  | None ↦ Err Error.BadRequest
+  | Some parts ↦ cond (token parts.0)
+      (cond (field_bytes parts.1) (Ok (parts.0, trim_value parts.1)) (Err Error.BadRequest))
+      (Err Error.BadRequest)
+]
+
+abbrev pub close_token : List ℕ → Bool → Result Bool Error
+close_token bytes close =
+  let trimmed = trim_value bytes in
+  cond (token trimmed) (Ok (cond close true (ascii_eq trimmed [ 99, 108, 111, 115, 101 ])))
+    (Err Error.BadRequest)
+
+abbrev pub connection : ℕ → List ℕ → Bool → Result Bool Error
+connection zero _ _ = Err Error.BadRequest
+connection (suc fuel) value close = elim (split_once value 44) [
+  | None ↦ close_token value close
+  | Some pair ↦ elim (close_token pair.0 close) [
+      | Err error ↦ Err error
+      | Ok next ↦ connection fuel pair.1 next
+    ]
+]
+
+abbrev pub empty_fields : State
+empty_fields = record { host = false; length_value = None; close = false }
+
+-- Field order controls which error is returned. Content-Length's decimal
+-- syntax and cap are checked only after all fields and the required Host.
+abbrev pub update_fields : State → List ℕ → Result State Error
+update_fields state line = elim (decoded_field line) [
+  | Err error ↦ Err error
+  | Ok pair ↦ let name = pair.0 in let value = pair.1 in
+    cond (ascii_eq name [ 104, 111, 115, 116 ])
+      (cond state.host (Err Error.BadRequest)
+        (cond (host value) (Ok (record state { host = true })) (Err Error.BadRequest)))
+      (cond (ascii_eq name [ 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104 ])
+        (elim state.length_value [ None ↦ Ok (record state { length_value = Some (record { now = value }) }) | Some _ ↦ Err Error.BadRequest ])
+        (cond (ascii_eq name [ 116, 114, 97, 110, 115, 102, 101, 114, 45, 101, 110, 99, 111, 100, 105, 110, 103 ])
+          (Err Error.UnsupportedFraming)
+          (cond (ascii_eq name [ 117, 112, 103, 114, 97, 100, 101 ]) (Err Error.UnsupportedFraming)
+            (cond (ascii_eq name [ 101, 120, 112, 101, 99, 116 ]) (Err Error.UnsupportedExpectation)
+              (cond (ascii_eq name [ 99, 111, 110, 110, 101, 99, 116, 105, 111, 110 ])
+                (elim (connection (length value) value state.close) [
+                  | Ok close ↦ Ok (record state { close = close })
+                  | Err error ↦ Err error
+                ])
+                (Ok state))))))
+]
+
+abbrev pub finish_fields : State → ℕ → Result (ℕ × Bool) Error
+finish_fields state max_body =
+  cond state.host
+    (elim state.length_value [
+      | None ↦ Ok (0, state.close)
+      | Some text ↦ elim (decimal_length text.now max_body) [
+          | Ok size ↦ Ok (size, state.close)
+          | Err error ↦ Err error
+        ]
+    ])
+    (Err Error.BadRequest)
+
+abbrev pub scan_fields : ℕ → State → List ℕ → ℕ → Result (ℕ × Bool) Error
+scan_fields zero _ _ _ = Err Error.BadRequest
+scan_fields (suc fuel) state fields max_body = elim (decoded_line fields) [
+  | Err error ↦ Err error
+  | Ok parts ↦ cond (eqb (length parts.0) 0) (finish_fields state max_body)
+      (elim (update_fields state parts.0) [
+        | Err error ↦ Err error
+        | Ok next ↦ scan_fields fuel next parts.1 max_body
+      ])
+]
+
+abbrev pub parse_head : List ℕ → ℕ → Result (Request × ℕ) Error
+parse_head head max_body = elim (decoded_line head) [
+  | Err error ↦ Err error
+  | Ok lines ↦ elim (request_line lines.0) [
+      | Err error ↦ Err error
+      | Ok request ↦ elim (scan_fields (length lines.1) empty_fields lines.1 max_body) [
+          | Err error ↦ Err error
+          | Ok fields ↦ Ok (record { method = request.0; target = request.1; body = []; close = fields.1 }, fields.0)
+        ]
+    ]
+]

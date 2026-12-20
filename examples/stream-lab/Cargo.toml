@@ -1,9 +1,10 @@
 [package]
 name = "pack-demo"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 license = "MIT"
+repository = "https://github.com/jrusso1020/rattle-pack"
 
 [[bin]]
 name = "pack-demo"

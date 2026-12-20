@@ -3,6 +3,13 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod association;
+pub mod database;
+mod select;
+
+pub use association::{BelongsTo, HasMany, Loaded, LoadedParents, PreloadError};
+pub use select::{BindValue, BuildError, Column, Dialect, Order, Select, Table};
+
 use std::marker::PhantomData;
 
 /// A positive identity that fits a signed 64-bit database column.
@@ -118,6 +125,22 @@ impl<'a> Row<'a> {
     pub fn text(&self, column: usize, max: u16) -> Result<Text, RowError> {
         Text::parse(self.required(column)?, max).map_err(|code| RowError::Invalid { column, code })
     }
+
+    /// Decode a canonical signed decimal integer.
+    pub fn i64(&self, column: usize) -> Result<i64, RowError> {
+        verified::parse_integer(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidValue,
+        })
+    }
+
+    /// Decode PostgreSQL or SQLite text representations of a boolean.
+    pub fn boolean(&self, column: usize) -> Result<bool, RowError> {
+        verified::parse_boolean(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidValue,
+        })
+    }
 }
 
 /// An application type that can check and decode its raw selected fields.
@@ -170,6 +193,8 @@ pub enum Param<'a> {
     Text(&'a [u8]),
     Id(Id),
     Limit(PageLimit),
+    Integer(i64),
+    Boolean(bool),
 }
 
 impl Param<'_> {
@@ -178,6 +203,14 @@ impl Param<'_> {
             Self::Text(bytes) => bytes.to_vec(),
             Self::Id(id) => id.get().to_string().into_bytes(),
             Self::Limit(limit) => limit.get().to_string().into_bytes(),
+            Self::Integer(value) => value.to_string().into_bytes(),
+            Self::Boolean(value) => {
+                if value {
+                    b"true".to_vec()
+                } else {
+                    b"false".to_vec()
+                }
+            }
         }
     }
 }
@@ -238,29 +271,39 @@ impl<'a, M: Model> Query<'a, M> {
     where
         F: FnOnce(&'static str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        let bindings = self.bind_values();
-        let mut params = Vec::with_capacity(bindings.len());
-        for value in &bindings {
-            params.push(value.as_slice());
-        }
-        let limit = self.max_rows();
-        let returned = execute(self.sql(), &params, limit as usize).map_err(FetchError::Adapter)?;
-        if !verified::within_page(returned.len(), limit) {
-            return Err(FetchError::TooManyRows {
-                limit,
-                actual: returned.len(),
-            });
-        }
-        let mut decoded = Vec::with_capacity(returned.len());
-        for (row, fields) in returned.iter().enumerate() {
-            decoded.push(
-                self.decode(fields)
-                    .map_err(|error| FetchError::Decode { row, error })?,
-            );
-        }
-        Ok(decoded)
+        fetch_rows(self.sql(), self.bind_values(), self.max_rows(), execute)
     }
 }
+
+fn fetch_rows<'sql, M: Model, E, F>(
+    sql: &'sql str,
+    bindings: Vec<Vec<u8>>,
+    limit: u16,
+    execute: F,
+) -> Result<Vec<M>, FetchError<E>>
+where
+    F: FnOnce(&'sql str, &[&[u8]], usize) -> Result<RawRows, E>,
+{
+    let mut params = Vec::with_capacity(bindings.len());
+    for value in &bindings {
+        params.push(value.as_slice());
+    }
+    let returned = execute(sql, &params, limit as usize).map_err(FetchError::Adapter)?;
+    if !verified::within_page(returned.len(), limit) {
+        return Err(FetchError::TooManyRows {
+            limit,
+            actual: returned.len(),
+        });
+    }
+    let mut decoded = Vec::with_capacity(returned.len());
+    for (row, fields) in returned.iter().enumerate() {
+        decoded.push(M::from_row(fields).map_err(|error| FetchError::Decode { row, error })?);
+    }
+    Ok(decoded)
+}
+
+#[cfg(test)]
+mod select_tests;
 
 #[cfg(test)]
 mod tests {

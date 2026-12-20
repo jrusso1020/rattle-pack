@@ -30,7 +30,7 @@ else
 fi
 test -x "$tools/bin/rattle-run"
 mkdir "$tmp/src"
-cp -R scripts crates examples contracts "$tmp/src/"
+cp -R scripts crates adapters examples contracts "$tmp/src/"
 echo 'Checking contracts and building the selected examples.'
 builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges \
   --user 1000:1000 -e HOME=/tmp \
@@ -46,7 +46,10 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       scripts/rattle demo
     fi
     case "$1" in
-      notes|both|all|ci) scripts/rattle server /tmp/notes ;;
+      notes|both|all|ci)
+        scripts/rattle server /tmp/notes
+        scripts/stage /tmp/tx-example adapters/postgres/examples/transaction.rs model repo postgres
+        rattle-run --proved --threads 3 --build-only -o /tmp/transaction /tmp/tx-example >/dev/null ;;
     esac
     case "$1" in
       dispatch|console|all|ci) scripts/rattle dispatch /tmp/dispatch ;;
@@ -57,6 +60,8 @@ docker start -a "$builder"
 if [[ $mode == notes || $mode == both || $mode == all || $mode == ci ]]; then
   echo 'Running the server and SQL checks on private loopback.'
   docker cp "$builder:/tmp/notes" "$tmp/notes"
+  docker cp "$builder:/tmp/transaction" "$tmp/transaction"
+  export PACK_TRANSACTION_EXAMPLE="$tmp/transaction"
   if [[ $mode == ci ]]; then
     docker cp "$builder:/tmp/parameter" "$tmp/parameter"
     scripts/notes "$tmp/notes" "$tmp/parameter"

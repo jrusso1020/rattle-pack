@@ -1,0 +1,233 @@
+#![dialect(Rust)]
+
+use super::{syntax::split_once, verified, ParseError};
+
+#[total]
+fn in_range(byte: u8, low: u8, high: u8) -> bool
+    ensures { result ≡ specs.in_range byte low high }
+{
+    byte >= low && byte <= high
+}
+
+#[total]
+fn digit_byte(byte: u8) -> bool
+    ensures { result ≡ specs.digit_byte byte }
+{
+    in_range(byte, b'0', b'9')
+}
+
+#[total]
+fn alnum_byte(byte: u8) -> bool
+    ensures { result ≡ specs.alnum_byte byte }
+{
+    digit_byte(byte) || in_range(byte, b'A', b'Z') || in_range(byte, b'a', b'z')
+}
+
+#[total]
+fn hex_byte(byte: u8) -> bool
+    ensures { result ≡ specs.hex_byte byte }
+{
+    digit_byte(byte) || in_range(byte, b'A', b'F') || in_range(byte, b'a', b'f')
+}
+
+#[total]
+fn byte_in(byte: u8, bytes: &[u8]) -> bool
+    ensures { result ≡ specs.byte_in byte bytes.now }
+{
+    let mut rest = bytes;
+    while let Some((&candidate, tail)) = rest.split_first() {
+        if byte == candidate {
+            return true;
+        }
+        rest = tail;
+    }
+    false
+}
+
+#[total]
+fn byte_equal(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.byte_equal left.now right.now }
+{
+    let mut rest = left;
+    let mut suffix = right;
+    while let Some((&a, tail)) = rest.split_first() {
+        let Some((&b, after_b)) = suffix.split_first() else {
+            return false;
+        };
+        if a != b {
+            return false;
+        }
+        rest = tail;
+        suffix = after_b;
+    }
+    suffix.is_empty()
+}
+
+#[total]
+fn token_byte(byte: u8) -> bool
+    ensures { result ≡ specs.token_byte byte }
+{
+    alnum_byte(byte) || byte_in(byte, b"!#$%&'*+-.^_`|~")
+}
+
+#[total]
+fn token_tail(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.token_tail bytes.now }
+{
+    let mut rest = bytes;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if !token_byte(byte) {
+            return false;
+        }
+        rest = tail;
+    }
+    true
+}
+
+#[total]
+pub(super) fn is_token(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.token bytes.now }
+{
+    !bytes.is_empty() && token_tail(bytes)
+}
+
+#[total]
+fn target_byte(byte: u8) -> bool
+    ensures { result ≡ specs.target_byte byte }
+{
+    alnum_byte(byte) || byte_in(byte, b"-._~!$&'()*+,;=:@/?")
+}
+
+#[total]
+fn target_tail(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.target_tail 0 bytes.now }
+{
+    let mut owed = 0u8;
+    let mut rest = bytes;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if owed == 0 {
+            if byte == b'%' {
+                owed = 2;
+            } else if !target_byte(byte) {
+                return false;
+            }
+        } else if hex_byte(byte) {
+            owed -= 1;
+        } else {
+            return false;
+        }
+        rest = tail;
+    }
+    owed == 0
+}
+
+#[total]
+fn valid_target(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.target bytes.now }
+{
+    if let Some((&first, tail)) = bytes.split_first() {
+        first == b'/' && target_tail(tail)
+    } else {
+        false
+    }
+}
+
+#[total]
+pub(super) fn request_line(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
+    ensures {
+        elim result [
+            Ok pair ↦ Ok (pair.0.now, pair.1.now)
+            | Err error ↦ Err error
+        ] ≡ specs.request_line line.now
+    }
+{
+    let (method, rest) = split_once(line, b' ').ok_or(ParseError::BadRequest)?;
+    let (target, version) = split_once(rest, b' ').ok_or(ParseError::BadRequest)?;
+    if !byte_equal(version, b"HTTP/1.1") || !is_token(method) || !valid_target(target) {
+        return Err(ParseError::BadRequest);
+    }
+    if byte_equal(method, b"CONNECT") {
+        return Err(ParseError::UnsupportedFraming);
+    }
+    Ok((method, target))
+}
+
+#[total]
+fn host_name(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.host_labels false false bytes.now }
+{
+    let mut started = false;
+    let mut last = false;
+    let mut rest = bytes;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if alnum_byte(byte) {
+            started = true;
+            last = true;
+        } else if byte == b'-' && started {
+            last = false;
+        } else if byte == b'.' && last {
+            started = false;
+            last = false;
+        } else {
+            return false;
+        }
+        rest = tail;
+    }
+    last
+}
+
+#[total]
+pub(super) fn valid_host(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.host bytes.now }
+{
+    match split_once(bytes, b':') {
+        None => host_name(bytes),
+        Some((host, port)) => {
+            if !host_name(host) {
+                return false;
+            }
+            match decimal_length(port, 65535) {
+                Ok(number) => number > 0,
+                Err(_) => false,
+            }
+        }
+    }
+}
+
+#[total]
+fn digits_tail(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.digits_tail bytes.now }
+{
+    let mut rest = bytes;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if !digit_byte(byte) {
+            return false;
+        }
+        rest = tail;
+    }
+    true
+}
+
+#[total]
+fn bounded_decimal(bytes: &[u8], cap: usize) -> Result<usize, ParseError>
+    requires { specs.digits_tail bytes.now ≡ true }
+    ensures { result ≡ specs.bounded_decimal cap 0 bytes.now }
+{
+    let mut length = 0;
+    let mut rest = bytes;
+    while let Some((&byte, tail)) = rest.split_first() {
+        length = verified::length_digit(length, byte - b'0', cap).ok_or(ParseError::BodyTooLarge)?;
+        rest = tail;
+    }
+    Ok(length)
+}
+
+#[total]
+pub(super) fn decimal_length(bytes: &[u8], cap: usize) -> Result<usize, ParseError>
+    ensures { result ≡ specs.decimal_length bytes.now cap }
+{
+    if bytes.is_empty() || !digits_tail(bytes) {
+        return Err(ParseError::BadRequest);
+    }
+    bounded_decimal(bytes, cap)
+}

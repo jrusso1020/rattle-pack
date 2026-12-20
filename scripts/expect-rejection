@@ -2,9 +2,9 @@
 # Check a known-bad change to a trusted Rattle program without editing it.
 set -euo pipefail
 file=${4:-main.rt}
-if [[ $# -lt 3 || $# -gt 4 || ! $file =~ ^(main|verified)\.rt$ ||
+if [[ $# -lt 3 || $# -gt 4 || ! $file =~ ^(main|verified|syntax|grammar_atoms)\.rt$ ||
       ! -f $1/src/$file || ! -f $2 || ! $3 =~ ^[a-zA-Z0-9_-]+-goal$ ]]; then
-  echo "Usage: $0 CRATE_DIR REPLACEMENT_RT FUNCTION-CLAUSE-goal [main.rt|verified.rt]" >&2
+  echo "Usage: $0 CRATE_DIR REPLACEMENT_RT FUNCTION-CLAUSE-goal [main.rt|verified.rt|syntax.rt|grammar_atoms.rt]" >&2
   exit 2
 fi
 if cmp -s "$1/src/$file" "$2"; then

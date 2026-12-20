@@ -34,8 +34,8 @@ sql -q -c 'GRANT INSERT ON public.activity TO dispatch_app'
 check_dispatch recovery
 verified=$(sql -At <<'SQL'
 SELECT (SELECT count(*) FROM projects) = 2
-   AND (SELECT count(*) FROM tickets) = 12
-   AND (SELECT count(*) FROM activity) = 17
+   AND (SELECT count(*) FROM tickets) = 13
+   AND (SELECT count(*) FROM activity) = 18
    AND (SELECT string_agg(status, ',' ORDER BY version) FROM activity WHERE ticket_id=1) = 'open,doing,done,open'
    AND NOT EXISTS (
      SELECT FROM tickets t
@@ -45,6 +45,6 @@ SELECT (SELECT count(*) FROM projects) = 2
 SQL
 )
 [[ $verified == t ]] || { echo 'Unexpected transaction results.' >&2; exit 1; }
-echo 'PostgreSQL confirmed 2 projects, 12 tickets and 17 activity records.'
+echo 'PostgreSQL confirmed 2 projects, 13 tickets and 18 activity records.'
 docker stop -t 10 "$db" >/dev/null
 check_dispatch offline

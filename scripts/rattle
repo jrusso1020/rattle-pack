@@ -25,7 +25,7 @@ run_example() {
 # Prove an unmodified package module in a minimal program, then change
 # exactly one implementation line. Leave the specification untouched.
 mutate() {
-  local pkg=$1 goal=$2 original=$3 changed=$4
+  local pkg=$1 goal=$2 original=$3 changed=$4 source=${5:-verified.rt}
   local dir="$work/pack_$pkg"
   mkdir -p "$dir/src"
   cp -R "crates/$pkg/proofs" "$dir/"
@@ -45,8 +45,8 @@ mutate() {
     $0 == old { print new; hits++; next }
     { print }
     END { if (hits != 1) exit 2 }
-  ' "$dir/src/verified.rt" > "$work/bad.rt"
-  scripts/expect-rejection "$dir" "$work/bad.rt" "verified-$goal-goal" verified.rt
+  ' "$dir/src/$source" > "$work/bad.rt"
+  scripts/expect-rejection "$dir" "$work/bad.rt" "${source%.rt}-$goal-goal" "$source"
 }
 
 contract() {
@@ -75,9 +75,15 @@ contract() {
     '            rest = tail;' '            rest = &[];'
   mutate http take_head-returns-then-has_head_end \
     '        rest = tail;' '        rest = &[];'
-  mutate http impl-RequestParser-push_with-returns-clause-matched \
-    '                let decision = grammar(self.head.as_slice(), self.max_body);' \
-    '                let decision = grammar(rest, self.max_body);'
+  mutate http impl-RequestParser-push-returns-clause-grammar \
+    '                let decision = syntax::parse_head(self.head.as_slice(), self.max_body);' \
+    '                let decision = syntax::parse_head(rest, self.max_body);'
+  mutate http target_tail-loop-rest-preserved \
+    '                owed = 2;' '                owed = 1;' grammar_atoms.rt
+  mutate http valid_host-returns \
+    '                Ok(number) => number > 0,' '                Ok(number) => number > 1,' grammar_atoms.rt
+  mutate http update_fields-returns \
+    '        if state.host || !valid_host(value) {' '        if !valid_host(value) {' syntax.rt
   mutate http append_body-returns-clause-bytes \
     '    body.extend_from_slice(input.split_at(count).0);' ''
   mutate repo bind_text-returns-clause-accepted \
@@ -86,6 +92,11 @@ contract() {
     '        _ => false,' '        _ => true,'
   mutate model parse_identity-loop-index-preserved \
     '        value = value * 10 + digit;' '        value = value * 10;'
+  mutate model identifier_head-returns \
+    "    byte.is_ascii_lowercase() || byte == b'_'" \
+    '    byte.is_ascii_lowercase() || byte == 34'
+  mutate model parent_index-returns-then-keys-wanted-clause-exact \
+    '        if keys[index] == wanted {' '        if keys[index] != wanted {'
   echo 'Checking the remaining-byte contract'
   sed 's/^    pending - n$/    pending/' contracts/src/main.rt > "$work/ignored.rt"
   scripts/expect-rejection contracts "$work/ignored.rt" remaining-returns-goal
@@ -98,10 +109,11 @@ case "${1:-all}" in
     run_example fragments crates/frame/examples/fragments.rs frame
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example typed_query crates/model/examples/typed_query.rs model
+    run_example associations crates/model/examples/associations.rs model
     ;;
   dispatch)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle dispatch OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/dispatch" examples/dispatch/src/main.rs frame http model repo
+    scripts/stage "$work/dispatch" examples/dispatch/src/main.rs frame http model repo postgres
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/dispatch" >/dev/null
     exit 0
     ;;

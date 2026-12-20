@@ -31,8 +31,15 @@ def bad_request(wire):
 
 def tour():
     assert request(PROJECTS) == []
+    assert request("/tickets") == []
     assert seed() == 1
     board(1)
+    assert request(BOARD + "?status=doing&priority=high") == [request(FIRST)]
+    assert request(BOARD + "?status=doing&priority=normal") == []
+    for suffix in ["?status=bogus", "?priority=high&priority=normal", "?project_id=2", "?after=1&status="]:
+        reject(400, BOARD + suffix)
+    reject(400, PROJECTS + "?status=doing")
+    reject(400, FIRST + "/history?priority=high")
     assert request(FIRST)["title"] == 'Calibrate "North" & check Ada\'s $1 sensor'
     conn = HTTPConnection("127.0.0.1", 8080, timeout=5)
     try:
@@ -84,7 +91,17 @@ def tour():
     assert [t["id"] for t in tickets] == list(range(1, 13))
     assert request(BOARD + "?after=12") == []
     assert request(other_path) == []
-    print("Read 12 tickets in two pages. A second project's board stays empty.")
+    archived = request(other_path, {"title": "Index plate negatives", "priority": "normal"})
+    assert list(pages(BOARD, filters={"priority": "normal"})) == tickets[1:]
+    assert list(pages(BOARD)) == tickets
+    entries = list(pages("/tickets", inbox=True))
+    assert [e["ticket"] for e in entries] == tickets + [archived]
+    assert [e["project"]["name"] for e in entries] == ["Observatory"] * 12 + ["Archive"]
+    assert all(e["project"]["id"] == e["ticket"]["project_id"] for e in entries)
+    open_items = list(pages("/tickets", filters={"priority": "normal", "status": "open"}, inbox=True))
+    assert [e["ticket"] for e in open_items] == tickets[2:] + [archived]
+    assert request("/tickets?after=12&priority=normal") == entries[-1:]
+    print("Filtered 11 open tickets across two projects. Batched project names match each ticket on both pages.")
     bad_request(b"POST /projects HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc")
 
 

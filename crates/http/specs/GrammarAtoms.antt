@@ -1,0 +1,152 @@
+from Rattle.pack_http.types use verified-ParseError as Error
+from Rattle.pack_http.specs.Split use split_once
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌-◌, ◌*◌, Option, None, Some, Result, Ok, Err
+from Prim.Native.Nat use ◌≤◌
+from std.Path use refl, ◌≡◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+abbrev pub in_range : ℕ → ℕ → ℕ → Bool
+in_range byte low high = cond (leb low byte) (leb byte high) false
+
+abbrev pub digit_byte : ℕ → Bool
+digit_byte byte = in_range byte 48 57
+
+abbrev pub alnum_byte : ℕ → Bool
+alnum_byte byte = cond (digit_byte byte) true
+  (cond (in_range byte 65 90) true (in_range byte 97 122))
+
+abbrev pub hex_byte : ℕ → Bool
+hex_byte byte = cond (digit_byte byte) true
+  (cond (in_range byte 65 70) true (in_range byte 97 102))
+
+abbrev pub byte_in : ℕ → List ℕ → Bool
+byte_in byte [] = false
+byte_in byte (candidate ∷ rest) = cond (eqb byte candidate) true (byte_in byte rest)
+
+abbrev pub byte_equal : List ℕ → List ℕ → Bool
+byte_equal [] [] = true
+byte_equal [] (_ ∷ _) = false
+byte_equal (_ ∷ _) [] = false
+byte_equal (a ∷ rest) (b ∷ suffix) = cond (eqb a b) (byte_equal rest suffix) false
+
+-- ASCII HTTP token punctuation (RFC 9110 tchar).
+abbrev pub token_byte : ℕ → Bool
+token_byte byte = cond (alnum_byte byte) true
+  (byte_in byte [ 33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126 ])
+
+abbrev pub token_tail : List ℕ → Bool
+token_tail [] = true
+token_tail (byte ∷ rest) = cond (token_byte byte) (token_tail rest) false
+
+abbrev pub token : List ℕ → Bool
+token [] = false
+token (byte ∷ rest) = token_tail (byte ∷ rest)
+
+-- Origin form permits pchar, slash and query question marks. Percent
+-- escapes carry exactly two hexadecimal digits in the tail machine.
+abbrev pub target_byte : ℕ → Bool
+target_byte byte = cond (alnum_byte byte) true
+  (byte_in byte [ 45, 46, 95, 126, 33, 36, 38, 39, 40, 41, 42, 43, 44, 59, 61, 58, 64, 47, 63 ])
+
+abbrev pub target_tail : ℕ → List ℕ → Bool
+target_tail owed [] = eqb owed 0
+target_tail owed (byte ∷ rest) = cond (eqb owed 0)
+  (cond (eqb byte 37) (target_tail 2 rest)
+    (cond (target_byte byte) (target_tail 0 rest) false))
+  (cond (hex_byte byte) (target_tail (owed - 1) rest) false)
+
+abbrev pub target : List ℕ → Bool
+target [] = false
+target (byte ∷ rest) = cond (eqb byte 47) (target_tail 0 rest) false
+
+abbrev version : List ℕ
+version = [ 72, 84, 84, 80, 47, 49, 46, 49 ]
+
+abbrev connect : List ℕ
+connect = [ 67, 79, 78, 78, 69, 67, 84 ]
+
+abbrev pub request_line : List ℕ → Result (List ℕ × List ℕ) Error
+request_line bytes = elim (split_once bytes 32) [
+  | None ↦ Err Error.BadRequest
+  | Some first ↦ elim (split_once first.1 32) [
+      | None ↦ Err Error.BadRequest
+      | Some second ↦ cond (byte_equal second.1 version)
+          (cond (token first.0)
+            (cond (target second.0)
+              (cond (byte_equal first.0 connect) (Err Error.UnsupportedFraming)
+                (Ok (first.0, second.0)))
+              (Err Error.BadRequest))
+            (Err Error.BadRequest))
+          (Err Error.BadRequest)
+    ]
+  ]
+
+-- The labels end in an alphanumeric byte. An interior hyphen requires
+-- an earlier alphanumeric byte in the same label, and a dot starts a new label.
+abbrev pub host_labels : Bool → Bool → List ℕ → Bool
+host_labels started last [] = last
+host_labels started last (byte ∷ rest) = cond (alnum_byte byte)
+  (host_labels true true rest)
+  (cond (eqb byte 45)
+    (cond started (host_labels true false rest) false)
+    (cond (eqb byte 46)
+      (cond last (host_labels false false rest) false)
+      false))
+
+abbrev pub digits_tail : List ℕ → Bool
+digits_tail [] = true
+digits_tail (byte ∷ rest) = cond (digit_byte byte) (digits_tail rest) false
+
+-- Classify syntax before accumulating. Every checked prefix contributes
+-- its exact base-ten digit; the length cap rules out overflowing prefixes.
+abbrev pub bounded_decimal : ℕ → ℕ → List ℕ → Result ℕ Error
+bounded_decimal cap value [] = Ok value
+bounded_decimal cap value (byte ∷ rest) =
+  let next = value * 10 + (byte - 48) in
+  cond (leb next cap) (bounded_decimal cap next rest) (Err Error.BodyTooLarge)
+
+abbrev pub decimal_length : List ℕ → ℕ → Result ℕ Error
+decimal_length [] cap = Err Error.BadRequest
+decimal_length (byte ∷ rest) cap = cond (digits_tail (byte ∷ rest))
+  (bounded_decimal cap 0 (byte ∷ rest)) (Err Error.BadRequest)
+
+abbrev pub host : List ℕ → Bool
+host bytes = elim (split_once bytes 58) [
+  | None ↦ host_labels false false bytes
+  | Some pair ↦ cond (host_labels false false pair.0)
+      (elim (decimal_length pair.1 65535) [ Err _ ↦ false | Ok port ↦ ltb 0 port ])
+      false
+  ]
+
+abbrev pub decimal_value : ℕ → List ℕ → ℕ
+decimal_value value [] = value
+decimal_value value (byte ∷ rest) =
+  decimal_value (value * 10 + (byte - 48)) rest
+
+pub decimal_value_grows : (value : ℕ) (bytes : List ℕ) → value ≤ decimal_value value bytes
+decimal_value_grows value [] = grind_qf
+decimal_value_grows value (byte ∷ rest) =
+  let next = value * 10 + (byte - 48) in
+  let below : next ≤ decimal_value next rest = decimal_value_grows next rest in
+  grind_qf
+
+abbrev pub limit_decimal : ℕ → ℕ → Result ℕ Error
+limit_decimal cap value = cond (leb value cap) (Ok value) (Err Error.BodyTooLarge)
+
+-- Early rejection on a prefix has exactly the same result as comparing
+-- the complete mathematical value to the cap.
+pub bounded_decimal_math : (cap value : ℕ) (bytes : List ℕ) → value ≤ cap
+  → bounded_decimal cap value bytes ≡ limit_decimal cap (decimal_value value bytes)
+bounded_decimal_math cap value [] within = grind_qf
+bounded_decimal_math cap value (byte ∷ rest) within =
+  let next = value * 10 + (byte - 48) in
+  elim (leb next cap) as (λ fits. leb next cap ≡ fits
+    → cond fits (bounded_decimal cap next rest) (Err Error.BodyTooLarge)
+      ≡ limit_decimal cap (decimal_value next rest)) [
+    | true ↦ λ ok. let next_within : next ≤ cap = grind_qf in
+        bounded_decimal_math cap next rest next_within
+    | false ↦ λ full. let below : next ≤ decimal_value next rest = decimal_value_grows next rest in
+        grind_qf
+  ] refl

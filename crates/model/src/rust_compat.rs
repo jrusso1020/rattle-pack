@@ -23,7 +23,7 @@ pub fn column(fields: &[Option<Vec<u8>>], index: usize) -> Option<Option<&[u8]>>
     })
 }
 
-fn parse_identity(bytes: &[u8]) -> Option<u64> {
+fn parse_identity(bytes: &[u8], negative: bool) -> Option<u64> {
     if bytes.is_empty() || bytes.len() > 19 {
         return None;
     }
@@ -32,6 +32,7 @@ fn parse_identity(bytes: &[u8]) -> Option<u64> {
         return None;
     }
 
+    let digit_ceiling = if negative { 8 } else { 7 };
     let mut value = (first - b'0') as u64;
     let mut index = 1;
     while index < bytes.len() {
@@ -40,7 +41,7 @@ fn parse_identity(bytes: &[u8]) -> Option<u64> {
             return None;
         }
         let digit = (byte - b'0') as u64;
-        if value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
+        if value > 922337203685477580 || (value == 922337203685477580 && digit > digit_ceiling) {
             return None;
         }
         value = value * 10 + digit;
@@ -75,8 +76,32 @@ pub fn text_code(bytes: &[u8], max: u16) -> u8 {
 }
 
 pub fn parse_id(bytes: &[u8]) -> Option<i64> {
-    let value = parse_identity(bytes)?;
+    let value = parse_identity(bytes, false)?;
     Some(value as i64)
+}
+
+pub fn parse_integer(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'-' {
+        let word = parse_identity(&bytes[1..], true)?;
+        return Some((-(word as i128)) as i64);
+    }
+    if bytes[0] == b'0' {
+        return if bytes.len() == 1 { Some(0) } else { None };
+    }
+    parse_id(bytes)
+}
+
+pub fn parse_boolean(bytes: &[u8]) -> Option<bool> {
+    if bytes == b"t" || bytes == b"true" || bytes == b"1" {
+        return Some(true);
+    }
+    if bytes == b"f" || bytes == b"false" || bytes == b"0" {
+        return Some(false);
+    }
+    None
 }
 
 pub fn checked_text(bytes: &[u8], max: u16) -> Result<Vec<u8>, u8> {
@@ -86,4 +111,65 @@ pub fn checked_text(bytes: &[u8], max: u16) -> Result<Vec<u8>, u8> {
     } else {
         Err(code)
     }
+}
+
+fn identifier_head(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte == b'_'
+}
+
+fn identifier_tail_byte(byte: u8) -> bool {
+    identifier_head(byte) || byte.is_ascii_digit()
+}
+
+pub fn valid_identifier(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    if !identifier_head(bytes[0]) {
+        return false;
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        if !identifier_tail_byte(bytes[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+pub fn append_identifier(sql: &mut Vec<u8>, bytes: &[u8]) -> bool {
+    if !valid_identifier(bytes) {
+        return false;
+    }
+    sql.push(b'"');
+    sql.extend_from_slice(bytes);
+    sql.push(b'"');
+    true
+}
+
+pub fn fits_filter_slots(used: usize, extra: usize) -> bool {
+    extra < 16 && used < 16 - extra
+}
+
+pub fn append_placeholder(sql: &mut Vec<u8>, sqlite: bool, number: u8) {
+    sql.push(if sqlite { b'?' } else { b'$' });
+    if number >= 100 {
+        sql.push(b'0' + number / 100);
+    }
+    if number >= 10 {
+        sql.push(b'0' + number / 10 % 10);
+    }
+    sql.push(b'0' + number % 10);
+}
+
+pub fn parent_index(keys: &[i64], wanted: i64) -> Option<usize> {
+    let mut index = 0;
+    while index < keys.len() {
+        if keys[index] == wanted {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
 }

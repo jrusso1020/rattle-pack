@@ -19,9 +19,13 @@ if [[ ! -f $source || -e $dir/src || -e $dir/specs || -e $dir/proofs ]]; then
   echo 'Stage requires an existing source and a fresh destination.' >&2
   exit 2
 fi
+package_path() {
+  if [[ $1 == postgres ]]; then echo "$repo/adapters/postgres"; else echo "$repo/crates/$1"; fi
+}
+
 seen=' '
 for pkg in "$@"; do
-  if [[ ! $pkg =~ ^[a-z][a-z0-9_]*$ || ! -f $repo/crates/$pkg/src/lib.rs ]]; then
+  if [[ ! $pkg =~ ^[a-z][a-z0-9_]*$ || ! -f $(package_path "$pkg")/src/lib.rs ]]; then
     echo "Unknown package: $pkg" >&2
     exit 2
   fi
@@ -58,7 +62,7 @@ stage_logic() {
   sed -E -e "s/Rattle\.pack_$pkg\.specs/Rattle.$name.specs.$namespace/g" \
     -e "s/Rattle\.pack_$pkg\.crate\.proofs/Rattle.$name.crate.proofs.$namespace/g" \
     -e "s/Rattle\.pack_$pkg\./Rattle.$name./g" \
-    -e "s/verified-/pack_$pkg-verified-/g" \
+    -e "s/(verified|syntax|grammar_atoms)-/pack_$pkg-\1-/g" \
     -e "s/(^|[^[:alnum:]_-])default_tactic/\1pack_$pkg-default_tactic/g" \
     -e "s/^mod proofs /mod $namespace /" \
     -e "s/^mod invariants /mod $namespace /" \
@@ -66,12 +70,13 @@ stage_logic() {
 }
 
 for pkg in "$@"; do
-  package="$repo/crates/$pkg"
+  package=$(package_path "$pkg")
   namespace=Package_$pkg
   cp -R "$package/src" "$dir/src/pack_$pkg"
-  mv "$dir/src/pack_$pkg/lib.rs" "$dir/src/pack_$pkg.rs"
+  sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \
+    "$dir/src/pack_$pkg/lib.rs" > "$dir/src/pack_$pkg.rs"
+  rm "$dir/src/pack_$pkg/lib.rs"
   printf '\nmod pack_%s;\n' "$pkg" >> "$dir/src/$entry"
-
   if [[ -f $package/specs/Lib.antt ]]; then
     specs="$dir/specs/$namespace.antt"
     stage_logic "$package/specs/Lib.antt" "$specs"
@@ -87,10 +92,20 @@ for pkg in "$@"; do
     done < <(sed -n '/^pub use /p' "$specs")
   fi
 
+  [[ -d $package/proofs ]] || continue
   if [[ -f $package/proofs/Lib.antt ]]; then
     stage_logic "$package/proofs/Lib.antt" "$dir/proofs/$namespace.antt"
     printf 'pub mod %s\npub from %s use *\n' "$namespace" "$namespace" >> "$dir/proofs/Lib.antt"
   fi
+  while IFS= read -r -d '' file; do
+    relative=${file#"$package/proofs/"}
+    case "$relative" in
+      Lib.antt|Invariants.antt) continue ;;
+      Invariants/*) target="$dir/proofs/Invariants/$namespace/${relative#Invariants/}" ;;
+      *) target="$dir/proofs/$namespace/$relative" ;;
+    esac
+    stage_logic "$file" "$target"
+  done < <(find "$package/proofs" -name '*.antt' -type f -print0)
   if [[ -f $package/proofs/Invariants.antt ]]; then
     stage_logic "$package/proofs/Invariants.antt" "$dir/proofs/Invariants/$namespace.antt"
     printf 'pub mod %s\npub from %s use *\n' "$namespace" "$namespace" >> "$dir/proofs/Invariants.antt"

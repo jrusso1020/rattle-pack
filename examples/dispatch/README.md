@@ -28,12 +28,14 @@ DONE     1
 Enter these commands in order.
 
 ```text
+board doing high
 move 1 2 done
 move 1 2 done
 history 1
 board
 new Fieldwork
 add high Replace the rain gauge
+inbox high
 board
 use 1
 quit
@@ -41,11 +43,17 @@ quit
 
 The first move takes ticket 1 from version 2 to version 3. The repeated edit returns HTTP 409. History shows exactly three events. The new project has its own board. Use `projects` to list projects and `help` for all commands.
 
+## Trace a read
+
+`board doing high` sends `GET /projects/1/tickets?status=doing&priority=high`. The router validates the filters. The [store](src/store.rs) constructs a typed SELECT, applies a required project scope with `HasMany`, and orders by ticket ID. Each page binds its own filters and exclusive cursor.
+
+`inbox high` calls `GET /tickets?priority=high`. It loads up to ten tickets, collects distinct project IDs and uses one `BelongsTo` query to fetch the projects. Each JSON item contains a `ticket` and a `project`. An empty page needs no project query. The inbox deliberately spans all projects in this single-user sandbox. Reads use separate snapshots.
+
 ## Trace the write
 
 1. [client.py](client.py) sends a form body such as `version=2&status=done`. [main.rs](src/main.rs) feeds incoming chunks to [pack_http](../../crates/http) and hands one request at a time to the router.
 2. [input.rs](src/input.rs) accepts only the two writable fields. It rejects duplicate keys, invalid escapes, invalid IDs and unknown states. A [pack_model](../../crates/model) changeset carries typed values or field-level errors.
-3. [store.rs](src/store.rs) runs a typed query with separate parameter bindings on a [pack_repo](../../crates/repo) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
+3. [store.rs](src/store.rs) runs a typed query with separate parameter bindings on a [pack_postgres](../../adapters/postgres) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
 4. The application decodes the returned ticket, inserts a matching activity record, verifies the returned fields and commits. A failed operation rolls back. An uncertain commit returns a storage error. Read the current state before deciding whether to retry.
 5. [output.rs](src/output.rs) serializes printable ASCII fields as JSON. The export route wraps each event in a [pack_frame](../../crates/frame) message. The console independently decodes its four-byte big-endian length and prints the history.
 
@@ -58,7 +66,8 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | POST /projects | `name` up to 64 bytes | 201 with project |
 | GET /projects | Optional cursor | Project list |
 | POST /projects/P/tickets | `title` up to 128 bytes, `priority` high or normal | 201 with open ticket at version 1 |
-| GET /projects/P/tickets | Optional cursor | Ticket list |
+| GET /projects/P/tickets | Optional `after`, `status` and `priority` | Project ticket list |
+| GET /tickets | Same filters | Cross-project inbox |
 | GET /projects/P/tickets/T | None | One ticket |
 | POST /projects/P/tickets/T/move | `version` and `status` | Updated ticket |
 | GET /projects/P/tickets/T/history | Optional cursor | Activity list |
@@ -68,6 +77,6 @@ Malformed input returns 400. Missing records or mismatched projects return 404. 
 
 ## Break the second write
 
-The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and twelve tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks all 17 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
+The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and thirteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks all 18 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
 
 Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the four packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.

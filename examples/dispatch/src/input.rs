@@ -127,3 +127,32 @@ pub fn movement(body: &[u8]) -> Changeset<Move> {
     let (version, status) = combine(version, status)?;
     Ok(Move { version, status })
 }
+
+#[derive(Default)]
+pub struct Filters {
+    pub after: Option<Id>,
+    pub status: Option<Text>,
+    pub priority: Option<Text>,
+}
+
+pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
+    let mut result = Filters::default();
+    if let Some(bytes) = query {
+        if bytes.is_empty() {
+            return None;
+        }
+        for (key, raw) in fields(bytes, &["after", "status", "priority"]).ok()? {
+            match key {
+                "after" => result.after = Some(Id::parse(&raw)?),
+                "status" if tickets => {
+                    result.status = Some(Text::parse(&raw, 5).ok().filter(valid_status)?)
+                }
+                "priority" if tickets => {
+                    result.priority = Some(Text::parse(&raw, 6).ok().filter(valid_priority)?)
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(result)
+}

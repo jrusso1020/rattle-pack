@@ -33,14 +33,18 @@ def request(path, fields=None, *, binary=False):
         conn.close()
 
 
-def pages(path, key="id"):
+def pages(path, key="id", *, filters=None, inbox=False):
     after = 0
     while True:
-        page = request(path if not after else f"{path}?after={after}")
+        query = dict(filters or {})
+        if after:
+            query["after"] = after
+        page = request(path + ("?" + urlencode(query) if query else ""))
         for item in page:
-            if item[key] <= after:
+            cursor = item["ticket"][key] if inbox else item[key]
+            if cursor <= after:
                 raise ValueError("invalid cursor order")
-            after = item[key]
+            after = cursor
             yield item
         if len(page) < 10:
             break
@@ -63,8 +67,30 @@ def display(ticket):
     print(f'  {flag} #{ticket["id"]:<3} v{ticket["version"]:<3} {ticket["title"]}')
 
 
-def board(project):
-    tickets = list(pages(f"/projects/{project}/tickets"))
+def selected(args):
+    filters = {}
+    for token in args.split():
+        if token in ("open", "doing", "done"):
+            key = "status"
+        elif token in ("high", "normal"):
+            key = "priority"
+        else:
+            raise ValueError("Choose open, doing, done, high or normal")
+        if key in filters:
+            raise ValueError(f"Duplicate {key}")
+        filters[key] = token
+    return filters
+
+
+def inbox(args):
+    for entry in pages("/tickets", filters=selected(args), inbox=True):
+        ticket = entry["ticket"]
+        print(f'{entry["project"]["name"]}   {ticket["status"]}')
+        display(ticket)
+
+
+def board(project, args=""):
+    tickets = list(pages(f"/projects/{project}/tickets", filters=selected(args)))
     print(f"\nProject {project}    {len(tickets)} tickets")
     for status in ("open", "doing", "done"):
         group = [t for t in tickets if t["status"] == status]
@@ -92,7 +118,8 @@ def seed():
 HELP = """projects                      list projects
 new NAME                      create and select a project
 use PROJECT                   select a project
-board                         group tickets by status
+board [STATUS] [PRIORITY]     show the current project
+inbox [STATUS] [PRIORITY]     list tickets across projects
 add high|normal TITLE         create a ticket
 move TICKET VERSION STATUS    open -> doing -> done -> open
 history TICKET                decode the framed activity log
@@ -123,7 +150,9 @@ def console():
                 board(pid)
                 project = pid
             elif verb == "board":
-                board(project)
+                board(project, args)
+            elif verb == "inbox":
+                inbox(args)
             elif verb == "add":
                 priority, _, title = args.partition(" ")
                 display(request(path, {"priority": priority, "title": title}))

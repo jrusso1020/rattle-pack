@@ -11,7 +11,7 @@ rattle_binary(
         "//crates/frame:pack_frame",
         "//crates/http:pack_http",
         "//crates/model:pack_model",
-        "//crates/repo:pack_repo",
+        "//adapters/postgres:pack_postgres",
         "@rattle//library/std",
     ],
 )

@@ -22,8 +22,8 @@ Expect `Two HTTP requests, one body split across reads.` [Read the example](crat
 
 | Start here | What to look for | Run from the repository root |
 | --- | --- | --- |
-| [Dispatch](examples/dispatch) | Move tickets on an interactive board, reject a stale edit and inspect the framed history. | `scripts/showcase console` |
-| [Dispatch walkthrough](examples/dispatch#break-the-second-write) | Force a failed history insert and check that the ticket update rolls back too. | `scripts/showcase dispatch` |
+| [Dispatch](examples/dispatch) | Filter a board, move a ticket and inspect the framed history. | `scripts/showcase console` |
+| [Dispatch walkthrough](examples/dispatch#trace-a-read) | Follow typed queries through a cross-project inbox and check transactions against PostgreSQL. | `scripts/showcase dispatch` |
 | [Notes service](examples/notes) | Follow a request through validation, a bound SQL query and a response. Verify storage independently and see what happens when the database stops. | `scripts/showcase notes` |
 | [Stream lab](examples/stream-lab) | Shrink a 256-byte failure to two bytes, replay it in another process and test the repair across 115,200 combinations. Then exercise HTTP with the same tools. | `scripts/showcase lab` |
 
@@ -40,11 +40,15 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 | Library | What it gives you | Smallest example |
 | --- | --- | --- |
 | [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
-| [pack_model](crates/model) | Changesets, validated IDs and text, typed queries and row decoding | [Fetch a typed ticket](crates/model/examples/typed_query.rs) |
+| [pack_model](crates/model) | Typed filters, changesets, row decoding and batched associations | [Load related records](crates/model/examples/associations.rs) |
 | [pack_repo](crates/repo) | Bounded PostgreSQL queries and explicit transactions on isolated loopback | [Bind a text value](crates/repo/examples/parameter.rs) |
 | [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
 | [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
+
+### Building a database-backed service
+
+Use [pack_postgres](adapters/postgres) to connect the model and repository libraries. Start with [a transaction](adapters/postgres/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. The adapter is optional. PostgreSQL is the only implemented driver. [How to add another](docs/database.md#adding-a-driver).
 
 ## Write a property
 
@@ -103,7 +107,7 @@ For Cargo, keep the default `rust-compat` feature enabled and use a path depende
 
 ## What is proved?
 
-The [proof coverage table](docs/verification.md#functional-coverage) separates theorems from executable checks. For example, the frame decoder produces the same state and messages for any partition of the same bytes. The search proofs give local guarantees under callback contracts and attempt budgets. The HTTP proofs cover bounded stream framing with an explicit head grammar boundary. Model validation and PostgreSQL wire helpers have their own contracts. The services, SQL and rollback behavior are integration-tested.
+The [proof coverage table](docs/verification.md#functional-coverage) separates theorems from executable checks. For example, the frame decoder produces the same state and messages for any partition of the same bytes. The search proofs give local guarantees under callback contracts and attempt budgets. The HTTP proofs connect bounded framing to the concrete parser for the documented HTTP/1.1 request subset. Model validation and PostgreSQL wire helpers have their own contracts. The services, SQL and rollback behavior are integration-tested.
 
 Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for the Rattle examples, deliberate proof failures and the database round trip. The [Bazel gate](docs/verification.md#separate-crates) also builds separate packages and runs the property above in a fresh consumer.
 

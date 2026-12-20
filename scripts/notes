@@ -35,5 +35,10 @@ SQL
 )
 [[ $rows == t ]] || { echo 'Stored rows do not match HTTP responses.' >&2; exit 1; }
 echo 'PostgreSQL independently confirmed both records.'
+if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
+  docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
+  docker exec "$client" /tmp/transaction
+  [[ $(sql -At -c 'SELECT count(*) FROM public.notes') == 2 ]]
+fi
 docker stop -t 10 "$db" >/dev/null
 docker exec -i "$client" python - --offline-db <scripts/test-server.py

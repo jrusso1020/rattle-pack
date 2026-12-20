@@ -27,3 +27,8 @@ pub(super) fn ready_state(body: &[u8], state: u8) -> bool {
         _ => false,
     }
 }
+
+/// Bind distinguishes SQL NULL (signed -1) from a zero-length text value.
+pub(super) fn bind_null(out: &mut Vec<u8>) {
+    out.extend_from_slice(&4294967295u32.to_be_bytes());
+}

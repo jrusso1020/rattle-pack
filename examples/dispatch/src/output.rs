@@ -1,5 +1,5 @@
 //! Responses are built from validated printable ASCII, fixed labels and numbers.
-use crate::store::{Activity, Project, Ticket};
+use crate::store::{Activity, Entry, Project, Ticket};
 use pack_frame::encode;
 use pack_model::{FieldCode, FieldError, Text};
 
@@ -81,4 +81,14 @@ pub fn frames(events: &[Activity]) -> Option<Vec<u8>> {
         out.extend_from_slice(&bytes);
     }
     Some(out)
+}
+
+impl Json for Entry {
+    fn json(&self) -> String {
+        format!(
+            "{{\"ticket\":{},\"project\":{}}}",
+            self.ticket.json(),
+            self.project.json()
+        )
+    }
 }

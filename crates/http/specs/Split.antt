@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ℕ, ◌+◌, Option, None, Some
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use take, drop
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+abbrev pub split_index : ℕ → ℕ → List ℕ → Option ℕ
+split_index delimiter offset [] = None
+split_index delimiter offset (byte ∷ rest) =
+  cond (eqb byte delimiter) (Some offset) (split_index delimiter (offset + 1) rest)
+
+abbrev pub split_once : List ℕ → ℕ → Option (List ℕ × List ℕ)
+split_once input delimiter = elim (split_index delimiter 0 input) [
+  | Some offset ↦ Some (take offset input, drop (offset + 1) input)
+  | None ↦ None
+]
+
+abbrev pub split_value : Option (RefValue (List ℕ) × RefValue (List ℕ)) → Option (List ℕ × List ℕ)
+split_value result = elim result [
+  | Some slices ↦ Some (slices.0.now, slices.1.now)
+  | None ↦ None
+]

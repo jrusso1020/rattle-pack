@@ -1,0 +1,55 @@
+from RattleGenerated.Prelude use ThisTarget
+mod GrammarAtoms ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pack_http.crate.given use
+  grammar_atoms-byte_in-given, grammar_atoms-byte_equal-given, grammar_atoms-token_tail-given,
+  grammar_atoms-target_tail-given, grammar_atoms-host_name-given, grammar_atoms-digits_tail-given,
+  grammar_atoms-bounded_decimal-given
+from Rattle.pack_http.specs.GrammarAtoms use
+  byte_in, byte_equal, token_tail, target_tail, host_labels, digits_tail, bounded_decimal
+from native.List use length
+from std.Path use ◌≡◌
+from std.Bool use false, true
+
+abbrev pub grammar_atoms-byte_in {𝓁} : grammar_atoms-byte_in-given {𝓁, _}
+grammar_atoms-byte_in = record {
+  loop-rest = λ at. byte_in at.byte at.rest.now ≡ byte_in at.args.byte at.args.bytes.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-byte_equal {𝓁} : grammar_atoms-byte_equal-given {𝓁, _}
+grammar_atoms-byte_equal = record {
+  loop-rest = λ at. byte_equal at.rest.now at.suffix.now ≡ byte_equal at.args.left.now at.args.right.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-token_tail {𝓁} : grammar_atoms-token_tail-given {𝓁, _}
+grammar_atoms-token_tail = record {
+  loop-rest = λ at. token_tail at.rest.now ≡ token_tail at.args.bytes.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-target_tail {𝓁} : grammar_atoms-target_tail-given {𝓁, _}
+grammar_atoms-target_tail = record {
+  loop-rest = λ at. target_tail at.owed at.rest.now ≡ target_tail 0 at.args.bytes.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-host_name {𝓁} : grammar_atoms-host_name-given {𝓁, _}
+grammar_atoms-host_name = record {
+  loop-rest = λ at. host_labels at.started at.last at.rest.now ≡ host_labels false false at.args.bytes.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-digits_tail {𝓁} : grammar_atoms-digits_tail-given {𝓁, _}
+grammar_atoms-digits_tail = record {
+  loop-rest = λ at. digits_tail at.rest.now ≡ digits_tail at.args.bytes.now;
+  loop-rest-measure = λ at. length at.rest;
+}
+
+abbrev pub grammar_atoms-bounded_decimal {𝓁} : grammar_atoms-bounded_decimal-given {𝓁, _}
+grammar_atoms-bounded_decimal = record {
+  loop-rest = λ at. (digits_tail at.rest.now ≡ true)
+    × (bounded_decimal at.cap at.length at.rest.now ≡ bounded_decimal at.args.cap 0 at.args.bytes.now);
+  loop-rest-measure = λ at. length at.rest;
+}

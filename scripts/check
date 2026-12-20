@@ -17,7 +17,7 @@ scripts/test-rejection
 cargo fmt --all --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo test --locked --offline --workspace
-for example in shrink short_io fragments pipeline typed_query; do
+for example in shrink short_io fragments pipeline typed_query associations; do
   cargo run --quiet --locked --offline --example "$example"
 done
 cargo build --quiet --locked --offline -p pack-demo

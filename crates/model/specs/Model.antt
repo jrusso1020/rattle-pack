@@ -1,22 +1,42 @@
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length
-from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
+from RattleIntegers.Integer use ℤ, pos, ◌-ℤ◌
+from Rattle.core.specs.Traits.Cmp use list_eq
 
-abbrev pub decimal : ℕ → List ℕ → Option ℕ
-decimal value [] = some value
-decimal value (byte ∷ rest) =
+abbrev pub id_cap : Bool → ℕ
+id_cap negative = cond negative 9223372036854775808 9223372036854775807
+
+abbrev pub decimal : ℕ → ℕ → List ℕ → Option ℕ
+decimal _ value [] = some value
+decimal cap value (byte ∷ rest) =
   let next = value * 10 + (byte - 48) in
-  cond (leb 48 byte && leb byte 57 && leb next 9223372036854775807)
-    (decimal next rest) none
+  cond (leb 48 byte && leb byte 57 && leb next cap)
+    (decimal cap next rest) none
 
-abbrev pub identity : List ℕ → Option ℕ
-identity bytes =
+abbrev pub identity : List ℕ → Bool → Option ℕ
+identity bytes negative =
   let first = get_or bytes 0 0 in
   cond (ltb 0 (length bytes) && leb (length bytes) 19 && leb 49 first && leb first 57)
-    (decimal (first - 48) (drop 1 bytes)) none
+    (decimal (id_cap negative) (first - 48) (drop 1 bytes)) none
+
+abbrev pub integer : List ℕ → Option ℤ
+integer bytes =
+  let first = get_or bytes 0 0 in
+  cond (eqb first 45)
+    (elim (identity (drop 1 bytes) true) [ none ↦ none | some word ↦ some (pos 0 -ℤ pos word) ])
+    (cond (eqb first 48) (cond (eqb (length bytes) 1) (some (pos 0)) none)
+      (elim (identity bytes false) [ none ↦ none | some word ↦ some (pos word) ]))
+
+abbrev pub boolean : List ℕ → Option Bool
+boolean bytes =
+  cond (list_eq eqb bytes [ 116 ] || list_eq eqb bytes [ 116, 114, 117, 101 ] || list_eq eqb bytes [ 49 ])
+    (some true)
+    (cond (list_eq eqb bytes [ 102 ] || list_eq eqb bytes [ 102, 97, 108, 115, 101 ] || list_eq eqb bytes [ 48 ])
+      (some false) none)
 
 abbrev pub text_tail : Bool → List ℕ → ℕ
 text_tail nonblank [] = cond nonblank 0 4
@@ -28,3 +48,26 @@ abbrev pub text_class : List ℕ → ℕ → ℕ
 text_class bytes max =
   cond (eqb (length bytes) 0) 1
     (cond (ltb max (length bytes)) 2 (text_tail false bytes))
+
+
+abbrev pub identifier_head : ℕ → Bool
+identifier_head byte = (leb 97 byte && leb byte 122) || eqb byte 95
+
+abbrev pub identifier_tail_byte : ℕ → Bool
+identifier_tail_byte byte = identifier_head byte || (leb 48 byte && leb byte 57)
+
+abbrev pub identifier_tail : List ℕ → Bool
+identifier_tail [] = true
+identifier_tail (byte ∷ rest) = identifier_tail_byte byte && identifier_tail rest
+
+abbrev pub identifier : List ℕ → Bool
+identifier bytes =
+  ltb 0 (length bytes) && leb (length bytes) 63
+    && identifier_head (get_or bytes 0 0) && identifier_tail (drop 1 bytes)
+
+abbrev pub placeholder : List ℕ → Bool → ℕ → List ℕ
+placeholder sql sqlite n =
+  let initial = sql ++ [ cond sqlite 63 36 ] in
+  let hundreds = cond (leb 100 n) (initial ++ [ 48 + n / 100 ]) initial in
+  let tens = cond (leb 10 n) (hundreds ++ [ 48 + n / 10 % 10 ]) hundreds in
+  tens ++ [ 48 + n % 10 ]

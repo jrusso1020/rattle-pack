@@ -1,8 +1,9 @@
 [package]
 name = "pack_frame"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/jrusso1020/rattle-pack"
 description = "Incremental length-prefixed framing for Rattle"
 
 [features]

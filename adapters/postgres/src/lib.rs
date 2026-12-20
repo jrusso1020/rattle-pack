@@ -1,0 +1,60 @@
+//! Connect pack_model's portable API to the isolated PostgreSQL client.
+use pack_model::database::{Database, Session};
+use pack_model::{Dialect, FetchError, Model, RawRows, Select};
+pub use pack_repo::{Constraint, Error};
+use pack_repo::{LocalRepo, Transaction};
+
+/// Private IPv4 loopback, trust authentication only. No connections are pooled.
+pub struct Postgres<'a>(LocalRepo<'a>);
+
+impl<'a> Postgres<'a> {
+    pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        Ok(Self(LocalRepo::new(port, database, user)?))
+    }
+}
+
+/// A single PostgreSQL transaction. Closing the socket discards pending work.
+pub struct PgTransaction(Transaction);
+
+impl Database for Postgres<'_> {
+    type Error = Error;
+    type Tx = PgTransaction;
+    fn dialect(&self) -> Dialect {
+        Dialect::Postgres
+    }
+    fn select(&self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
+        self.0.select(sql, params, max)
+    }
+    fn begin(&self) -> Result<PgTransaction, Error> {
+        Ok(PgTransaction(self.0.begin()?))
+    }
+}
+
+impl Session for PgTransaction {
+    type Error = Error;
+    fn query(&mut self, sql: &'static str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
+        self.0.query_many(sql, params, max)
+    }
+    fn all<M: Model>(&mut self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Error>> {
+        query.with_dialect(Dialect::Postgres);
+        query.fetch(|sql, params, max| self.0.select(sql, params, max))
+    }
+    fn commit(self) -> Result<(), Error> {
+        self.0.commit()
+    }
+    fn rollback(self) -> Result<(), Error> {
+        self.0.rollback()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn driver_keeps_local_validation() {
+        assert!(Postgres::new(5432, "pack", "").is_err());
+        let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+        assert!(db.dialect() == Dialect::Postgres);
+        assert!(db.select("DELETE FROM notes", &[], 1) == Err(Error::InvalidInput));
+    }
+}

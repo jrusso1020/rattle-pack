@@ -130,6 +130,22 @@ fn decimal_length_handles_padding_and_machine_overflow() {
 }
 
 #[test]
+fn applies_header_errors_in_source_order_before_deferred_length_validation() {
+    let wire =
+        b"POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n";
+    let mut parser = RequestParser::new(128, 1);
+    assert!(parser.push(wire).unwrap_err() == ParseError::UnsupportedExpectation);
+
+    let wire = b"POST / HTTP/1.1\r\nHost: local\r\ncontent-length: 9\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n";
+    let mut parser = RequestParser::new(128, 1);
+    assert!(parser.push(wire).unwrap_err() == ParseError::BadRequest);
+
+    let wire = b"POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\n";
+    let mut parser = RequestParser::new(128, 1);
+    assert!(parser.push(wire).unwrap_err() == ParseError::BadRequest);
+}
+
+#[test]
 fn encodes_binary_and_head_responses_with_consistent_lengths() {
     let response = encode_response(Status::Created, b"\0\r\n", true, false);
     assert!(
@@ -142,4 +158,34 @@ fn encodes_binary_and_head_responses_with_consistent_lengths() {
     assert!(conflict.as_slice() == b"HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\n\r\n{}");
     let head = encode_json_response(Status::Conflict, b"{}", true, true);
     assert!(head.as_slice() == b"HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+}
+
+#[test]
+fn checks_host_labels_decimal_ports_and_target_escape_boundaries() {
+    let accepted: [&[u8]; 3] = [
+        b"GET /%aF%00?key=%30 HTTP/1.1\r\nHost: a-b.example:1\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a:00001\r\n\r\n",
+    ];
+    for wire in accepted {
+        let mut parser = RequestParser::new(128, 0);
+        let (used, parsed) = parser.push(wire).unwrap();
+        assert!(used == wire.len());
+        assert!(parsed.unwrap().body.is_empty());
+    }
+
+    let rejected: [&[u8]; 8] = [
+        b"GET /% HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET /%a HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET /%ax HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: -a.example\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a-.example\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a..example\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a:0\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a:65536\r\n\r\n",
+    ];
+    for wire in rejected {
+        let mut parser = RequestParser::new(128, 0);
+        assert!(parser.push(wire).unwrap_err() == ParseError::BadRequest);
+    }
 }

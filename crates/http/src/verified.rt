@@ -53,22 +53,9 @@ impl RequestParser {
     /// If an error is returned, close the connection. The parser stays failed.
     pub fn push(&mut self, input: &[u8]) -> Result<(usize, Option<Request>), ParseError>
         ensures { specs.observed_push self.old input.now self.new result }
-    {
-        self.push_with(input, &syntax::parse_head)
-    }
-
-    fn push_with<G: Fn(&[u8], usize) -> Result<(Request, usize), ParseError> + Unconditional>(
-        &mut self,
-        input: &[u8],
-        grammar: &G,
-    ) -> Result<(usize, Option<Request>), ParseError>
-        ensures observed { specs.observed_push self.old input.now self.new result }
-        ensures matched {
-            (model : List ℕ → ℕ → specs.HeadDecision)
-            → ((head : List ℕ) (limit : ℕ) (decision : specs.HeadDecision)
-                → G-Fn.post grammar.now (record { now = head }, limit) decision
-                → decision ≡ model head limit)
-            → specs.recorded_push (λ head limit decision. decision ≡ model head limit) self.old input.now self.new result
+        ensures grammar {
+            specs.recorded_push (λ head limit decision. decision ≡ specs.parse_head head limit)
+                self.old input.now self.new result
         }
     {
         if let Some(error) = self.failure {
@@ -86,7 +73,7 @@ impl RequestParser {
                 Err(ParseError::HeaderTooLarge)
             }
             HeadStop::Ready => {
-                let decision = grammar(self.head.as_slice(), self.max_body);
+                let decision = syntax::parse_head(self.head.as_slice(), self.max_body);
                 self.apply_head(decision, rest, used)
             }
         }

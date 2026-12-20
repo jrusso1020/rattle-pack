@@ -96,3 +96,24 @@ fn seeded_history_survives_short_reads_and_interruptions() {
     )
     .unwrap();
 }
+
+#[test]
+fn ticket_filters_are_closed_and_scoped() {
+    let filters = input::filters(Some(b"priority=high&after=12&status=doing"), true).unwrap();
+    assert_eq!(filters.after.unwrap().get(), 12);
+    assert_eq!(filters.status.unwrap().as_bytes(), b"doing");
+    assert_eq!(filters.priority.unwrap().as_bytes(), b"high");
+    for bad in [
+        "",
+        "after=01",
+        "status=open&status=done",
+        "status=closed",
+        "priority=low",
+        "after=1&after=2",
+        "project_id=4",
+        "priority=high&",
+    ] {
+        assert!(input::filters(Some(bad.as_bytes()), true).is_none());
+    }
+    assert!(input::filters(Some(b"status=open"), false).is_none());
+}

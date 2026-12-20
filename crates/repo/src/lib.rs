@@ -13,11 +13,23 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Constraint {
+    Unique,
+    ForeignKey,
+    NotNull,
+    Check,
+    Exclusion,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidInput,
     Unavailable,
     UnsupportedAuthentication,
     Rejected,
+    Constraint(Constraint),
+    SerializationFailure,
+    Deadlock,
     Protocol,
     TooManyRows,
     /// The transaction cannot continue. A failed session can only be rolled back or dropped.
@@ -68,6 +80,30 @@ impl<'a> LocalRepo<'a> {
         max_rows: usize,
     ) -> Result<Vec<Row>, Error> {
         let request = query_request(sql, params, max_rows)?;
+        self.autocommit(request, max_rows)
+    }
+
+    /// Static statement with nullable parameters. None binds SQL NULL.
+    pub fn query_nullable(
+        &self,
+        sql: &'static str,
+        params: &[Option<&[u8]>],
+        max_rows: usize,
+    ) -> Result<Vec<Row>, Error> {
+        if max_rows > MAX_ROWS {
+            return Err(Error::InvalidInput);
+        }
+        self.autocommit(prepare_nullable(sql, params)?, max_rows)
+    }
+
+    /// Execute a trusted renderer's SELECT in a fresh read-only transaction.
+    /// Never supply request text as SQL. The prefix check only catches mistakes.
+    pub fn select(&self, sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<Row>, Error> {
+        let request = select_request(sql, params, max_rows)?;
+        transaction::select(self.connect()?, &request, max_rows)
+    }
+
+    fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
         let mut stream = self.connect()?;
         let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows);
         if synchronized(&result) {
@@ -105,6 +141,13 @@ impl<'a> LocalRepo<'a> {
     }
 }
 
+fn select_request(sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<u8>, Error> {
+    if !sql.starts_with("SELECT ") || sql.contains(';') || max_rows == 0 {
+        return Err(Error::InvalidInput);
+    }
+    query_request(sql, params, max_rows)
+}
+
 fn query_request(sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<u8>, Error> {
     if max_rows > MAX_ROWS {
         return Err(Error::InvalidInput);
@@ -115,7 +158,12 @@ fn query_request(sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<u8>
 fn synchronized<T>(result: &Result<T, Error>) -> bool {
     matches!(
         result,
-        Ok(_) | Err(Error::Rejected | Error::TransactionAborted)
+        Ok(_)
+            | Err(Error::Rejected
+                | Error::Constraint(_)
+                | Error::SerializationFailure
+                | Error::Deadlock
+                | Error::TransactionAborted)
     )
 }
 
@@ -134,6 +182,17 @@ fn message(packet: &mut Vec<u8>, body: &[u8]) {
 }
 
 fn prepare(sql: &str, params: &[&[u8]]) -> Result<Vec<u8>, Error> {
+    if params.len() > 16 {
+        return Err(Error::InvalidInput);
+    }
+    let mut fields = Vec::with_capacity(params.len());
+    for &value in params {
+        fields.push(Some(value));
+    }
+    prepare_nullable(sql, &fields)
+}
+
+fn prepare_nullable(sql: &str, params: &[Option<&[u8]>]) -> Result<Vec<u8>, Error> {
     if sql.is_empty() || sql.len() > 8192 || sql.as_bytes().contains(&0) || params.len() > 16 {
         return Err(Error::InvalidInput);
     }
@@ -143,6 +202,10 @@ fn prepare(sql: &str, params: &[&[u8]]) -> Result<Vec<u8>, Error> {
     let mut bind = vec![0, 0, 0, 0];
     bind.extend_from_slice(&(params.len() as u16).to_be_bytes());
     for &value in params {
+        let Some(value) = value else {
+            verified::bind_null(&mut bind);
+            continue;
+        };
         if value.len() > 8192 || value.contains(&0) || !verified::bind_text(&mut bind, value) {
             return Err(Error::InvalidInput);
         }
@@ -330,10 +393,16 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
             {
                 return Err(Error::Protocol);
             }
-            outcome = Some(if code == b"08007" || code == b"40003" {
-                Error::UnknownOutcome
-            } else {
-                Error::Rejected
+            outcome = Some(match code {
+                b"08007" | b"40003" => Error::UnknownOutcome,
+                b"23505" => Error::Constraint(Constraint::Unique),
+                b"23503" => Error::Constraint(Constraint::ForeignKey),
+                b"23502" => Error::Constraint(Constraint::NotNull),
+                b"23514" => Error::Constraint(Constraint::Check),
+                b"23P01" => Error::Constraint(Constraint::Exclusion),
+                b"40001" => Error::SerializationFailure,
+                b"40P01" => Error::Deadlock,
+                _ => Error::Rejected,
             });
         }
         body = &rest[end + 1..];
@@ -446,7 +515,10 @@ mod tests {
         backend(&mut error, b'E', b"SERROR\0C23505\0Mduplicate\0\0");
         assert!(receive(&mut error.as_slice(), AUTOCOMMIT, 0) == Err(Error::Unavailable));
         backend(&mut error, b'Z', b"I");
-        assert!(receive(&mut error.as_slice(), AUTOCOMMIT, 0) == Err(Error::Rejected));
+        assert!(
+            receive(&mut error.as_slice(), AUTOCOMMIT, 0)
+                == Err(Error::Constraint(Constraint::Unique))
+        );
 
         let mut bad = Vec::new();
         backend(&mut bad, b'E', b"C23505\0C23505\0\0");
@@ -457,5 +529,33 @@ mod tests {
         backend(&mut unknown, b'E', b"C08007\0\0");
         backend(&mut unknown, b'Z', b"I");
         assert!(receive(&mut unknown.as_slice(), AUTOCOMMIT, 0) == Err(Error::UnknownOutcome));
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+
+    #[test]
+    fn nullable_bind_and_read_guards() {
+        let bytes = prepare_nullable("SELECT $1,$2", &[None, Some(b"")]).unwrap();
+        assert!(bytes
+            .windows(10)
+            .any(|x| x == b"\0\x02\xff\xff\xff\xff\0\0\0\0"));
+        let repo = LocalRepo::new(5432, "pack", "pack_app").unwrap();
+        for sql in ["DELETE FROM t", "SELECT 1; COMMIT", "SELECT \0"] {
+            assert!(repo.select(sql, &[], 1) == Err(Error::InvalidInput));
+        }
+        assert!(repo.query_nullable("SELECT 1", &[None; 17], 1) == Err(Error::InvalidInput));
+    }
+
+    #[test]
+    fn sqlstate_only_no_message_text() {
+        assert!(
+            server_error(b"Mprivate data\0C23503\0\0")
+                == Ok(Error::Constraint(Constraint::ForeignKey))
+        );
+        assert!(server_error(b"C40P01\0\0") == Ok(Error::Deadlock));
+        assert!(server_error(b"C42601\0\0") == Ok(Error::Rejected));
     }
 }

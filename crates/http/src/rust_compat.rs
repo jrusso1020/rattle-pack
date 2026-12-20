@@ -50,14 +50,6 @@ impl RequestParser {
     /// If input includes a later request, feed the unconsumed suffix again.
     /// If an error is returned, close the connection. The parser stays failed.
     pub fn push(&mut self, input: &[u8]) -> Result<(usize, Option<Request>), ParseError> {
-        self.push_with(input, &syntax::parse_head)
-    }
-
-    fn push_with<G: Fn(&[u8], usize) -> Result<(Request, usize), ParseError>>(
-        &mut self,
-        input: &[u8],
-        grammar: &G,
-    ) -> Result<(usize, Option<Request>), ParseError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -73,7 +65,7 @@ impl RequestParser {
                 Err(ParseError::HeaderTooLarge)
             }
             HeadStop::Ready => {
-                let decision = grammar(self.head.as_slice(), self.max_body);
+                let decision = syntax::parse_head(self.head.as_slice(), self.max_body);
                 self.apply_head(decision, rest, used)
             }
         }

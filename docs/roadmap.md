@@ -2,24 +2,24 @@
 
 One repository keeps public APIs, examples and proof checks together. All six libraries depend only on the standard library. [Applications](../examples) have their own manifests and build targets.
 
-## Implemented through v0.4
+## Implemented through v0.5
 
 | Area | Evidence |
 | --- | --- |
 | Seeded property testing | Functional contracts on byte, printable ASCII, signed and unsigned search, replay and local shrinking |
 | Scripted I/O | Exact transfers, bounded schedule succession, ID replay and single-deletion minimization |
 | Length-prefixed streams | Public decoder and partition proof, saved failure replay and 115,200 repaired combinations |
-| HTTP/1.1 subset | Bounded head and body split proofs, explicit grammar boundary, EOF classification and reference comparison |
-| Local PostgreSQL | Bound parameters, multirow queries, explicit transactions, commit uncertainty and live rollback checks |
-| Typed models | Positive IDs, changesets, bounded typed queries and decoded records across three [Dispatch](../examples/dispatch) models |
+| HTTP/1.1 subset | Bounded head and body split proofs, concrete request grammar and error precedence, EOF classification and reference comparison |
+| Local PostgreSQL | Nullable bindings, structured SQLSTATE errors, read-only queries and two-session transaction checks |
+| Typed models | Typed filters, ordering, keyset pagination, batched associations and a driver interface across three [Dispatch](../examples/dispatch) models |
 | Verification | [Proof scope](verification.md#functional-coverage), deliberate breakage, independent package builds and an external README consumer |
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Prove the head grammar | Connect the concrete grammar to a complete decision specification including duplicate lengths, required Host and rejected transfer codings. |
-| P1 | Extend [the data layer](database.md) | Map named database constraints to typed errors and test simultaneous transactions on separate sessions. |
+| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and exercise migration failures and recovery on disposable databases. |
+| P1 | Test portability | Run the same association and transaction cases with a second real driver, starting with SQLite. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

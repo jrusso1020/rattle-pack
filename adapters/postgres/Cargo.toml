@@ -1,0 +1,12 @@
+[package]
+name = "pack_postgres"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jrusso1020/rattle-pack"
+description = "PostgreSQL integration for Rattle Pack models"
+publish = false
+
+[dependencies]
+pack_model = { path = "../../crates/model" }
+pack_repo = { path = "../../crates/repo" }

@@ -1,0 +1,217 @@
+#![dialect(Rust)]
+
+use super::grammar_atoms::{decimal_length, is_token, request_line, valid_host};
+use super::{ParseError, Request};
+
+/// Split at the first occurrence of the separator and omit that byte.
+#[total]
+pub(super) fn split_once(input: &[u8], delimiter: u8) -> Option<(&[u8], &[u8])>
+    ensures { specs.split_value result ≡ specs.split_once input.now delimiter }
+    ensures shorter { elim result [ Some parts ↦ length parts.1.now < length input.now | None ↦ ⊤ ] }
+{
+    let mut index = 0;
+    let mut rest = input;
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == delimiter {
+            return Some((&input[..index], &input[index + 1..]));
+        }
+        rest = tail;
+        index += 1;
+    }
+    None
+}
+
+pub(super) fn parse_head(head: &[u8], max_body: usize) -> Result<(Request, usize), ParseError>
+    ensures { result ≡ specs.parse_head head.now max_body }
+{
+    let (line, fields) = take_line(head)?;
+    let (method, target) = request_line(line)?;
+    let (size, close) = parse_fields(fields, max_body)?;
+    Ok((
+        Request {
+            method: method.to_vec(),
+            target: target.to_vec(),
+            body: Vec::new(),
+            close,
+        },
+        size,
+    ))
+}
+
+pub(super) struct HeaderState<'a> {
+    host: bool,
+    length_value: Option<&'a [u8]>,
+    close: bool,
+}
+
+#[total]
+fn parse_fields(mut fields: &[u8], max_body: usize) -> Result<(usize, bool), ParseError>
+    ensures { result ≡ specs.scan_fields (length fields.now) specs.empty_fields fields.now max_body }
+{
+    let mut state = HeaderState { host: false, length_value: None, close: false };
+    // Every successful line consumes at least its CRLF.
+    let mut fuel = fields.len();
+    while fuel > 0 {
+        let (line, rest) = take_line(fields)?;
+        if line.is_empty() {
+            return finish_fields(state, max_body);
+        }
+        state = update_fields(state, line)?;
+        fields = rest;
+        fuel -= 1;
+    }
+    Err(ParseError::BadRequest)
+}
+
+#[total]
+fn finish_fields(state: HeaderState<'_>, max_body: usize) -> Result<(usize, bool), ParseError>
+    ensures { result ≡ specs.finish_fields state max_body }
+{
+    if !state.host {
+        return Err(ParseError::BadRequest);
+    }
+    let size = match state.length_value {
+        Some(value) => decimal_length(value, max_body)?,
+        None => 0,
+    };
+    Ok((size, state.close))
+}
+
+#[total]
+fn update_fields<'a>(mut state: HeaderState<'a>, line: &'a [u8]) -> Result<HeaderState<'a>, ParseError>
+    ensures { result ≡ specs.update_fields state line.now }
+{
+    let (name, value) = field(line)?;
+    if ascii_eq(name, b"host") {
+        if state.host || !valid_host(value) {
+            return Err(ParseError::BadRequest);
+        }
+        state.host = true;
+    } else if ascii_eq(name, b"content-length") {
+        if state.length_value.is_some() {
+            return Err(ParseError::BadRequest);
+        }
+        state.length_value = Some(value);
+    } else if ascii_eq(name, b"transfer-encoding") || ascii_eq(name, b"upgrade") {
+        return Err(ParseError::UnsupportedFraming);
+    } else if ascii_eq(name, b"expect") {
+        return Err(ParseError::UnsupportedExpectation);
+    } else if ascii_eq(name, b"connection") {
+        state.close = connection_closes(value, state.close)?;
+    }
+    Ok(state)
+}
+
+#[total]
+fn take_line(input: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
+    ensures { specs.line_value result ≡ specs.decoded_line input.now }
+    ensures shorter { elim result [ Ok parts ↦ length parts.1.now < length input.now | Err _ ↦ ⊤ ] }
+{
+    let (before_lf, rest) = split_once(input, b'\n').ok_or(ParseError::BadRequest)?;
+    if before_lf.is_empty() || before_lf[before_lf.len() - 1] != b'\r' {
+        return Err(ParseError::BadRequest);
+    }
+    Ok((&before_lf[..before_lf.len() - 1], rest))
+}
+
+#[total]
+fn ascii_eq(mut left: &[u8], mut right: &[u8]) -> bool
+    ensures { result ≡ specs.ascii_eq left.now right.now }
+{
+    while let Some((&byte, rest)) = left.split_first() {
+        let Some((&other, next)) = right.split_first() else {
+            return false;
+        };
+        if !byte.eq_ignore_ascii_case(&other) {
+            return false;
+        }
+        left = rest;
+        right = next;
+    }
+    right.is_empty()
+}
+
+#[total]
+fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
+    ensures { specs.line_value result ≡ specs.decoded_field line.now }
+{
+    let (name, value) = split_once(line, b':').ok_or(ParseError::BadRequest)?;
+    if !is_token(name) || !valid_field_value(value) {
+        return Err(ParseError::BadRequest);
+    }
+    Ok((name, trim_ows(value)))
+}
+
+#[total]
+fn valid_field_value(mut input: &[u8]) -> bool
+    ensures { result ≡ specs.field_bytes input.now }
+{
+    while let Some((&byte, rest)) = input.split_first() {
+        if byte != b'\t' && byte != b' ' && !byte.is_ascii_graphic() {
+            return false;
+        }
+        input = rest;
+    }
+    true
+}
+
+#[total]
+fn is_ows(byte: u8) -> bool
+    ensures { result ≡ specs.ows byte }
+{
+    byte == b' ' || byte == b'\t'
+}
+
+#[total]
+fn trim_left(mut value: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_start value.now }
+{
+    while let Some((&byte, rest)) = value.split_first() {
+        if !is_ows(byte) {
+            return value;
+        }
+        value = rest;
+    }
+    value
+}
+
+#[total]
+fn trim_ows(value: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_value value.now }
+{
+    let left = trim_left(value);
+    let mut end = left.len();
+    while end > 0 && is_ows(left[end - 1]) {
+        end -= 1;
+    }
+    &left[..end]
+}
+
+#[total]
+fn close_token(token: &[u8], close: bool) -> Result<bool, ParseError>
+    ensures { result ≡ specs.close_token token.now close }
+{
+    let trimmed = trim_ows(token);
+    if !is_token(trimmed) {
+        return Err(ParseError::BadRequest);
+    }
+    Ok(close || ascii_eq(trimmed, b"close"))
+}
+
+#[total]
+fn connection_closes(mut value: &[u8], mut close: bool) -> Result<bool, ParseError>
+    ensures { result ≡ specs.connection (length value.now) value.now close }
+{
+    // Each continuing step consumes at least one comma.
+    let mut fuel = value.len();
+    while fuel > 0 {
+        if let Some((token, rest)) = split_once(value, b',') {
+            close = close_token(token, close)?;
+            value = rest;
+            fuel -= 1;
+        } else {
+            return close_token(value, close);
+        }
+    }
+    Err(ParseError::BadRequest)
+}

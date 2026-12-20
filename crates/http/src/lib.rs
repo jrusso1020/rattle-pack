@@ -3,7 +3,11 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+#[cfg_attr(feature = "rust-compat", path = "syntax_compat.rs")]
 mod syntax;
+
+#[cfg_attr(feature = "rust-compat", path = "grammar_atoms_compat.rs")]
+mod grammar_atoms;
 
 pub use verified::{ParseError, Request, RequestParser};
 

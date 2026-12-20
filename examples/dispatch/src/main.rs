@@ -9,7 +9,7 @@ mod tests;
 use output::{list, Json};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
 use pack_model::{FieldError, Id};
-use pack_repo::LocalRepo;
+use pack_postgres::Postgres;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
@@ -42,7 +42,7 @@ fn id(bytes: &[u8]) -> Result<Id, Failure> {
     Id::parse(bytes).ok_or(Failure::Invalid)
 }
 
-fn route(repo: &LocalRepo<'_>, req: Request) -> Result<Response, Failure> {
+fn route(repo: &Postgres<'_>, req: Request) -> Result<Response, Failure> {
     let mut target = req.target.splitn(2, |b| *b == b'?');
     let path = target.next().ok_or(Failure::Invalid)?;
     let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
@@ -52,12 +52,12 @@ fn route(repo: &LocalRepo<'_>, req: Request) -> Result<Response, Failure> {
     if get && !req.body.is_empty() || post && query.is_some() {
         return Err(Failure::Invalid);
     }
-    let after = match query {
-        None => None,
-        Some(bytes) => Some(id(bytes
-            .strip_prefix(b"after=")
-            .ok_or(Failure::Invalid)?)?),
-    };
+    let tickets = matches!(
+        parts.as_slice(),
+        [b"", b"tickets"] | [b"", b"projects", _, b"tickets"]
+    );
+    let filters = input::filters(query, tickets).ok_or(Failure::Invalid)?;
+    let after = filters.after;
     let ok = Status::Ok;
     let created = Status::Created;
     let (status, json) = match parts.as_slice() {
@@ -66,7 +66,10 @@ fn route(repo: &LocalRepo<'_>, req: Request) -> Result<Response, Failure> {
             created,
             store::create_project(repo, input::project(&req.body)?)?.json(),
         ),
-        [b"", b"projects", p, b"tickets"] if get => (ok, list(&store::board(repo, id(p)?, after)?)),
+        [b"", b"tickets"] if get => (ok, list(&store::inbox(repo, filters)?)),
+        [b"", b"projects", p, b"tickets"] if get => {
+            (ok, list(&store::board(repo, id(p)?, filters)?))
+        }
         [b"", b"projects", p, b"tickets"] if post => (
             created,
             store::create_ticket(repo, id(p)?, input::ticket(&req.body)?)?.json(),
@@ -111,7 +114,7 @@ fn fail(failure: Failure) -> Response {
     Response::Json(status, format!("{{\"error\":\"{code}\"}}"))
 }
 
-fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
+fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
     let timeout = Duration::from_secs(5);
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -164,7 +167,7 @@ fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
 }
 
 fn main() {
-    let repo = LocalRepo::new(5432, "pack", "dispatch_app").unwrap();
+    let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     loop {
