@@ -98,6 +98,8 @@ pub enum Kind {
     Identity,
     BigInt(BigInt),
     Text(Text),
+    /// Maximum decoded bytes in 1..=4095. Empty values are allowed.
+    Binary(u16),
     Boolean(Option<bool>),
     /// Exact decimal with no scale coercion.
     Decimal,
@@ -109,6 +111,11 @@ pub enum Kind {
         scale: u16,
     },
     Uuid(Uuid),
+    /// A timestamp defaulted to the start of each INSERT statement.
+    StatementTimestamp,
+    Date,
+    Time,
+    LocalTimestamp,
     Timestamp {
         default_now: bool,
     },
@@ -179,6 +186,13 @@ impl Table {
     pub fn column(mut self, column: Column) -> Self {
         self.columns.push(column);
         self
+    }
+
+    /// Add required `created_at` and `updated_at` columns. Mark the model's
+    /// update column with `#[updated_at]` to maintain it on typed updates.
+    pub fn timestamps(self) -> Self {
+        self.add("created_at", Kind::StatementTimestamp)
+            .add("updated_at", Kind::StatementTimestamp)
     }
 
     /// For a natural or composite key, instead of a generated identity.
@@ -276,6 +290,7 @@ fn column(c: &Column) -> Result<(), SchemaError> {
     }
     let invalid = SchemaError::InvalidColumn(c.name);
     match c.kind {
+        Kind::Binary(max) if !(1..=super::Binary::MAX_BYTES).contains(&max) => return Err(invalid),
         Kind::Identity if c.nullable || c.unique => return Err(invalid),
         Kind::FixedDecimal { precision, scale }
             if !(1..=1000).contains(&precision) || scale > precision =>

@@ -23,6 +23,7 @@ use pack_db::{cast, model, Id, Insert, LikePattern, Migration, PageLimit, Postgr
 
 model! {
     pub struct Book("books") {
+        #[generated]
         pub id: Id,
         pub title: Text(128),
     }
@@ -75,6 +76,10 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
+| Store a small binary value | `Binary`, `Kind::Binary` | [Book covers](../../docs/database.md#binary-fields) |
+| Preserve a local schedule across time zones | `Date`, `Time`, `LocalTimestamp` | [Room hours](../../docs/database.md#calendar-dates-and-local-times) |
+| Track creation and modification times | `Table::timestamps`, `#[updated_at]` | [Automatic timestamps](../../docs/database.md#automatic-timestamps) |
+| Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |

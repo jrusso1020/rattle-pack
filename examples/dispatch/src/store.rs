@@ -10,6 +10,7 @@ use pack_db::{
 
 model! {
     pub struct Project("projects") {
+        #[generated]
         pub id: Id,
         pub name: Text(64),
     }
@@ -19,7 +20,9 @@ const STATUSES: &[&str] = &["open", "doing", "done"];
 
 model! {
     pub struct Ticket("tickets") {
+        #[generated]
         pub id: Id,
+        #[insert_only]
         pub project: Id => "project_id",
         pub title: Text(128),
         #[validate(inclusion(&["normal", "high"]))]
@@ -27,16 +30,19 @@ model! {
         #[validate(inclusion(STATUSES))]
         pub status: Text(5),
         pub version: Id,
+        #[generated]
         pub public_id: Uuid,
     }
 }
 
 model! {
     pub struct Activity("activity") {
+        #[insert_only]
         pub ticket: Id => "ticket_id",
         pub version: Id,
         #[validate(inclusion(STATUSES))]
         pub status: Text(5),
+        #[generated]
         pub occurred_at: Option<Timestamp>,
     }
 }

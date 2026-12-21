@@ -16,7 +16,7 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 ## Local development
 
-Notes and Dispatch use one database dependency for typed models, [UUIDs](database.md#uuid-keys-and-relationships), [UTC timestamps](database.md#utc-timestamps), [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [schema definitions and versioned migrations](database.md#schema-migrations).
+Notes and Dispatch use one database dependency for typed models, [generated and insert-only fields](database.md#generated-and-insert-only-fields), [UUIDs](database.md#uuid-keys-and-relationships), [UTC timestamps](database.md#utc-timestamps), [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [schema definitions and versioned migrations](database.md#schema-migrations).
 
 Use the [example index](../README.md#building-a-database-backed-service) to run a single scenario, from a [loan form](../crates/db/examples/models.rs) with reusable [field rules](database.md#field-rules) to [concurrent schedule changes](../crates/db/examples/isolation.rs) under three [isolation levels](database.md#transaction-isolation).
 
@@ -26,7 +26,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Declare database-generated and read-only fields on a model. Reject assignments and verify returned values after inserts, edits and bulk writes. |
+| P1 | Extend [the data layer](database.md) | Map an application enum to stored labels. Verify typed filters, writes, projections and rejection of unknown database values in Dispatch. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

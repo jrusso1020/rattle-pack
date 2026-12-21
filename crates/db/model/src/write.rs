@@ -1,8 +1,8 @@
 //! Typed single-row and set-based changes. Values are always bound separately.
 use super::database::Session;
 use super::{
-    verified, BindValue, BuildError, Column, ConstraintKind, FieldCode, FieldError, Id, Model,
-    RawRows, RowError, Table,
+    verified, BindValue, BuildError, Column, ConstraintKind, FieldCode, FieldError, FieldWrite, Id,
+    Model, RawRows, RowError, Table,
 };
 
 mod bulk;
@@ -30,8 +30,46 @@ fn check_binding(value: &Binding) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn check_write<M: Model>(column: Name, inserting: bool) -> Result<(), BuildError> {
+    match M::field_write(column) {
+        FieldWrite::Writable => Ok(()),
+        FieldWrite::InsertOnly if inserting => Ok(()),
+        _ => Err(BuildError::ReadOnly { column }),
+    }
+}
+
+// Compare only fields assigned by this statement. PostgreSQL compares NULLs
+// safely and keeps the timestamp of an unchanged row even during an upsert.
+fn update_clock(column: Name, prefix: &str, differences: Vec<String>) -> String {
+    let changed = differences.join(" OR ");
+    format!(
+        r#""{column}" = CASE WHEN {changed} THEN statement_timestamp() ELSE {prefix}"{column}" END"#
+    )
+}
+
+/// Distinguish the two typed builders when checking shared assignment methods.
+pub trait WriteAction {
+    fn check_field<M: Model>(&self, column: &'static str) -> Result<(), BuildError>;
+}
+
+impl WriteAction for New {
+    fn check_field<M: Model>(&self, column: Name) -> Result<(), BuildError> {
+        if self.defaults {
+            return Err(BuildError::MixedDefaults);
+        }
+        check_write::<M>(column, true)
+    }
+}
+
+impl WriteAction for Existing {
+    fn check_field<M: Model>(&self, column: Name) -> Result<(), BuildError> {
+        check_write::<M>(column, false)
+    }
+}
+
 /// Insert-specific options.
 pub struct New {
+    defaults: bool,
     conflict: Option<conflict::ConflictSpec>,
     source: Option<Source>,
 }
@@ -107,7 +145,7 @@ impl<M: Model> Delete<M> {
         column: Column<M, Id>,
         expected: Id,
     ) -> Result<Self, BuildError> {
-        self.scope = self.scope.optimistic_lock(column, expected)?;
+        self.scope = self.scope.compare_version(column, expected)?;
         Ok(self)
     }
 
@@ -150,6 +188,7 @@ impl<'a, M: Model> Edit<'a, M> {
 
     /// Compare and increment the original version only for a nonempty edit.
     pub fn optimistic_lock(mut self, version: Column<M, Id>) -> Result<Self, BuildError> {
+        check_write::<M>(version.name, false)?;
         if self.changed(&version) {
             return Err(BuildError::ProtectedColumn);
         }
@@ -188,6 +227,7 @@ impl<'a, M: Model> Edit<'a, M> {
 
     fn reset(&mut self, name: Name) -> Result<(), BuildError> {
         self.update.check(name)?;
+        check_write::<M>(name, false)?;
         if name == self.key || Some(name) == self.update.action.lock {
             return Err(BuildError::ProtectedColumn);
         }
@@ -256,7 +296,7 @@ impl<E> From<BuildError> for WriteError<E> {
 /// Result of a single automatically wrapped transaction.
 pub type WriteResult<M, E> = Result<Option<M>, super::database::TransactionError<WriteError<E>, E>>;
 
-impl<M: Model, Action> Write<M, Action> {
+impl<M: Model, Action: WriteAction> Write<M, Action> {
     // Association builders bind the owner and, for a join, the target before
     // exposing the builder. Neither key may be reassigned or left out of a lookup.
     pub(super) fn protect_keys(mut self, owner: Name, target: Option<Name>) -> Self {
@@ -299,8 +339,9 @@ impl<M: Model, Action> Write<M, Action> {
         Ok(self)
     }
 
-    fn assign(mut self, name: Name, value: Binding) -> Result<Self, BuildError> {
+    fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
         self.check(name)?;
+        self.action.check_field::<M>(name)?;
         if self.protected_keys.contains(&Some(name)) {
             return Err(BuildError::ProtectedColumn);
         }
@@ -310,27 +351,34 @@ impl<M: Model, Action> Write<M, Action> {
         if self.fields.len() >= MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
-        self.fields.push((name, value));
-        Ok(self)
+        Ok(())
     }
 
     /// Assign a declared value, validating any text length and domain constraints.
-    pub fn set<T: BindValue>(self, column: Column<M, T>, value: &T) -> Result<Self, BuildError> {
+    pub fn set<T: BindValue>(
+        mut self,
+        column: Column<M, T>,
+        value: &T,
+    ) -> Result<Self, BuildError> {
+        self.check_assignment(column.name)?;
         if let Some(check) = column.validate {
             check(value).map_err(|code| BuildError::InvalidValue {
                 column: column.name,
                 code,
             })?;
         }
-        self.assign(column.name, Some(value.to_bind_bytes()))
+        self.fields.push((column.name, Some(value.to_bind_bytes())));
+        Ok(self)
     }
 
     /// Explicit NULL is distinct from omitting an assignment.
-    pub fn set_null<T>(self, column: Column<M, T>) -> Result<Self, BuildError> {
+    pub fn set_null<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.check_assignment(column.name)?;
         if !column.nullable {
             return Err(BuildError::NotNullable);
         }
-        self.assign(column.name, None)
+        self.fields.push((column.name, None));
+        Ok(self)
     }
 
     fn target(&self) -> String {
@@ -368,10 +416,31 @@ impl<M: Model> Insert<M> {
             rules: Vec::new(),
             protected_keys: [None, None],
             action: New {
+                defaults: false,
                 conflict: None,
                 source: None,
             },
         }
+    }
+
+    /// Explicitly use database defaults for every column. An empty builder
+    /// without this opt-in remains an error. Each such row uses one statement.
+    pub fn default_values(mut self) -> Result<Self, BuildError> {
+        if !self.fields.is_empty() {
+            return Err(BuildError::MixedDefaults);
+        }
+        self.action.defaults = true;
+        Ok(self)
+    }
+
+    fn default_statement(self) -> Result<BulkStatement, BuildError> {
+        let sql = format!(
+            "INSERT INTO {}{} DEFAULT VALUES{}",
+            self.target(),
+            self.insert_alias(),
+            self.conflict_clause()?
+        );
+        self.finish(sql, Vec::new())
     }
 
     /// Copy a matching key from another table using INSERT ... SELECT.
@@ -416,6 +485,10 @@ impl<M: Model> Insert<M> {
 
     /// Render PostgreSQL SQL with numbered parameters.
     pub fn statement(self) -> Result<WriteStatement, BuildError> {
+        if self.action.defaults {
+            let columns = self.table.columns;
+            return Ok(self.default_statement()?.returning(columns));
+        }
         if self.fields.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
@@ -485,6 +558,12 @@ impl<M: Model> Update<M> {
 
     /// Compare a positive version and increment it in the same statement.
     pub fn optimistic_lock(self, column: Column<M, Id>, expected: Id) -> Result<Self, BuildError> {
+        check_write::<M>(column.name, false)?;
+        self.compare_version(column, expected)
+    }
+
+    // Deletes compare the version too, but never increment it.
+    fn compare_version(self, column: Column<M, Id>, expected: Id) -> Result<Self, BuildError> {
         if self.action.lock.is_some() {
             return Err(BuildError::DuplicateColumn);
         }
@@ -514,6 +593,19 @@ impl<M: Model> Update<M> {
         }
         if let Some(name) = self.action.lock {
             assignments.push(format!("\"{name}\" = \"{name}\" + 1"));
+        }
+        if let Some(column) = self.table.updated_at {
+            if self.action.lock.is_some() {
+                assignments.push(format!(r#""{column}" = statement_timestamp()"#));
+            } else {
+                let comparisons = self
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, _))| format!(r#""{name}" IS DISTINCT FROM ${}"#, i + 1))
+                    .collect();
+                assignments.push(update_clock(column, "", comparisons));
+            }
         }
         let sql = format!("UPDATE {} SET {}", self.target(), assignments.join(", "));
         let conditions = std::mem::take(&mut self.action.conditions);

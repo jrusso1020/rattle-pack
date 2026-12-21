@@ -4,6 +4,8 @@
 mod verified;
 
 mod association;
+mod binary;
+pub use binary::Binary;
 mod changeset;
 pub use crate::cast_fields as cast;
 pub use changeset::{CastValue, Params};
@@ -17,7 +19,7 @@ pub mod schema;
 pub use migration::Migration;
 mod select;
 mod timestamp;
-pub use timestamp::Timestamp;
+pub use timestamp::{Date, LocalTimestamp, Time, Timestamp};
 mod uuid;
 pub use uuid::Uuid;
 pub mod validate;
@@ -43,6 +45,15 @@ pub use select::{
 };
 
 use std::marker::PhantomData;
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// A positive identity that fits a signed 64-bit database column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -207,6 +218,35 @@ impl<'a> Row<'a> {
         })
     }
 
+    /// Read the default PostgreSQL hex representation, limiting decoded bytes.
+    pub fn binary(&self, column: usize, max: u16) -> Result<Binary, RowError> {
+        let value = Binary::decode_bytes(self.required(column)?)
+            .map_err(|code| RowError::Invalid { column, code })?;
+        if value.as_bytes().len() > usize::from(max) {
+            return Err(RowError::Invalid {
+                column,
+                code: FieldCode::TooLong,
+            });
+        }
+        Ok(value)
+    }
+
+    pub fn date(&self, column: usize) -> Result<Date, RowError> {
+        self.civil(column)
+    }
+
+    pub fn time(&self, column: usize) -> Result<Time, RowError> {
+        self.civil(column)
+    }
+
+    pub fn local_timestamp(&self, column: usize) -> Result<LocalTimestamp, RowError> {
+        self.civil(column)
+    }
+
+    fn civil<T: CastValue>(&self, column: usize) -> Result<T, RowError> {
+        T::cast_bytes(self.required(column)?).map_err(|code| RowError::Invalid { column, code })
+    }
+
     pub fn timestamp(&self, column: usize) -> Result<Timestamp, RowError> {
         Timestamp::parse(self.required(column)?).ok_or(RowError::Invalid {
             column,
@@ -231,8 +271,26 @@ impl<'a> Row<'a> {
     }
 }
 
+/// Which typed assignments a physical database column accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldWrite {
+    /// Inserts and updates may set the value.
+    Writable,
+    /// Inserts may set the value. Updates and conflict replacements cannot.
+    InsertOnly,
+    /// The database supplies the value. It remains readable and filterable.
+    Generated,
+    /// A database default on creation and a statement clock on changed rows.
+    UpdatedAt,
+}
+
 /// An application type that can check and decode its raw selected fields.
 pub trait Model: Sized {
+    /// Model-wide assignment policy, keyed by the mapped SQL name.
+    fn field_write(_column: &str) -> FieldWrite {
+        FieldWrite::Writable
+    }
+
     fn from_row(row: &[Option<Vec<u8>>]) -> Result<Self, RowError>;
 }
 
@@ -308,9 +366,13 @@ pub enum Param<'a> {
     Id(Id),
     Limit(PageLimit),
     Integer(i64),
+    Date(Date),
+    Time(Time),
+    LocalTimestamp(LocalTimestamp),
     Timestamp(Timestamp),
     Uuid(Uuid),
     Decimal(&'a Decimal),
+    Binary(&'a Binary),
     Boolean(bool),
 }
 
@@ -321,9 +383,13 @@ impl Param<'_> {
             Self::Id(id) => id.get().to_string().into_bytes(),
             Self::Limit(limit) => limit.get().to_string().into_bytes(),
             Self::Integer(value) => value.to_string().into_bytes(),
+            Self::Date(value) => value.to_bind_bytes(),
+            Self::Time(value) => value.to_bind_bytes(),
+            Self::LocalTimestamp(value) => value.to_bind_bytes(),
             Self::Timestamp(value) => value.to_bind_bytes(),
             Self::Uuid(value) => value.to_bind_bytes(),
             Self::Decimal(value) => value.to_bind_bytes(),
+            Self::Binary(value) => value.to_bind_bytes(),
             Self::Boolean(value) => {
                 if value {
                     b"true".to_vec()

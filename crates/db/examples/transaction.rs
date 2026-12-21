@@ -8,16 +8,20 @@ use pack_db::{
 
 model! {
     pub struct Note("notes") {
+        #[generated]
         pub id: Id,
         pub body: Text(256),
         pub version: Id,
+        #[generated]
         pub created_at: Timestamp,
+        #[generated]
         pub public_id: Uuid,
     }
 }
 
 model! {
     pub struct Revision("note_revisions") {
+        #[insert_only]
         pub note: Id => "note_id",
         pub version: Id,
         pub body: Text(256),

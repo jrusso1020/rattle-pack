@@ -25,6 +25,10 @@ Each leaf package calls functions with AnTT postconditions in its own Rattle mod
 
 The parent lookup proof covers integer IDs. UUID grouping compares all 16 bytes at runtime. The [association tests](../crates/db/src/association_tests.rs) and [migration example](../crates/db/examples/migrations.rs) check UUID joins, preloads and owner-scoped writes. [Independent SQL](../scripts/test-migrations) checks generated keys and constraints. [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch) exercise public IDs on existing rows, repeated upgrades and new writes.
 
+The [book cover migration](../crates/db/examples/migrations.rs) distinguishes a missing thumbnail from an empty one and round-trips the largest supported payload. [Independent SQL](../scripts/test-migrations) compares all 4,095 bytes and rejects a larger direct write. These runtime checks use the existing verified text parameter framing. The hex codec is outside that proof.
+
+The [inventory example](../crates/db/examples/bulk.rs) exercises generated defaults, read-only fields and automatic timestamps. A deliberately backdated fixture distinguishes equal-value replays from actual changes. [Independent SQL](../scripts/test-bulk) checks the surviving state after rollback. These are runtime checks. Field policies govern typed writes through the declaring model. PostgreSQL grants and constraints apply independently.
+
 ### Search and decoder assumptions
 
 The [search contracts](../crates/check/specs/Check.antt) describe the callback through its postcondition. To interpret a reported pass or failure as a property of the input, supply a deterministic, terminating callback whose contract describes that property. A weak callback specification gives a weak guarantee. The [schedule minimizer](../crates/iotest/src/verified.rt) requires a stable predicate across reachable callback states. The schedule predicate returns true for a failure. The property checker returns false for a failure.
@@ -85,7 +89,7 @@ Run `scripts/showcase lending` to check [relationships](database.md#one-to-one-a
 
 [Join tests](../crates/db/src/join_tests.rs) check aliases, predicate placement, binding order, row bounds and malformed results. [Adapter tests](../crates/db/src/association_tests.rs) check query counts, duplicate detection, key validation and result order. [Notes](../scripts/notes) checks that a missing note and an empty history produce distinct HTTP responses.
 
-Run `scripts/showcase constraints` to exercise [field error mapping](database.md#casting-and-database-errors) against real PostgreSQL. It exercises [savepoint recovery](database.md#savepoints), nested cancellation, outer rollback and a swallowed statement error. [Independent SQL](../scripts/test-constraints) checks the complete surviving booking set. These are runtime checks.
+Run `scripts/showcase constraints` to exercise [field error mapping](database.md#casting-and-database-errors) against real PostgreSQL. It exercises [savepoint recovery](database.md#savepoints), nested cancellation, outer rollback and a swallowed statement error. [Independent SQL](../scripts/test-constraints) checks the complete surviving booking set. It also reads the [room schedule](database.md#calendar-dates-and-local-times) in Asia/Kathmandu after writing it in America/St_Johns and rejecting an invalid closing time. These are runtime checks.
 
 The [migration contract](../crates/db/model/src/verified.rt) checks the number of pending steps for a forward target and refusal of backward or out-of-range targets. Rust tests cover model expansion, projection order, association declarations, bound writes, schema validation and SQL rendering. The Notes and Dispatch showcases check the installed SQL against the original files. Optimistic locking, manifest identity, locks, SQL execution, version history and rollback are tested at runtime. Run `scripts/showcase migrations` for a native consumer against disposable PostgreSQL.
 

@@ -26,10 +26,14 @@ fn column(c: &Column) -> String {
             )
         }
         Kind::Text(_) => "text",
+        Kind::Binary(_) => "bytea",
         Kind::BigInt(_) => "bigint",
         Kind::Boolean(_) => "boolean",
         Kind::Decimal | Kind::FixedDecimal { .. } => "numeric",
-        Kind::Timestamp { .. } => "timestamptz",
+        Kind::Date => "date",
+        Kind::Time => "time without time zone",
+        Kind::LocalTimestamp => "timestamp without time zone",
+        Kind::Timestamp { .. } | Kind::StatementTimestamp => "timestamptz",
         Kind::Uuid(_) => "uuid",
     };
     let mut sql = format!("{name} {ty}");
@@ -43,6 +47,7 @@ fn column(c: &Column) -> String {
         sql.push_str(" UNIQUE");
     }
     match c.kind {
+        Kind::Binary(max) => sql.push_str(&format!(" CHECK (octet_length({name}) <= {max})")),
         Kind::Text(text) => {
             if let Some(value) = text.default {
                 sql.push_str(&format!(" DEFAULT {}", literal(value)));
@@ -86,6 +91,7 @@ fn column(c: &Column) -> String {
                 sql.push_str(&format!(" REFERENCES public.{table}({key})"));
             }
         }
+        Kind::StatementTimestamp => sql.push_str(" DEFAULT statement_timestamp()"),
         Kind::Timestamp { default_now: true } => sql.push_str(" DEFAULT CURRENT_TIMESTAMP"),
         _ => {}
     }
@@ -154,6 +160,55 @@ mod tests {
     use super::*;
     use pack_model::schema::{Table, Text};
     use pack_model::Migration;
+
+    #[test]
+    fn timestamp_pair_uses_one_statement_clock_without_changing_legacy_defaults() {
+        let table = Table::new("items")
+            .add("id", Kind::Identity)
+            .add("legacy", Kind::Timestamp { default_now: true })
+            .timestamps();
+        let change =
+            Migration::schema(1, "items", PostgresSchema, &[Change::CreateTable(table)]).unwrap();
+        for name in ["created_at", "updated_at"] {
+            assert!(change.sql().contains(&format!(
+                "{name} timestamptz NOT NULL DEFAULT statement_timestamp()"
+            )));
+        }
+        assert!(change
+            .sql()
+            .contains("legacy timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+    }
+
+    #[test]
+    fn bytea_limits_apply_to_payload_bytes() {
+        let render = |max| {
+            let table = Table::new("files").add("data", Kind::Binary(max));
+            Migration::schema(1, "files", PostgresSchema, &[Change::CreateTable(table)])
+        };
+        assert!(render(0).is_err());
+        assert!(render(4096).is_err());
+        for limit in [1, 4095] {
+            assert!(render(limit).unwrap().sql().contains(&format!(
+                "data bytea NOT NULL CHECK (octet_length(data) <= {limit})"
+            )));
+        }
+    }
+
+    #[test]
+    fn civil_columns_have_no_session_zone_conversion() {
+        let table = Table::new("hours")
+            .add("service_day", Kind::Date)
+            .add("opens_at", Kind::Time)
+            .column(Column::new("cutoff", Kind::LocalTimestamp).nullable());
+        let m =
+            Migration::schema(1, "hours", PostgresSchema, &[Change::CreateTable(table)]).unwrap();
+        assert!(m.sql().contains("service_day date NOT NULL"));
+        assert!(m.sql().contains("opens_at time without time zone NOT NULL"));
+        assert!(m.sql().contains("cutoff timestamp without time zone"));
+        assert!(!m
+            .sql()
+            .contains("cutoff timestamp without time zone NOT NULL"));
+    }
 
     #[test]
     fn decimal_columns_preserve_input_scale() {

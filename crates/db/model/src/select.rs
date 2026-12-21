@@ -72,6 +72,9 @@ pub enum BuildError {
     TooManyFilters,
     TooManyOrderings,
     EmptyWrite,
+    /// DEFAULT VALUES cannot be combined with a column assignment.
+    MixedDefaults,
+    DuplicateTimestamp,
     InconsistentBatch {
         row: usize,
     },
@@ -99,6 +102,10 @@ pub enum BuildError {
     UnsupportedDialect,
     NullKey,
     ProtectedColumn,
+    /// An assignment to a database-generated or insert-only field.
+    ReadOnly {
+        column: &'static str,
+    },
 }
 
 /// A model's fixed table and projection, in row-decoder order.
@@ -106,6 +113,7 @@ pub struct Table<M: Model> {
     pub(super) schema: &'static str,
     pub(super) name: &'static str,
     pub(super) columns: &'static [&'static str],
+    pub(super) updated_at: Option<&'static str>,
     model: PhantomData<M>,
 }
 
@@ -123,6 +131,7 @@ impl<M: Model> Table<M> {
         if columns.is_empty() || columns.len() > MAX_COLUMNS {
             return Err(BuildError::ColumnCount);
         }
+        let mut updated_at = None;
         for (index, &column) in columns.iter().enumerate() {
             if !verified::valid_identifier(column.as_bytes()) {
                 return Err(BuildError::InvalidIdentifier);
@@ -130,11 +139,18 @@ impl<M: Model> Table<M> {
             if columns[..index].contains(&column) {
                 return Err(BuildError::DuplicateColumn);
             }
+            if M::field_write(column) == super::FieldWrite::UpdatedAt {
+                if updated_at.is_some() {
+                    return Err(BuildError::DuplicateTimestamp);
+                }
+                updated_at = Some(column);
+            }
         }
         Ok(Self {
             schema,
             name,
             columns,
+            updated_at,
             model: PhantomData,
         })
     }

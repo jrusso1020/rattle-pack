@@ -3,8 +3,8 @@ use pack_db::migration::MigrationError;
 use pack_db::postgres::Error;
 use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
-    associations, model, BuildError, Database, Id, LikePattern, Migration, Order, PageLimit,
-    Postgres, PostgresSchema, Text, TransactionError, Uuid, WriteError, WriteSession,
+    associations, model, Binary, BuildError, Database, Id, LikePattern, Migration, Order,
+    PageLimit, Postgres, PostgresSchema, Text, TransactionError, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -290,6 +290,61 @@ fn exercise_copies(db: &Postgres<'_>, first: &Edition, second: &Edition) -> Resu
     Ok(())
 }
 
+// This projection is available after the v5 upgrade. The v4 Cover stays
+// usable by old readers and by the earlier migration exercise.
+model! {
+    pub struct CoverArt("covers") {
+        #[insert_only]
+        pub edition: Uuid => "edition_id",
+        pub thumbnail: Option<Binary>(4095),
+    }
+}
+
+fn thumbnails() -> Migration {
+    let image = Column::new("thumbnail", Kind::Binary(4095)).nullable();
+    Migration::schema(
+        5,
+        "cover_art",
+        PostgresSchema,
+        &[Change::AddColumn("covers", image)],
+    )
+    .unwrap()
+}
+
+fn exercise_thumbnails(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let thumbnail = CoverArt::thumbnail()?;
+    let mut missing = CoverArt::select(one)?;
+    missing.is_null(&thumbnail)?;
+    let old = db.optional(missing).unwrap().unwrap();
+    assert!(old.thumbnail.is_none());
+
+    let empty = thumbnail.cast(b"").unwrap();
+    let edit = old.edit(CoverArt::edition()?)?.set(thumbnail, &empty)?;
+    let cleared = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(cleared.thumbnail, Some(empty));
+
+    // Fill the complete text parameter budget with a repeatable byte pattern.
+    let bytes: Vec<u8> = (0..4095).map(|i| (i % 256) as u8).collect();
+    let image = thumbnail.cast(&bytes).unwrap();
+    let edit = cleared.edit(CoverArt::edition()?)?.set(thumbnail, &image)?;
+    let saved = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(saved.thumbnail.as_ref(), Some(&image));
+    assert!(saved
+        .edit(CoverArt::edition()?)?
+        .set(thumbnail, &image)?
+        .into_update()
+        .is_none());
+    let mut same = CoverArt::select(one)?;
+    same.eq(&thumbnail, &image)?;
+    assert_eq!(
+        db.pluck_one(same, thumbnail.optional()).unwrap(),
+        Some(Some(image))
+    );
+    println!("Upgraded a NULL thumbnail, stored empty bytes, then read all 4095 bytes back.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let create = Migration::new(
@@ -401,5 +456,8 @@ fn main() {
     changes.push(editions());
     assert_eq!(db.migrate(&changes).unwrap().current(), 4);
     exercise_editions(&db).unwrap();
+    changes.push(thumbnails());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 5);
+    exercise_thumbnails(&db).unwrap();
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
 }

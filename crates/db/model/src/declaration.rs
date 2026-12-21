@@ -3,8 +3,13 @@
 /// Declare a record and its ordered projection. Import this as `model!`.
 ///
 /// Declare the table name or a pair of schema and table names.
-/// Each field is an Id, bounded Text, Decimal, Timestamp, Uuid, i64 or bool. A literal after `=>`
-/// overrides its column name. Text accepts an optional domain predicate.
+/// Choose Id, bounded Text or Binary, Decimal, Date, Time, LocalTimestamp,
+/// Timestamp, Uuid, i64 or bool. A literal after `=>` overrides the column
+/// name. Binary limits count raw bytes. Text accepts a domain predicate.
+/// Use `#[generated]` when the database supplies the value and `#[insert_only]`
+/// for values that cannot change after creation. Both remain in RETURNING.
+/// Mark a required Timestamp with `#[updated_at]` for automatic typed
+/// updates. Supply a statement-time default for it in the database schema.
 /// Apply `#[validate(rule)]` to a field for each additional rule. A rule
 /// accepts a reference to the present value and returns `Result<(), FieldCode>`.
 /// Use `Option<Id>` or `Option<Text>(64)` for nullable values. Queries bind
@@ -17,7 +22,7 @@ macro_rules! declare_model {
         $(#[$attr:meta])*
         $vis:vis struct $record:ident ($first:literal $(, $second:literal)?) {
             $(
-                $(#[validate($rule:expr)])*
+                $(#[$option:ident $(($rule:expr))?])*
                 $access:vis $field:ident : $kind:ident $(<$inner:ident>)?
                 $(($limit:expr $(, $check:path)?))?
                 $(=> $source:literal)?
@@ -82,7 +87,7 @@ macro_rules! declare_model {
                         stringify!($field), $crate::model!(@name $field $(, $source)?),
                     )?;
                     let column = $crate::model!(@rules column, $kind $(<$inner>)?,
-                        $(($limit $(, $check)?))? [$($rule),*]);
+                        $(($limit $(, $check)?))? [$($($rule,)?)*]);
                     Ok($crate::model!(@column column, $field, $kind $(<$inner>)?))
                 }
             )+
@@ -95,6 +100,15 @@ macro_rules! declare_model {
         }
 
         impl $crate::Model for $record {
+            fn field_write(column: &str) -> $crate::FieldWrite {
+                $(
+                    if column == $crate::model!(@name $field $(, $source)?) {
+                        return $crate::model!(@policy $kind Writable; $(#[$option $(($rule))?])*);
+                    }
+                )+
+                $crate::FieldWrite::Writable
+            }
+
             fn from_row(
                 fields: &[::std::option::Option<::std::vec::Vec<u8>>],
             ) -> ::std::result::Result<Self, $crate::RowError> {
@@ -106,7 +120,7 @@ macro_rules! declare_model {
                         $field: {
                             let at = index;
                             index += 1;
-                            $crate::model!(@read row, at, $kind $(<$inner>)? $(($limit $(, $check)?))? [$($rule),*])?
+                            $crate::model!(@read row, at, $kind $(<$inner>)? $(($limit $(, $check)?))? [$($($rule,)?)*])?
                         },
                     )+
                 };
@@ -114,6 +128,22 @@ macro_rules! declare_model {
                 Ok(record)
             }
         }
+    };
+    (@policy $kind:ident $mode:ident;) => { $crate::FieldWrite::$mode };
+    (@policy $kind:ident $mode:ident; #[validate($rule:expr)] $($rest:tt)*) => {
+        $crate::model!(@policy $kind $mode; $($rest)*)
+    };
+    (@policy $kind:ident Writable; #[generated] $($rest:tt)*) => {
+        $crate::model!(@policy $kind Generated; $($rest)*)
+    };
+    (@policy $kind:ident Writable; #[insert_only] $($rest:tt)*) => {
+        $crate::model!(@policy $kind InsertOnly; $($rest)*)
+    };
+    (@policy Timestamp Writable; #[updated_at] $($rest:tt)*) => {
+        $crate::model!(@policy Timestamp UpdatedAt; $($rest)*)
+    };
+    (@policy $kind:ident $mode:ident; $($rest:tt)+) => {
+        compile_error!("expected #[validate(rule)] or one write rule: #[generated], #[insert_only], or #[updated_at] on Timestamp")
     };
     (@name $field:ident) => { stringify!($field) };
     (@name $field:ident, $source:literal) => { $source };
@@ -139,7 +169,7 @@ macro_rules! declare_model {
     }};
     (@rules $column:ident, $kind:ident $(<$inner:ident>)?, []) => { $column };
     (@rules $column:ident, $kind:ident $(<$inner:ident>)?,
-        $(($limit:expr $(, $check:path)?))? [$($rule:expr),*]) => {
+        $(($limit:expr $(, $check:path)?))? [$($rule:expr,)*]) => {
         $column.validate_with(|value: &$crate::model!(@binding $kind $(<$inner>)?)| {
             $(
                 let max: u16 = $limit;
@@ -154,7 +184,7 @@ macro_rules! declare_model {
             Ok(())
         })
     };
-    (@read $row:ident, $index:ident, $kind:ident $(($max:expr $(, $check:path)?))? [$($rule:expr),*]) => {{
+    (@read $row:ident, $index:ident, $kind:ident $(($max:expr $(, $check:path)?))? [$($rule:expr,)*]) => {{
         let value = $crate::model!(@parse $row, $index, $kind $(($max))?)?;
         $($(if !$check(&value) {
             return Err($crate::RowError::Invalid { column: $index, code: $crate::FieldCode::InvalidValue });
@@ -162,15 +192,23 @@ macro_rules! declare_model {
         $(($rule)(&value).map_err(|code| $crate::RowError::Invalid { column: $index, code })?;)*
         ::std::result::Result::<_, $crate::RowError>::Ok(value)
     }};
+    (@parse $row:ident, $index:ident, Binary($max:expr)) => {{
+        // A type-level check avoids formatting a panic during Rattle constant evaluation.
+        const _: [(); 1] = [(); ($max > 0 && $max <= $crate::Binary::MAX_BYTES) as usize];
+        $row.binary($index, $max)
+    }};
     (@parse $row:ident, $index:ident, Id) => { $row.id($index) };
     (@parse $row:ident, $index:ident, Decimal) => { $row.decimal($index) };
     (@parse $row:ident, $index:ident, Uuid) => { $row.uuid($index) };
+    (@parse $row:ident, $index:ident, Date) => { $row.date($index) };
+    (@parse $row:ident, $index:ident, Time) => { $row.time($index) };
+    (@parse $row:ident, $index:ident, LocalTimestamp) => { $row.local_timestamp($index) };
     (@parse $row:ident, $index:ident, Timestamp) => { $row.timestamp($index) };
     (@parse $row:ident, $index:ident, i64) => { $row.i64($index) };
     (@parse $row:ident, $index:ident, bool) => { $row.boolean($index) };
     (@parse $row:ident, $index:ident, Text($max:expr)) => { $row.text($index, $max) };
     (@parse $row:ident, $index:ident, $($other:tt)*) => {
-        compile_error!("expected Id, Text(max), Text(max, predicate), Decimal, Timestamp, Uuid, i64 or bool")
+        compile_error!("expected Id, Binary(max), Text(max), Text(max, predicate), Decimal, Date, Time, LocalTimestamp, Timestamp, Uuid, i64 or bool")
     };
 }
 

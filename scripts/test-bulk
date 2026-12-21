@@ -10,3 +10,10 @@ docker cp "$1" "$client:/tmp/bulk"
 docker exec "$client" /tmp/bulk
 [[ $(sql -Atc 'SELECT sku, depot_id, aisle, state, version FROM stock') == 'south|2|B|pending|1' ]]
 echo 'Independent SQL confirmed the other depot stayed unchanged and no failed import rows survived.'
+[[ $(sql -Atc 'SELECT count(DISTINCT id), count(started_at) FROM import_runs') == '3|3' ]]
+[[ $(sql -Atc "SELECT is_generated FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='stock' AND column_name='ready_to_ship'") == ALWAYS ]]
+[[ $(sql -Atc "SELECT ready_to_ship FROM stock WHERE sku='south'") == f ]]
+echo 'Independent SQL confirmed three generated run IDs, timestamps and the stored fulfillment column.'
+[[ $(sql -Atc "SELECT created_at = updated_at FROM stock WHERE sku='south'") == t ]]
+echo 'The untouched depot retained its creation and update times through rollback.'

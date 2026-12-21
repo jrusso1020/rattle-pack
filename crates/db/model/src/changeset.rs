@@ -1,9 +1,15 @@
 //! Cast decoded input into an application's explicitly writable fields.
 use super::{verified, BuildError, Column, FieldCode, FieldError, Id, Model, Text};
 
-/// Convert an external value using the same scalar grammar as a model row.
+/// Convert raw application input and decode database text for projections.
 pub trait CastValue: Sized {
     fn cast_bytes(bytes: &[u8]) -> Result<Self, FieldCode>;
+
+    /// Most scalar values use the same grammar in both places. Binary fields
+    /// accept raw input but require a hex representation from the database.
+    fn decode_bytes(bytes: &[u8]) -> Result<Self, FieldCode> {
+        Self::cast_bytes(bytes)
+    }
 }
 
 impl CastValue for Text {
@@ -33,13 +39,17 @@ impl CastValue for bool {
 impl<M: Model, T: CastValue> Column<M, T> {
     /// Validate an external field, including model length and domain restrictions.
     pub fn cast(&self, bytes: &[u8]) -> Result<T, FieldError> {
-        let error = |code| FieldError {
-            field: self.field,
-            code,
-        };
-        let value = T::cast_bytes(bytes).map_err(error)?;
+        T::cast_bytes(bytes)
+            .and_then(|value| self.validated(value))
+            .map_err(|code| FieldError {
+                field: self.field,
+                code,
+            })
+    }
+
+    pub(super) fn validated(&self, value: T) -> Result<T, FieldCode> {
         if let Some(validate) = self.validate {
-            validate(&value).map_err(error)?;
+            validate(&value)?;
         }
         Ok(value)
     }

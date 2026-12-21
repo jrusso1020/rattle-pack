@@ -2,6 +2,9 @@
 use super::{BindValue, CastValue, FieldCode};
 use std::fmt;
 
+mod civil;
+pub use civil::{Date, LocalTimestamp, Time};
+
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = 86400 * SECOND;
 
@@ -73,50 +76,17 @@ impl Timestamp {
     /// Parse YYYY-MM-DD, a space or T, HH:MM:SS, optional 1–6 fractional
     /// digits and Z or a signed HH, HH:MM or HH:MM:SS offset.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        if !(20..=35).contains(&bytes.len())
-            || bytes[4] != b'-'
-            || bytes[7] != b'-'
-            || !matches!(bytes[10], b' ' | b'T')
-            || bytes[13] != b':'
-            || bytes[16] != b':'
-        {
+        if !(20..=35).contains(&bytes.len()) {
             return None;
         }
-        let year = digits(&bytes[..4])?;
-        let month = digits(&bytes[5..7])?;
-        let day = digits(&bytes[8..10])?;
-        let hour = digits(&bytes[11..13])?;
-        let minute = digits(&bytes[14..16])?;
-        let second = digits(&bytes[17..19])?;
-        if year == 0
-            || !(1..=12).contains(&month)
-            || !(1..=month_days(year, month)).contains(&day)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return None;
-        }
-        let mut rest = &bytes[19..];
-        let mut micros = 0;
-        if rest[0] == b'.' {
-            rest = &rest[1..];
-            let n = rest.iter().position(|b| !b.is_ascii_digit())?;
-            if !(1..=6).contains(&n) {
-                return None;
-            }
-            micros = digits(&rest[..n])?;
-            for _ in n..6 {
-                micros *= 10;
-            }
-            rest = &rest[n..];
-        }
-        let seconds = hour * 3600 + minute * 60 + second - offset_seconds(rest)?;
-        let mut days = before_year(year) - before_year(1970) + day - 1;
-        for m in 1..month {
-            days += month_days(year, m);
-        }
-        Self::from_unix_micros(days * DAY + seconds * SECOND + micros)
+        let zone = 19
+            + bytes[19..]
+                .iter()
+                .position(|&b| matches!(b, b'Z' | b'+' | b'-'))?;
+        let local = LocalTimestamp::parse(&bytes[..zone])?;
+        let offset = offset_seconds(&bytes[zone..])?;
+        let micros = local.date().days_since_epoch() * DAY + local.time().micros_since_midnight();
+        Self::from_unix_micros(micros - offset * SECOND)
     }
 }
 

@@ -13,12 +13,26 @@ The library uses only the Rattle or Rust standard library.
   punctuation and leading or trailing spaces. Its byte limit is chosen by
   the caller. Empty, oversized, nonprintable and all-space fields get distinct
   validation codes.
+- [Binary fields](../../../docs/database.md#binary-fields) preserve up to
+  4,095 raw bytes. Empty input and SQL NULL are distinct. The PostgreSQL
+  driver binds the hex representation separately from the statement.
 - [Field rules](src/validate.rs) validate allowed text values, named formats and signed integer ranges. Use [the model guide](../../../docs/database.md#field-rules) for error keys and translation.
 - `Changeset<T>` is a validated application write or a list of field errors.
   [Cast decoded inputs](src/changeset.rs) with `cast!` for required fields or
   `Params` for optional values. A model column supplies the type and validation.
   [Typed writes](src/write.rs) can map immediate constraint errors to model fields.
   Use a write type that contains just the fields the caller can set.
+- [Field write rules](../../../docs/database.md#generated-and-insert-only-fields)
+  apply to mapped column names. Mark database-supplied fields `#[generated]`
+  and creation-only values `#[insert_only]`. Both stay in the returned model.
+  An all-default insert requires `insert()?.default_values()?`.
+- [Calendar dates and local times](../../../docs/database.md#calendar-dates-and-local-times)
+  use `Date`, `Time` and `LocalTimestamp`. They reject offsets. Use `Timestamp`
+  to compare instants across time zones.
+- [Automatic timestamps](../../../docs/database.md#automatic-timestamps)
+  use PostgreSQL's statement time. Mark one required timestamp
+  `#[updated_at]` to maintain it on edits, bulk writes and upserts.
+  The schema supplies the initial values.
 - [Conflict policies](src/write/conflict.rs) choose a unique target and which
   proposed values to copy on conflict. See [upserts](../../../docs/database.md#upserts).
 - [Find or create](../../../docs/database.md#find-or-create) derives the lookup from a typed insert and its unique key. Both strategies return the stored record.

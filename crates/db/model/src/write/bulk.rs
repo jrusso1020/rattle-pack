@@ -37,12 +37,14 @@ impl<M: Model> Insert<M> {
             return Ok(Vec::new());
         };
         let width = first.fields.len();
-        if width == 0 {
+        if width == 0 && !first.action.defaults {
             return Err(BuildError::EmptyWrite);
         }
         for (index, row) in rest.iter_mut().enumerate() {
             if row.table.schema != first.table.schema
                 || row.table.name != first.table.name
+                || row.table.updated_at != first.table.updated_at
+                || row.action.defaults != first.action.defaults
                 || row.action.conflict != first.action.conflict
                 || row.rules != first.rules
                 || row.fields.len() != width
@@ -58,6 +60,13 @@ impl<M: Model> Insert<M> {
                 row.fields.swap(slot, at);
             }
             row.check_version()?;
+        }
+
+        if first.action.defaults {
+            return rows
+                .into_iter()
+                .map(|row| row.default_statement())
+                .collect();
         }
 
         let prefix = format!("{} VALUES ", first.insert_prefix());

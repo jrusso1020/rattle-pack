@@ -5,6 +5,34 @@ use pack_frame::Decoder;
 use pack_iotest::{ReadStep, ScriptedReader};
 
 #[test]
+fn database_fields_cannot_be_assigned_or_reparented() -> Result<(), pack_db::BuildError> {
+    use pack_db::BuildError::ReadOnly;
+    let id = pack_db::Id::new(1).unwrap();
+    assert_eq!(
+        store::Project::insert()?
+            .set(store::Project::id()?, &id)
+            .err(),
+        Some(ReadOnly { column: "id" })
+    );
+    let ticket = store::Ticket::update(store::Ticket::id()?, &id)?;
+    assert_eq!(
+        ticket.set(store::Ticket::project()?, &id).err(),
+        Some(ReadOnly {
+            column: "project_id"
+        })
+    );
+    assert_eq!(
+        store::Activity::insert()?
+            .set_null(store::Activity::occurred_at()?)
+            .err(),
+        Some(ReadOnly {
+            column: "occurred_at"
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn writable_fields_are_explicit_and_decoded_once() {
     let ticket = input::ticket(b"title=Calibrate+%22N%22%26%2B%2520&priority=high")
         .ok()

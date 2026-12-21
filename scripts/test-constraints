@@ -6,9 +6,17 @@ if (( $# == 0 )); then exec scripts/showcase constraints; fi
 [[ $# == 1 && -f $1 ]] || exit 2
 . scripts/isolated-db
 start_database
+# Use different offsets in the writer and independent reader.
+sql -q -c "ALTER ROLE postgres SET TIME ZONE 'America/St_Johns'"
 docker cp "$1" "$client:/tmp/constraints"
 docker exec "$client" /tmp/constraints
 actual=$(sql -Atc 'SELECT reference, room_id, slot FROM public.bookings ORDER BY slot')
 expected=$'original|1|1\nsetup|1|2\nbackup|1|4\nconfirmed|1|6'
 [[ $actual == "$expected" ]] || { echo 'Unexpected bookings after nested rollback.' >&2; exit 1; }
 echo 'Independent SQL confirmed the original, setup, backup and confirmed bookings only.'
+hours=$(sql -qAtc "SET TIME ZONE 'Asia/Kathmandu'; SELECT room_id, service_day, opens_at, closes_at, booking_cutoff FROM public.room_hours")
+[[ $hours == '1|2024-02-29|09:30:00.125|24:00:00|2024-02-28 18:00:00.000001' ]] || {
+  echo 'Room hours changed across session time zones or after a rejected edit.' >&2
+  exit 1
+}
+echo 'Independent SQL confirmed the same room hours in a different time zone.'
