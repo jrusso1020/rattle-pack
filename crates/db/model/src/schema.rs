@@ -93,7 +93,7 @@ impl From<Uuid> for Kind {
 }
 
 /// Built-in PostgreSQL range types, named by their element type.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeType {
     Integer,
     BigInt,
@@ -104,7 +104,7 @@ pub enum RangeType {
 }
 
 /// Supported scalar types for a PostgreSQL array column.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArrayType {
     BigInt,
     Text,
@@ -163,6 +163,73 @@ impl From<Text> for Kind {
     fn from(value: Text) -> Self {
         Self::Text(value)
     }
+}
+
+/// A storage type without creation-time defaults, references, keys or checks.
+/// Changing the type leaves PostgreSQL to convert the data and existing constraints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnType {
+    Array(ArrayType),
+    Range(RangeType),
+    Jsonb,
+    BigInt,
+    Text,
+    Binary,
+    Boolean,
+    Decimal,
+    FixedDecimal { precision: u16, scale: u16 },
+    Uuid,
+    Date,
+    Time,
+    LocalTimestamp,
+    Timestamp,
+}
+
+impl Kind {
+    /// Storage shared by CREATE TABLE and ALTER COLUMN TYPE.
+    pub fn column_type(self) -> ColumnType {
+        match self {
+            Self::Array(element) => ColumnType::Array(element),
+            Self::Range(element) => ColumnType::Range(element),
+            Self::Jsonb => ColumnType::Jsonb,
+            Self::Identity | Self::BigInt(_) => ColumnType::BigInt,
+            Self::Text(_) => ColumnType::Text,
+            Self::Binary(_) => ColumnType::Binary,
+            Self::Boolean(_) => ColumnType::Boolean,
+            Self::Decimal => ColumnType::Decimal,
+            Self::FixedDecimal { precision, scale } => {
+                ColumnType::FixedDecimal { precision, scale }
+            }
+            Self::Uuid(_) => ColumnType::Uuid,
+            Self::Date => ColumnType::Date,
+            Self::Time => ColumnType::Time,
+            Self::LocalTimestamp => ColumnType::LocalTimestamp,
+            Self::StatementTimestamp | Self::Timestamp { .. } => ColumnType::Timestamp,
+        }
+    }
+}
+
+/// A literal or a built-in generator for future inserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultValue {
+    Text(&'static str),
+    BigInt(i64),
+    Boolean(bool),
+    Decimal(&'static str),
+    CurrentTimestamp,
+    StatementTimestamp,
+    RandomUuid,
+}
+
+/// One explicit alteration. Defaults never change existing values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlterColumn {
+    SetDefault(DefaultValue),
+    DropDefault,
+    SetNotNull,
+    DropNotNull,
+    /// Use the database's assignment cast without a custom USING clause.
+    Type(ColumnType),
 }
 
 /// Required unless explicitly marked nullable.
@@ -265,9 +332,115 @@ impl IndexKey {
     }
 }
 
+/// Action when a referenced parent row is deleted or its key changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignKeyAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+/// When a foreign key, unique or exclusion constraint checks new writes. Independent of validating old rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deferrable {
+    NotDeferrable,
+    InitiallyImmediate,
+    InitiallyDeferred,
+}
+
+/// A named foreign key in the current migration schema. Each pair maps a
+/// child column to a parent column, in key order.
+#[derive(Clone, Copy)]
+pub struct ForeignKey {
+    pub name: Name,
+    pub table: Name,
+    pub parent: Name,
+    pub columns: &'static [(Name, Name)],
+    pub match_full: bool,
+    pub on_delete: ForeignKeyAction,
+    pub on_update: ForeignKeyAction,
+    pub deferrable: Deferrable,
+    pub not_valid: bool,
+}
+
+impl ForeignKey {
+    /// Check existing and new rows immediately. No implicit cascades.
+    pub fn new(name: Name, table: Name, parent: Name, columns: &'static [(Name, Name)]) -> Self {
+        Self {
+            name,
+            table,
+            parent,
+            columns,
+            match_full: false,
+            on_delete: ForeignKeyAction::NoAction,
+            on_update: ForeignKeyAction::NoAction,
+            deferrable: Deferrable::NotDeferrable,
+            not_valid: false,
+        }
+    }
+
+    /// Require a composite reference to be entirely absent or entirely present.
+    pub fn match_full(mut self) -> Self {
+        self.match_full = true;
+        self
+    }
+
+    pub fn on_delete(mut self, action: ForeignKeyAction) -> Self {
+        self.on_delete = action;
+        self
+    }
+
+    pub fn on_update(mut self, action: ForeignKeyAction) -> Self {
+        self.on_update = action;
+        self
+    }
+
+    pub fn deferrable(mut self, timing: Deferrable) -> Self {
+        self.deferrable = timing;
+        self
+    }
+
+    /// Skip the initial scan. Follow with [Change::ValidateConstraint] after repair.
+    pub fn not_valid(mut self) -> Self {
+        self.not_valid = true;
+        self
+    }
+}
+
+mod constraint;
+pub use constraint::{Check, CheckExpr, Compare, Exclude, Exclusion, ExclusionMethod, Unique};
+
 pub enum Change {
+    AddCheck(Check),
+    AddUnique(Unique),
+    AddExclusion(Exclusion),
+    AddForeignKey(ForeignKey),
+    /// Check historical rows against a named constraint on the table.
+    ValidateConstraint(Name, Name),
+    /// Remove a named constraint on the table without cascading.
+    DropConstraint(Name, Name),
     CreateTable(Table),
     AddColumn(Name, Column),
+    RenameTable {
+        from: Name,
+        to: Name,
+    },
+    RenameColumn {
+        table: Name,
+        from: Name,
+        to: Name,
+    },
+    RenameIndex {
+        from: Name,
+        to: Name,
+    },
+    AlterColumn(Name, Name, AlterColumn),
+    /// Drop without cascading to external dependencies.
+    DropColumn(Name, Name),
+    DropIndex(Name),
+    DropTable(Name),
     Index {
         name: Name,
         table: Name,
@@ -295,6 +468,8 @@ pub enum SchemaError {
     InvalidColumn(Name),
     InvalidKey(Name),
     TableNotCreated(Name),
+    InvalidIndex(Name),
+    InvalidConstraint(Name),
     InvalidSql,
     TooLarge,
 }
@@ -399,182 +574,8 @@ fn key(table: Name, columns: &[Name]) -> Result<(), SchemaError> {
     Ok(())
 }
 
-// Only facts declared in this version are available offline. PostgreSQL
-// checks prior versions, raw SQL and foreign-key uniqueness in the transaction.
-#[derive(Default)]
-struct Catalog {
-    declared: Vec<Name>,
-    tables: Vec<Name>,
-    relations: Vec<Name>,
-    fields: Vec<(Name, Column)>,
-    keys: Vec<Name>,
-}
-
-impl Catalog {
-    fn index(
-        &mut self,
-        name: Name,
-        table: Name,
-        columns: &[Name],
-        predicate: Option<IndexPredicate>,
-    ) -> Result<(), SchemaError> {
-        self.relation(name)?;
-        self.require_table(table)?;
-        key(table, columns)?;
-        if let Some(test) = predicate {
-            identifier(test.column())?;
-            if self.tables.contains(&table) && self.field(table, test.column()).is_none() {
-                return Err(SchemaError::InvalidColumn(test.column()));
-            }
-        }
-        if self.tables.contains(&table)
-            && columns.iter().any(|name| self.field(table, name).is_none())
-        {
-            return Err(SchemaError::InvalidKey(table));
-        }
-        Ok(())
-    }
-
-    fn relation(&mut self, name: Name) -> Result<(), SchemaError> {
-        identifier(name)?;
-        if self.relations.contains(&name) {
-            return Err(SchemaError::Duplicate(name));
-        }
-        self.relations.push(name);
-        Ok(())
-    }
-
-    // A table declared by this version must already exist at its point of use.
-    fn require_table(&self, table: Name) -> Result<(), SchemaError> {
-        identifier(table)?;
-        if self.declared.contains(&table) && !self.tables.contains(&table) {
-            return Err(SchemaError::TableNotCreated(table));
-        }
-        Ok(())
-    }
-
-    fn field(&self, table: Name, name: Name) -> Option<Column> {
-        self.fields
-            .iter()
-            .find(|(t, c)| *t == table && c.name == name)
-            .map(|(_, c)| *c)
-    }
-
-    fn add(&mut self, table: Name, c: &Column) -> Result<(), SchemaError> {
-        self.require_table(table)?;
-        column(c)?;
-        if self.field(table, c.name).is_some() {
-            return Err(SchemaError::Duplicate(c.name));
-        }
-        if matches!(c.kind, Kind::Identity) {
-            if self.keys.contains(&table) {
-                return Err(SchemaError::InvalidKey(table));
-            }
-            self.keys.push(table);
-        }
-        self.fields.push((table, *c));
-        Ok(())
-    }
-
-    fn reference(&self, c: &Column) -> Result<(), SchemaError> {
-        if let Some((table, name)) = reference(c.kind) {
-            self.require_table(table)?;
-            if self.tables.contains(&table) {
-                let target = self.field(table, name).map(|field| field.kind);
-                if !matches!(
-                    (c.kind, target),
-                    (Kind::BigInt(_), Some(Kind::Identity | Kind::BigInt(_)))
-                        | (Kind::Uuid(_), Some(Kind::Uuid(_)))
-                ) {
-                    return Err(SchemaError::InvalidKey(table));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn create(&mut self, table: &Table) -> Result<(), SchemaError> {
-        self.relation(table.name)?;
-        if table.columns.is_empty() {
-            return Err(SchemaError::Empty);
-        }
-        self.tables.push(table.name);
-        if table.primary_key.is_some() {
-            self.keys.push(table.name);
-        }
-        for c in &table.columns {
-            self.add(table.name, c)?;
-        }
-        // Self-references may point to a later column in the same table.
-        for c in &table.columns {
-            self.reference(c)?;
-        }
-        if let Some(names) = table.primary_key {
-            key(table.name, names)?;
-            for name in names {
-                if !self.field(table.name, name).is_some_and(|c| !c.nullable) {
-                    return Err(SchemaError::InvalidKey(table.name));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn validate(changes: &[Change]) -> Result<Schema<'_>, SchemaError> {
-    if changes.is_empty() {
-        return Err(SchemaError::Empty);
-    }
-    let mut catalog = Catalog::default();
-    for change in changes {
-        if let Change::CreateTable(table) = change {
-            catalog.declared.push(table.name);
-        }
-    }
-    for change in changes {
-        match change {
-            Change::CreateTable(table) => catalog.create(table)?,
-            Change::AddColumn(table, c) => {
-                catalog.add(table, c)?;
-                catalog.reference(c)?;
-            }
-            Change::Index {
-                name,
-                table,
-                columns,
-                predicate,
-                ..
-            } => {
-                catalog.index(name, table, columns, *predicate)?;
-            }
-            Change::ExpressionIndex {
-                name,
-                table,
-                keys,
-                predicate,
-                ..
-            } => {
-                let names: Vec<_> = keys.iter().map(|key| key.column()).collect();
-                catalog.index(name, table, &names, *predicate)?;
-                for key in *keys {
-                    if let IndexKey::Lower(field) = key {
-                        if let Some(c) = catalog.field(table, field) {
-                            if !matches!(c.kind, Kind::Text(_)) {
-                                return Err(SchemaError::InvalidColumn(field));
-                            }
-                        }
-                    }
-                }
-            }
-            Change::Sql(sql) => {
-                if sql.trim().is_empty() || sql.as_bytes().contains(&0) {
-                    return Err(SchemaError::InvalidSql);
-                }
-            }
-        }
-    }
-    Ok(Schema(changes))
-}
+mod catalog;
+pub(super) use catalog::validate;
 
 #[cfg(test)]
 mod tests {
@@ -723,6 +724,372 @@ mod tests {
                 Change::AddColumn("items", Column::new("other", Kind::Identity)),
             ]),
             SchemaError::InvalidKey("items")
+        );
+    }
+
+    #[test]
+    fn check_expressions_and_exclusions_validate_known_columns() {
+        let create = || {
+            Change::CreateTable(
+                Table::new("slots")
+                    .add("day", Kind::Date)
+                    .add("ends", Kind::Time)
+                    .add("during", Kind::Range(RangeType::Timestamp)),
+            )
+        };
+        let check = |expr| Change::AddCheck(Check::new("hours", "slots", expr));
+        assert_eq!(
+            rejected(&[
+                create(),
+                check(CheckExpr::Columns("day", Compare::Lt, "ends"))
+            ]),
+            SchemaError::InvalidColumn("ends")
+        );
+        assert_eq!(
+            rejected(&[create(), check(CheckExpr::NonEmptyRange("day"))]),
+            SchemaError::InvalidColumn("day")
+        );
+        assert_eq!(
+            rejected(&[check(CheckExpr::Text("label", Compare::Eq, "bad\0value"))]),
+            SchemaError::InvalidColumn("label")
+        );
+        let exclude =
+            |method, keys| Change::AddExclusion(Exclusion::new("overlap", "slots", method, keys));
+        assert_eq!(
+            rejected(&[
+                create(),
+                exclude(ExclusionMethod::BTree, &[Exclude::Overlaps("during")])
+            ]),
+            SchemaError::InvalidKey("slots")
+        );
+        assert_eq!(
+            rejected(&[
+                create(),
+                exclude(ExclusionMethod::Gist, &[Exclude::Overlaps("day")])
+            ]),
+            SchemaError::InvalidColumn("day")
+        );
+    }
+
+    #[test]
+    fn indexed_constraints_own_their_names_until_dropped() {
+        let unique = || Change::AddUnique(Unique::new("by_slot", "rooms", &["room", "slot"]));
+        let rename = || Change::RenameIndex {
+            from: "by_slot",
+            to: "placement",
+        };
+        assert_eq!(
+            rejected(&[unique(), Change::DropIndex("by_slot")]),
+            SchemaError::InvalidIndex("by_slot")
+        );
+        assert_eq!(
+            rejected(&[unique(), Change::ValidateConstraint("rooms", "by_slot")]),
+            SchemaError::InvalidConstraint("by_slot")
+        );
+        assert_eq!(
+            rejected(&[
+                unique(),
+                rename(),
+                Change::DropConstraint("rooms", "by_slot")
+            ]),
+            SchemaError::InvalidConstraint("by_slot")
+        );
+        assert_eq!(
+            rejected(&[
+                unique(),
+                Change::AddUnique(Unique::new("by_slot", "others", &["id"]))
+            ]),
+            SchemaError::Duplicate("by_slot")
+        );
+        assert!(validate(&[
+            unique(),
+            rename(),
+            Change::DropConstraint("rooms", "placement"),
+            unique()
+        ])
+        .is_ok());
+        assert!(validate(&[
+            unique(),
+            Change::DropColumn("rooms", "slot"),
+            Change::AddColumn("rooms", Column::new("slot", BigInt::new())),
+            unique()
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn named_foreign_keys_check_both_sides_and_track_local_dependencies() {
+        let lists = || {
+            Change::CreateTable(
+                Table::new("lists")
+                    .add("org", BigInt::new())
+                    .add("id", Uuid::new())
+                    .primary_key(&["org", "id"]),
+            )
+        };
+        let songs = || {
+            Change::CreateTable(
+                Table::new("songs")
+                    .add("org", BigInt::new())
+                    .add("list_id", Uuid::new()),
+            )
+        };
+        let link = |pairs| Change::AddForeignKey(ForeignKey::new("owner", "songs", "lists", pairs));
+        let valid = || link(&[("org", "org"), ("list_id", "id")]);
+        assert_eq!(rejected(&[link(&[])]), SchemaError::InvalidKey("songs"));
+        assert_eq!(
+            rejected(&[Change::AddForeignKey(ForeignKey::new(
+                "bad.name",
+                "songs",
+                "lists",
+                &[("list_id", "id")]
+            ))]),
+            SchemaError::InvalidIdentifier("bad.name")
+        );
+        // Constraint names are local to a table, unlike index names.
+        assert!(validate(&[
+            valid(),
+            Change::AddForeignKey(ForeignKey::new(
+                "owner",
+                "posters",
+                "lists",
+                &[("org", "org"), ("list", "id")]
+            ))
+        ])
+        .is_ok());
+        assert_eq!(
+            rejected(&[link(&[("org", "org"), ("org", "id")])]),
+            SchemaError::Duplicate("org")
+        );
+        assert_eq!(
+            rejected(&[link(&[("org", "id"), ("list_id", "id")])]),
+            SchemaError::Duplicate("id")
+        );
+        assert_eq!(
+            rejected(&[link(&[("org", "bad.name")])]),
+            SchemaError::InvalidIdentifier("bad.name")
+        );
+        assert_eq!(
+            rejected(&[songs(), valid(), lists()]),
+            SchemaError::TableNotCreated("lists")
+        );
+        assert_eq!(
+            rejected(&[songs(), lists(), link(&[("org", "id")])]),
+            SchemaError::InvalidKey("songs")
+        );
+        assert_eq!(
+            rejected(&[songs(), lists(), valid(), valid()]),
+            SchemaError::Duplicate("owner")
+        );
+        let rename = || Change::RenameTable {
+            from: "songs",
+            to: "tracks",
+        };
+        assert_eq!(
+            rejected(&[
+                valid(),
+                rename(),
+                Change::DropConstraint("tracks", "owner"),
+                Change::ValidateConstraint("tracks", "owner")
+            ]),
+            SchemaError::InvalidConstraint("owner")
+        );
+        assert!(validate(&[
+            valid(),
+            Change::RenameColumn {
+                table: "songs",
+                from: "org",
+                to: "team"
+            },
+            Change::DropColumn("songs", "team"),
+            Change::AddColumn("songs", Column::new("org", BigInt::new())),
+            valid()
+        ])
+        .is_ok());
+        assert!(validate(&[valid(), Change::DropConstraint("songs", "owner"), valid()]).is_ok());
+    }
+
+    #[test]
+    fn follows_renames_and_known_constraints_in_order() {
+        use AlterColumn::*;
+        let items = || {
+            Change::CreateTable(
+                Table::new("items")
+                    .add("id", Kind::Identity)
+                    .add("cost", BigInt::new().positive()),
+            )
+        };
+        let rename = || Change::RenameTable {
+            from: "items",
+            to: "orders",
+        };
+        let price = || Change::RenameColumn {
+            table: "orders",
+            from: "cost",
+            to: "price",
+        };
+        let alter = |action| Change::AlterColumn("orders", "price", action);
+        assert_eq!(
+            rejected(&[items(), rename(), Change::DropColumn("items", "cost")]),
+            SchemaError::TableNotCreated("items")
+        );
+        assert_eq!(
+            rejected(&[
+                items(),
+                rename(),
+                price(),
+                Change::DropColumn("orders", "cost")
+            ]),
+            SchemaError::InvalidColumn("cost")
+        );
+        assert_eq!(
+            rejected(&[
+                items(),
+                rename(),
+                price(),
+                alter(SetDefault(DefaultValue::BigInt(0)))
+            ]),
+            SchemaError::InvalidColumn("price")
+        );
+        assert_eq!(
+            rejected(&[items(), Change::AlterColumn("items", "id", DropNotNull)]),
+            SchemaError::InvalidKey("items")
+        );
+        assert_eq!(
+            rejected(&[
+                items(),
+                rename(),
+                price(),
+                alter(Type(ColumnType::FixedDecimal {
+                    precision: 5,
+                    scale: 6
+                }))
+            ]),
+            SchemaError::InvalidColumn("price")
+        );
+        let key = || Change::Index {
+            name: "by_price",
+            table: "orders",
+            columns: &["price"],
+            unique: false,
+            predicate: None,
+        };
+        assert!(validate(&[
+            items(),
+            rename(),
+            price(),
+            key(),
+            Change::DropColumn("orders", "price"),
+            Change::AddColumn("orders", Column::new("price", Text::new())),
+            key()
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn inherited_columns_remember_only_established_facts() {
+        use AlterColumn::*;
+        let rename = || Change::RenameColumn {
+            table: "books",
+            from: "author",
+            to: "writer",
+        };
+        let add = || Change::AddColumn("books", Column::new("writer", Text::new()));
+        assert_eq!(
+            rejected(&[rename(), add()]),
+            SchemaError::Duplicate("writer")
+        );
+        assert_eq!(
+            rejected(&[rename(), Change::DropColumn("books", "author")]),
+            SchemaError::InvalidColumn("author")
+        );
+        assert_eq!(
+            rejected(&[Change::AlterColumn(
+                "books",
+                "writer",
+                SetDefault(DefaultValue::Text("bad\0value"))
+            )]),
+            SchemaError::InvalidColumn("writer")
+        );
+        assert_eq!(
+            rejected(&[Change::RenameIndex {
+                from: "by_author",
+                to: "bad.name"
+            }]),
+            SchemaError::InvalidIdentifier("bad.name")
+        );
+        assert!(validate(&[
+            rename(),
+            Change::AlterColumn("books", "writer", DropDefault),
+            Change::DropColumn("books", "writer"),
+            add()
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn evolution_reuses_names_and_rejects_stale_dependencies() {
+        let rename = || Change::RenameTable {
+            from: "books",
+            to: "archive",
+        };
+        let index = || Change::Index {
+            name: "by_name",
+            table: "books",
+            columns: &["name"],
+            unique: false,
+            predicate: Some(IndexPredicate::IsNull("removed")),
+        };
+        let create = || Change::CreateTable(Table::new("books").add("name", Text::new()));
+        assert!(validate(&[rename(), create()]).is_ok());
+        assert!(validate(&[Change::DropTable("books"), create()]).is_ok());
+        // Even the first mention of an inherited table reserves its name.
+        assert_eq!(
+            rejected(&[Change::Index {
+                name: "books",
+                table: "books",
+                columns: &["name"],
+                unique: false,
+                predicate: None,
+            }]),
+            SchemaError::Duplicate("books")
+        );
+        assert_eq!(
+            rejected(&[
+                index(),
+                rename(),
+                Change::DropColumn("archive", "removed"),
+                Change::DropIndex("by_name")
+            ]),
+            SchemaError::InvalidIndex("by_name")
+        );
+        assert_eq!(
+            rejected(&[
+                index(),
+                Change::RenameIndex {
+                    from: "by_name",
+                    to: "books"
+                }
+            ]),
+            SchemaError::Duplicate("books")
+        );
+        assert_eq!(
+            rejected(&[
+                Change::AlterColumn(
+                    "books",
+                    "cost",
+                    AlterColumn::Type(ColumnType::FixedDecimal {
+                        precision: 3,
+                        scale: 2
+                    })
+                ),
+                Change::AlterColumn(
+                    "books",
+                    "cost",
+                    AlterColumn::SetDefault(DefaultValue::BigInt(10))
+                )
+            ]),
+            SchemaError::InvalidColumn("cost")
         );
     }
 

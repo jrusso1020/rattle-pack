@@ -22,8 +22,8 @@ hours=$(sql -qAtc "SET TIME ZONE 'Asia/Kathmandu'; SELECT room_id, service_day, 
 echo 'Independent SQL confirmed the same room hours in a different time zone.'
 slots=$(sql -qAtc "SET TIME ZONE 'Asia/Kathmandu';
 SELECT count(*) = 2 AND
-       count(*) FILTER (WHERE during = tstzrange('2024-02-29 12:00Z','2024-02-29 13:00Z')) = 1 AND
-       count(*) FILTER (WHERE during = tstzrange('2024-02-29 13:00Z','2024-02-29 14:30Z')) = 1
+       count(*) FILTER (WHERE id = 2 AND during = tstzrange('2024-02-29 12:00Z','2024-02-29 13:00Z')) = 1 AND
+       count(*) FILTER (WHERE id = 1 AND during = tstzrange('2024-02-29 13:00Z','2024-02-29 14:30Z')) = 1
 FROM public.reservations")
 [[ $slots == t ]] || { echo 'Unexpected reservation boundaries after rollback.' >&2; exit 1; }
-echo 'Independent SQL confirmed both studio reservations and their exact handoff.'
+echo 'Independent SQL confirmed the swapped reservation IDs and their exact handoff.'

@@ -70,6 +70,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | --- | --- | --- |
 | Cast writable inputs | `cast!`, `Params`, `Column::cast` | [Dispatch input](../../examples/dispatch/src/input.rs) |
 | Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
+| [Name and enforce database rules](../../docs/database.md#named-checks-unique-keys-and-exclusions) | `schema::Check`, `schema::Unique`, `schema::Exclusion` | [Studio swaps](examples/constraints.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
 | Scope reads and writes to a tenant | `model!` with `keys`, `associations!` | [Named and composite keys](../../docs/database.md#named-and-composite-keys) |
@@ -77,6 +78,8 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
+| [Rename, alter or drop schema objects](../../docs/database.md#changing-an-existing-schema) | `schema::Change`, `schema::AlterColumn`, `schema::ColumnType`, `schema::DefaultValue` | [Archive upgrade](examples/migrations.rs) |
+| [Protect existing associations](../../docs/database.md#adding-a-foreign-key-to-existing-rows) | `schema::ForeignKey`, `schema::ForeignKeyAction`, `schema::Deferrable` | [Set lists and posters](examples/nested.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Validate a document with nested records | `embed!`, `Embedded`, `cast_embed` | [Delivery stops and virtual fields](../../docs/database.md#embedded-records-and-virtual-fields) |
 | Change individual items in a stored list | `edit_list`, `edit_items`, `set_embed` | [Editing by ID](../../docs/database.md#editing-an-embedded-list-by-id) |
