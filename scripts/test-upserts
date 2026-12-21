@@ -10,4 +10,19 @@ docker cp "$1" "$client:/tmp/upserts"
 docker exec "$client" /tmp/upserts
 rows=$(sql -Atc 'SELECT supplier_id, sku, reference, cents, retired_in FROM prices ORDER BY supplier_id, sku, retired_in NULLS FIRST')
 [[ $rows == $'1|bolt|original|125|\n1|bolt|archive|80|1\n1|nut|new|50|\n2|bolt|original|150|\n3|gear|leader|200|\n4|gear|contender|250|' ]]
+totals=$(sql -Atc 'SELECT min(cents), max(cents), sum(cents), count(DISTINCT sku), count(retired_in), sum(cents) FILTER (WHERE retired_in IS NULL) FROM prices WHERE supplier_id = 1')
+[[ $totals == '50|125|255|2|1|175' ]]
+page=$(sql -Atc 'SELECT sum(cents), avg(cents) FROM (SELECT cents FROM prices WHERE supplier_id = 1 ORDER BY cents, id LIMIT 2) AS page')
+[[ $page == '130|65.0000000000000000' ]]
+leaders=$(sql -Atc 'SELECT supplier_id, count(*), sum(cents) FROM prices GROUP BY supplier_id HAVING sum(cents) >= 200 AND avg(cents) > 84.5 ORDER BY sum(cents) DESC, supplier_id LIMIT 2')
+[[ $leaders == $'1|3|255\n4|1|250' ]]
+history=$(sql -Atc 'SELECT retired_in, count(*), count(retired_in), sum(cents), min(cents) FROM prices WHERE supplier_id = 1 GROUP BY retired_in ORDER BY retired_in')
+[[ $history == $'1|1|1|80|80\n|2|0|175|50' ]]
+oversized=$(sql -Atc 'SELECT 1 FROM prices GROUP BY supplier_id, sku HAVING count(*) > 2')
+[[ -z $oversized ]]
+# Rank candidates independently of DISTINCT ON.
+best=$(sql -Atc 'SELECT sku, supplier_id, cents FROM (SELECT *, row_number() OVER (PARTITION BY sku ORDER BY cents, id) AS pos FROM prices WHERE retired_in IS NULL) AS ranked WHERE pos = 1 ORDER BY sku LIMIT 2')
+[[ $best == $'bolt|1|125\ngear|3|200' ]]
+echo 'Independent SQL confirmed supplier totals, nullable groups and the cheapest active quotes.'
+echo 'Independent SQL confirmed the ordered subtotal, average, historical totals and active scope.'
 echo 'Independent SQL confirmed all five active prices, both race winners and the unchanged archive.'

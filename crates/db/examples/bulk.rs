@@ -1,14 +1,16 @@
 //! Run scripts/showcase bulk on a fresh disposable PostgreSQL server.
-use pack_db::schema::{BigInt, Change, Column, Table, Text as SqlText};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
 use pack_db::validate::inclusion;
 use pack_db::{
-    model, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode, FieldError, Id,
-    Insert, Migration, Order, PageLimit, Postgres, PostgresSchema, ReturningSession, RowError,
-    Select, Session, Text, TransactionError, WriteError,
+    model, BatchCursor, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode,
+    FieldError, Id, Insert, Isolation, Migration, Order, PageLimit, Postgres, PostgresSchema,
+    ReturningSession, RowError, Select, Session, Text, TransactionError, TransactionIsolation,
+    WriteError,
 };
 
 model! {
     pub struct Stock("stock") {
+        pub id: Id,
         pub sku: Text(24),
         pub depot: Id => "depot_id",
         pub aisle: Option<Text>(8),
@@ -20,6 +22,7 @@ model! {
 
 fn install(db: &Postgres<'_>) {
     let stock = Table::new("stock")
+        .add("id", Kind::Identity)
         .column(Column::new("sku", SqlText::new().printable(24)).unique())
         .add("depot_id", BigInt::new().positive())
         .column(Column::new("aisle", SqlText::new().printable(8)).nullable())
@@ -162,6 +165,117 @@ fn inventory(depot: Id) -> Result<Select<Stock>, BuildError> {
     Ok(query)
 }
 
+fn stock_batches(
+    depot: Id,
+    direction: Order,
+    after: Option<Id>,
+) -> Result<BatchCursor<Stock>, BuildError> {
+    let mut query = Stock::select(PageLimit::new(16).unwrap())?;
+    query.eq(&Stock::depot()?, &depot)?;
+    query.batches(Stock::id()?, direction, after)
+}
+
+fn audit(db: &Postgres<'_>, depot: Id) -> Result<(), BuildError> {
+    // The first page fixes the snapshot. A second connection adds a record
+    // that sorts after every existing ID and would enter a fresh scan.
+    let mut tx = db.begin_at(Isolation::RepeatableRead).unwrap();
+    let mut scan = stock_batches(depot, Order::Asc, None)?;
+    let first = tx.next_batch(&mut scan).unwrap().unwrap();
+    assert_eq!(first.len(), 16);
+    let late = db.insert(item("late", depot, None)?).unwrap().unwrap();
+    assert_eq!(db.count_all(inventory(depot)?).unwrap(), 72);
+    let mut ids: Vec<_> = first.iter().map(|row| row.id).collect();
+    while let Some(rows) = tx.next_batch(&mut scan).unwrap() {
+        assert!(rows.len() <= 16);
+        assert!(rows.iter().all(|row| row.depot == depot));
+        ids.extend(rows.iter().map(|row| row.id));
+    }
+    tx.commit().unwrap();
+    assert_eq!(ids.len(), 71);
+    assert!(!ids.contains(&late.id));
+    let remove = Stock::delete(Stock::id()?, &late.id)?.filter(Stock::depot()?, &depot)?;
+    db.delete(remove).unwrap().unwrap();
+
+    // A caller may checkpoint between pages and continue on a new connection.
+    let mut descending = stock_batches(depot, Order::Desc, None)?;
+    let head = db.next_batch(&mut descending).unwrap().unwrap();
+    assert_eq!(head.len(), 16);
+    let checkpoint = descending.last_seen();
+    assert_eq!(checkpoint, head.last().map(|row| row.id));
+    for row in head {
+        assert_eq!(ids.pop(), Some(row.id));
+    }
+    let mut resumed = stock_batches(depot, Order::Desc, checkpoint)?;
+    let mut sizes = Vec::new();
+    while let Some(rows) = db.next_batch(&mut resumed).unwrap() {
+        sizes.push(rows.len());
+        for row in rows {
+            assert_eq!(ids.pop(), Some(row.id));
+        }
+    }
+    assert_eq!(sizes, [16, 16, 16, 7]);
+    assert!(ids.is_empty());
+    println!("Scanned 71 records in a stable snapshot. Resumed a reverse scan after 16 records and verified every ID.");
+    Ok(())
+}
+
+// Scan depots in order, newest stock first inside each depot. The stock
+// table is stable during this exercise, including across the restart.
+fn depot_runs(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let page = PageLimit::new(16).unwrap();
+    let keys = || Ok::<_, BuildError>((Stock::depot()?, Stock::id()?));
+    let directions = (Order::Asc, Order::Desc);
+    let mut scan = Stock::select(page)?.batches(keys()?, directions, None)?;
+    let first = db.next_batch(&mut scan).unwrap().unwrap();
+    let checkpoint = scan.last_seen().unwrap();
+    assert_eq!(checkpoint, (first[15].depot, first[15].id));
+
+    // The next stateless page and a resumed background job start at the same row.
+    let next = Stock::select(page)?.page_by(keys()?, directions, Some(checkpoint))?;
+    let second = db.all(next).unwrap();
+    assert_eq!(second[0].depot, checkpoint.0);
+    assert!(second[0].id < checkpoint.1);
+    let mut resumed = Stock::select(page)?.batches(keys()?, directions, Some(checkpoint))?;
+    let mut ids: Vec<_> = first.iter().map(|s| s.id).collect();
+    while let Some(rows) = db.next_batch(&mut resumed).unwrap() {
+        ids.extend(rows.iter().map(|s| s.id));
+    }
+    assert_eq!(ids.len(), 72);
+    assert!(ids[16..32].iter().copied().eq(second.iter().map(|s| s.id)));
+
+    // Two workers meet at a tuple inside one depot. Only the second owns the split.
+    let mut tx = db.begin_at(Isolation::RepeatableRead).unwrap();
+    let mut before = Stock::select(page)?.batches_in(keys()?, directions, ..checkpoint, None)?;
+    let mut from = Stock::select(page)?.batches_in(keys()?, directions, checkpoint.., None)?;
+    let mut partitioned = Vec::new();
+    for worker in [&mut before, &mut from] {
+        while let Some(rows) = tx.next_batch(worker).unwrap() {
+            partitioned.extend(rows.iter().map(|s| s.id));
+        }
+    }
+    assert_eq!(partitioned, ids);
+
+    // Cross-check every ID against a single independent PostgreSQL sort.
+    let expected = tx
+        .query(
+            "SELECT string_agg(id::text, ',' ORDER BY depot_id ASC, id DESC) FROM stock",
+            &[],
+            1,
+        )
+        .unwrap();
+    let actual = ids
+        .iter()
+        .map(|id| id.get().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(expected[0][0].as_deref(), Some(actual.as_bytes()));
+    tx.commit().unwrap();
+    println!(
+        "Resumed inside one depot. Two adjacent ranges matched all 72 IDs in PostgreSQL order."
+    );
+    Ok(())
+}
+
 fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let north = Id::new(1).unwrap();
     let south = Id::new(2).unwrap();
@@ -187,6 +301,8 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(db.insert_all(vec![skip("extra")?]).unwrap(), 0);
     println!("Imported 71 rows. Only one new SKU counted on replay.");
 
+    audit(db, north)?;
+    depot_runs(db)?;
     assert_eq!(db.count(inventory(north)?).unwrap(), 10);
     assert_eq!(db.count_all(inventory(north)?).unwrap(), 71);
     assert_eq!(db.count_all(inventory(south)?).unwrap(), 1);

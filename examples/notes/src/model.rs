@@ -126,21 +126,36 @@ impl Note {
         Ok(query)
     }
 
-    pub fn find(db: &Postgres<'_>, id: Id) -> Result<Option<Self>, StorageError> {
-        let note = db
-            .optional(Self::by_id(id)?)
+    pub fn read_body(db: &Postgres<'_>, id: Id) -> Result<Option<Text>, StorageError> {
+        let row = db
+            .pluck_one(Self::by_id(id)?, (Self::id()?, Self::body()?))
             .map_err(|_| StorageError::Failure)?;
-        if note.as_ref().is_some_and(|row| row.id != id) {
-            return Err(StorageError::Failure);
+        match row {
+            Some((key, body)) if key == id => Ok(Some(body)),
+            Some(_) => Err(StorageError::Failure),
+            None => Ok(None),
         }
-        Ok(note)
     }
 
-    pub fn history(&self, db: &Postgres<'_>) -> Result<Vec<Revision>, StorageError> {
-        let mut query = Revision::select(PageLimit::new(10).unwrap())?;
+    pub fn history(db: &Postgres<'_>, id: Id) -> Result<Option<Vec<Revision>>, StorageError> {
+        let mut note = Self::by_id(id)?;
+        note.with_limit(PageLimit::new(10).unwrap());
+        let mut query = note.left_join(Self::revisions()?)?;
         query.order_by(&Revision::version()?, Order::Desc)?;
-        db.children(&Self::revisions()?, self, query)
-            .map_err(|_| StorageError::Failure)
+        let rows = db.all(query).map_err(|_| StorageError::Failure)?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut history = Vec::new();
+        for (parent, revision) in rows {
+            if parent.id != id {
+                return Err(StorageError::Failure);
+            }
+            if let Some(entry) = revision {
+                history.push(entry);
+            }
+        }
+        Ok(Some(history))
     }
 }
 

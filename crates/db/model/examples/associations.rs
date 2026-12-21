@@ -57,6 +57,7 @@ fn main() {
     let children = HasMany::new(
         |parent: &Project| parent.id,
         |child: &Ticket| child.project,
+        Column::new("id").unwrap(),
         Column::new("project_id").unwrap(),
     );
     let tickets = children
@@ -91,6 +92,7 @@ fn main() {
     let parent = BelongsTo::new(
         |child: &Ticket| child.project,
         |parent: &Project| parent.id,
+        Column::new("project_id").unwrap(),
         Column::new("id").unwrap(),
     );
     let loaded = parent

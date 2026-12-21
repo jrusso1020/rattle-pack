@@ -228,11 +228,16 @@ def main():
     parser.add_argument("--rewritten-note", action="store_true")
     parser.add_argument("--failed-edit", action="store_true")
     parser.add_argument("--revisions", action="store_true")
+    parser.add_argument("--empty-history", type=int)
     args = parser.parse_args()
     if args.failed_edit:
         call(b"PUT", b"/notes/2?version=1", 500, b"uncommitted")
         assert call(b"GET", b"/notes/2", 200) == SECOND_NOTE
         assert call(b"GET", b"/notes/2/revisions", 200) == b"1 " + SECOND_NOTE + b"\n"
+    elif args.empty_history is not None:
+        target = f"/notes/{args.empty_history}/revisions".encode()
+        assert call(b"GET", target, 200) == b""
+        print("A note without revisions returned an empty history.")
     elif args.revisions:
         check_revisions()
     elif args.rewritten_note:

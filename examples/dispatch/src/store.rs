@@ -3,13 +3,12 @@ use crate::input::{Filters, Move, NewTicket};
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::validate::inclusion;
 use pack_db::{
-    associations, model, BuildError, Column, ConstraintKind, Database, FieldError, Id, LikePattern,
-    Model, Order, PageLimit, Postgres, Predicate, Select, Session, Text, TransactionError,
-    WriteError, WriteSession,
+    associations, model, BuildError, ConstraintKind, Database, FieldError, Id, LikePattern, Order,
+    PageLimit, Postgres, Predicate, Select, Session, Text, TransactionError, WriteError,
+    WriteSession,
 };
 
 model! {
-    #[derive(Clone)]
     pub struct Project("projects") {
         pub id: Id,
         pub name: Text(64),
@@ -86,20 +85,8 @@ fn limit() -> PageLimit {
     PageLimit::new(10).unwrap()
 }
 
-fn page<M: Model>(
-    mut query: Select<M>,
-    key: Column<M, Id>,
-    after: Option<Id>,
-) -> ResultOf<Select<M>> {
-    if let Some(cursor) = after {
-        query.gt(&key, &cursor)?;
-    }
-    query.order_by(&key, Order::Asc)?;
-    Ok(query)
-}
-
 fn project_page(after: Option<Id>) -> ResultOf<Select<Project>> {
-    page(Project::select(limit())?, Project::id()?, after)
+    Ok(Project::select(limit())?.page_by(Project::id()?, Order::Asc, after)?)
 }
 
 impl Ticket {
@@ -115,7 +102,7 @@ impl Ticket {
 }
 
 fn ticket_page(filters: Filters) -> ResultOf<Select<Ticket>> {
-    let mut query = page(Ticket::select(limit())?, Ticket::id()?, filters.after)?;
+    let mut query = Ticket::select(limit())?.page_by(Ticket::id()?, Order::Asc, filters.after)?;
     if filters.focus {
         query.filter(Ticket::focus()?)?;
     }
@@ -172,23 +159,14 @@ pub struct Entry {
     pub project: Project,
 }
 
-/// One ticket page plus a single query for all distinct project IDs on that page.
+/// One ticket page of (ticket, project) pairs from one statement.
 pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
-    let tickets = repo
-        .all(ticket_page(filters)?)
-        .map_err(|_| Problem::Storage)?;
-    let owners = Ticket::owner()?;
-    let links = repo
-        .parents(&owners, &tickets, project_page(None)?)
-        .map_err(|_| Problem::Storage)?;
-    let mut entries = Vec::new();
-    for (ticket, index) in tickets.into_iter().zip(links.child_to_parent) {
-        entries.push(Entry {
-            ticket,
-            project: links.parents[index].clone(),
-        });
-    }
-    Ok(entries)
+    let query = ticket_page(filters)?.inner_join(Ticket::owner()?)?;
+    let rows = repo.all(query).map_err(|_| Problem::Storage)?;
+    Ok(rows
+        .into_iter()
+        .map(|(ticket, project)| Entry { ticket, project })
+        .collect())
 }
 
 fn ticket_by_id(project: Id, id: Id) -> ResultOf<Select<Ticket>> {
@@ -292,9 +270,18 @@ pub fn history(
     id: Id,
     after: Option<Id>,
 ) -> ResultOf<Vec<Activity>> {
-    let ticket = find(repo, project, id)?;
-    let query = page(Activity::select(limit())?, Activity::version()?, after)?;
+    let (ticket, owner) = repo
+        .pluck_one(
+            ticket_by_id(project, id)?,
+            (Ticket::id()?, Ticket::project()?),
+        )
+        .map_err(|_| Problem::Storage)?
+        .ok_or(Problem::Missing)?;
+    if ticket != id || owner != project {
+        return Err(Problem::Storage);
+    }
+    let query = Activity::select(limit())?.page_by(Activity::version()?, Order::Asc, after)?;
     let activity = Ticket::activities()?;
-    repo.children(&activity, &ticket, query)
+    repo.children_by_key(&activity, ticket, query)
         .map_err(|_| Problem::Storage)
 }

@@ -11,12 +11,20 @@ case "${CHECKED:-off}" in
   off) ;;
   *) echo 'CHECKED must be take or off.' >&2; exit 2 ;;
 esac
-"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
-"$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
-python3 scripts/test-http-serving.py bazel-bin/crates/http_server/server_loopback
-python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
-"$bazel" run "${flags[@]}" //examples/stream-lab:demo
-"$bazel" run "${flags[@]}" //contracts:accounting
+case "${1:-all}" in
+  packages|consumers|all) scope=${1:-all} ;;
+  *) echo 'Usage: scripts/bazel-check [all|packages|consumers]' >&2; exit 2 ;;
+esac
+
+if [[ $scope != consumers ]]; then
+  "$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
+  "$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
+  python3 scripts/test-http-serving.py bazel-bin/crates/http_server/server_loopback
+  python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
+  "$bazel" run "${flags[@]}" //examples/stream-lab:demo
+  "$bazel" run "${flags[@]}" //contracts:accounting
+fi
+if [[ $scope == packages ]]; then exit 0; fi
 
 # Resolve the packages from a different main module. The example comes
 # straight from the public guide to keep it in sync with the API.

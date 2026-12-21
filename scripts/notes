@@ -93,6 +93,11 @@ docker exec -i "$client" python - --revisions <scripts/test-server.py
 [[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
   ON n.id = r.note_id AND n.body = r.body AND n.version = r.version") == 2 ]]
 echo 'Typed edits, scoped revisions, conflicts and rollback verified.'
+# A parent can exist without a matching child. Use the fixture role to seed it.
+empty=$(sql -qAtc "INSERT INTO public.notes(body) VALUES ('no history') RETURNING id")
+[[ $empty =~ ^[0-9]+$ ]]
+docker exec -i "$client" python - --empty-history "$empty" <scripts/test-server.py
+sql -q -c "DELETE FROM public.notes WHERE id = $empty"
 # Change a valid value before RETURNING. A mismatch must abort the insert.
 sql -q <<'SQL'
 CREATE FUNCTION replace_body() RETURNS trigger LANGUAGE plpgsql AS $$

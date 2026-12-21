@@ -54,7 +54,7 @@ filters and ordering. The type `T` controls which value may be bound to that
 column. For example, `Column::<Ticket, Id>::new("project_id")` takes an `Id`
 filter and can be used only with a `Select<Ticket>`.
 
-`Select` combines equality, strictly greater-than, IN, pattern and NULL filters with AND.
+`Select` combines equality, greater-than, less-than, IN, pattern and NULL filters with AND.
 Build a [Predicate](../../../docs/database.md#grouped-filters) on a column and combine
 it with `and`, `or` and `negate`. Each `filter` call adds a whole group with AND.
 Use [LikePattern](../../../docs/database.md#text-search) with `like` or PostgreSQL `ilike` for text.
@@ -66,6 +66,14 @@ changing the query. See the [PostgreSQL example](../examples/migrations.rs).
 
 Append order terms with `order_by`. Use a unique final ordering key for
 repeatable paging. Each record query binds its page limit last.
+For a stable unique identity, start with an unordered query and use
+[`page_by` or `batches`](../../../docs/database.md#keyset-pages-and-batch-reads).
+Both preserve the scope and accept a typed checkpoint. Use a tuple of
+columns and directions for a [composite cursor](../../../docs/database.md#composite-cursors-and-worker-ranges).
+`batches_in` adds bounds in traversal order. Custom `next_batch` overrides
+now take a `K: CursorKey<M>` parameter alongside the model. Single-ID calls
+can keep `BatchCursor<M>` and infer the key when calling `next_batch`.
+For explicit type arguments, use `next_batch::<M, _>`.
 [Counts and existence checks](../../../docs/database.md#counts-and-single-records)
 return one scalar. Only the bounded count needs the limit binding. A query supports up to 64 filter terms, 15 filter bindings
 plus the limit, and eight ordering terms.
@@ -81,6 +89,13 @@ projection allowlist but leaves schema correspondence to application code.
 - Declare both directions with `associations!` and the explicit `has_one` or
   `has_many` keyword. A trailing `?` on the foreign key selects `Option<Id>`.
   [Lending](../examples/lending.rs) exercises all three cardinalities.
+- Pass a relationship to [`inner_join` or `left_join`](../../../docs/database.md#association-joins)
+  for typed pairs. The target implements `Entity` automatically through `model!`.
+  Hand-written association constructors now take both typed columns after the
+  key readers, in traversal order. See the [manual example](examples/associations.rs).
+  The default `Database::all` and `Session::all` methods accept any sealed
+  `ReadQuery`. Custom overrides must follow the new signature. Callers can
+  leave the query type inferred with `db.all(query)`.
 - `HasOne::preload_many` returns an optional child per parent. Its query
   fetches at most the number of parents plus one to detect multiple matches.
 - `HasMany::preload` scopes a bounded child page to one parent.

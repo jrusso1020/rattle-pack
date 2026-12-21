@@ -136,7 +136,7 @@ def tour():
     for term in ["%", "_", "!", "\\", "50%_!\\a"]:
         assert list(pages("/tickets", filters=selected("-- " + term), inbox=True)) == entries[-1:]
     print("Title search preserved scope and paging. Wildcard characters matched literally.")
-    print("Filtered 11 open tickets across two projects. Batched project names match each ticket on both pages.")
+    print("Filtered 11 open tickets across two projects. Joined project names match each ticket on both pages.")
     check_focus(other_path, archived)
     bad_request(b"POST /projects HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc")
 

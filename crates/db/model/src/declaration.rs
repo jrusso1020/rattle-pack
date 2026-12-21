@@ -88,6 +88,12 @@ macro_rules! declare_model {
             )+
         }
 
+        impl $crate::Entity for $record {
+            fn table() -> ::std::result::Result<$crate::Table<Self>, $crate::BuildError> {
+                Self::table()
+            }
+        }
+
         impl $crate::Model for $record {
             fn from_row(
                 fields: &[::std::option::Option<::std::vec::Vec<u8>>],
@@ -180,7 +186,7 @@ macro_rules! declare_associations {
                     $crate::BuildError,
                 > {
                     Ok(<$crate::associations!(@relation $kind, Self, $child, $($optional)?)>::new(
-                        |parent: &Self| parent.$pk, |child: &$child| child.$fk, $child::$fk()?,
+                        |parent: &Self| parent.$pk, |child: &$child| child.$fk, $parent::$pk()?, $child::$fk()?,
                     ))
                 }
             }
@@ -190,7 +196,7 @@ macro_rules! declare_associations {
                     $crate::BuildError,
                 > {
                     Ok($crate::BelongsTo::new(
-                        |child: &Self| child.$fk, |parent: &$parent| parent.$pk, $parent::$pk()?,
+                        |child: &Self| child.$fk, |parent: &$parent| parent.$pk, $child::$fk()?, $parent::$pk()?,
                     ))
                 }
             }
