@@ -2,7 +2,9 @@
 
 This complete [main.rs](src/main.rs) registers GET `/health`, GET `/hello/:name`,
 POST `/echo`, a controlled application-error example and POST `/stop`. It uses
-`Dispatcher::http`, function middleware and explicit typed recovery. No database,
+`Dispatcher::http`, function middleware and explicit typed recovery. A second route
+group under `/api/v1` mounts health at its root, a named greeting, echo and raw query
+views with group-only middleware. Flat routes remain available. No database,
 framework dependency, JSON parser or external listener is involved.
 
 ## Fresh native consumer
@@ -22,7 +24,7 @@ cp "$PACK/examples/http-server/consumer.MODULE.bazel" hello/MODULE.bazel
 cp "$PACK/examples/http-server/consumer.BUILD.bazel" hello/BUILD.bazel
 cd hello
 bazel build --jobs=1 --override_module=rattle="$RATTLE" --override_module=rattle_pack="$PACK" --define checked=take //:quickstart
-python3 "$PACK/scripts/test-http-quickstart.py" bazel-bin/quickstart
+python3 "$PACK/scripts/test-http-quickstart.py" bazel-bin/quickstart --mounted
 bazel run --jobs=1 --override_module=rattle="$RATTLE" --override_module=rattle_pack="$PACK" --define checked=take //:quickstart -- 8080
 ```
 
@@ -63,6 +65,28 @@ The final console counts make entry/exit and error handling observable without l
 request data. JSON responses label caller-provided representation bytes; this example's
 health document is a fixed literal. Use an application JSON encoder for dynamic JSON.
 
+## Mount a scoped group
+
+Build a child `Dispatcher::http()` with `/` and `/hello/:name` routes, then wrap it:
+
+```rust
+let group = Mount::new(b"/api/v1", Chain::new(MiddlewareFn(group_audit), api)).unwrap();
+let routes = Fallback::new(group, routes);
+```
+
+The complete source includes the imports and callbacks. `/api/v1` and `/api/v1/`
+select the child root. `/api/v10` does not select the group, and child trailing slashes
+remain significant. Captures and query bytes stay raw; a mounted handler sees a relative
+target. Prefixes are literal, with no inherited parent parameters. Group middleware
+runs on all selected prefixes, including child 404/405, but not on flat-only requests.
+Fallback tries flat routes only on None: a group's response or typed error is final,
+and method sets are not combined across groups. See the crate guide for full rules.
+
+Try `curl --include http://127.0.0.1:8080/api/v1/hello/Ada` or the existing automated
+consumer harness. Its `--mounted` flow adds six integration requests before the
+unchanged twelve-request flat pipeline. Final counters verify 18 outer entries/exits and five group entries/exits;
+only the flat stop route shuts down the process.
+
 ## Limits and verification
 
 The example uses `ServerLimits::default`: 8192-byte request heads, 256-byte request
@@ -70,7 +94,7 @@ and response bodies, 16 requests per connection, 16 accepted connections, five-s
 per-operation I/O timeouts and ten-millisecond accept polling. Body limits apply before
 handler execution. HEAD representations must fit the response cap. Shutdown is shared,
 one-way and cooperative; an arbitrary handler cannot be forcibly cancelled. There is
-no overall request deadline, concurrency, TLS, mounting or production deployment here.
+no overall request deadline, concurrency, TLS or production deployment here.
 
 From the Pack workspace, the Rust equivalent is:
 
@@ -90,4 +114,6 @@ That command builds with native `rattle-run --proved`, runs the same synthetic s
 harness inside a disposable network-none container, and publishes no host ports.
 `scripts/check` tests the Rust flow; `scripts/bazel-check` names the wire and companion
 test targets, builds this example, and repeats the flow as a fresh native consumer.
+The focused mounted flow runs in that fresh consumer; exhaustive prefix and ordering
+rules stay in companion unit tests.
 See the [milestone plan/evidence](../../docs/plans/2026-12-20-http-app.md).

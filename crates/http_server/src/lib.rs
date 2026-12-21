@@ -175,6 +175,92 @@ impl<H: Handler<C, E>, C, E> Handler<C, E> for Recover<H, C, E> {
     }
 }
 
+/// A literal, segment-boundary prefix around a handler. Children see a relative
+/// target with the raw query preserved and a fresh parameter scope.
+pub struct Mount<H> {
+    prefix: Vec<u8>,
+    pub next: H,
+}
+impl<H> Mount<H> {
+    /// Root is identity. Other prefixes have nonempty literal segments and no trailing slash.
+    pub fn new(prefix: &[u8], next: H) -> Option<Self> {
+        if prefix != b"/"
+            && (!prefix.starts_with(b"/")
+                || prefix[1..].split(|b| *b == b'/').any(|segment| {
+                    segment.is_empty()
+                        || segment == b"."
+                        || segment == b".."
+                        || !segment
+                            .iter()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'-' | b'.'))
+                }))
+        {
+            return None;
+        }
+        Some(Self {
+            prefix: prefix.to_vec(),
+            next,
+        })
+    }
+}
+impl<C, E, H: Handler<C, E>> Handler<C, E> for Mount<H> {
+    fn handle(
+        &self,
+        request: &Request,
+        _params: &[Param],
+        context: &mut C,
+    ) -> Result<Option<Response>, E> {
+        if self.prefix == b"/" {
+            return self.next.handle(request, &[], context);
+        }
+        let path = request_path(request);
+        if !path.starts_with(&self.prefix)
+            || (path.len() != self.prefix.len() && path[self.prefix.len()] != b'/')
+        {
+            return Ok(None);
+        }
+        let mut target = if path.len() == self.prefix.len() {
+            b"/".to_vec()
+        } else {
+            path[self.prefix.len()..].to_vec()
+        };
+        // Copy the delimiter as well, so an empty query stays distinct from no query.
+        target.extend_from_slice(&request.target[path.len()..]);
+        let child = Request {
+            method: request.method.clone(),
+            target,
+            body: request.body.clone(),
+            close: request.close,
+        };
+        self.next.handle(&child, &[], context)
+    }
+}
+
+/// Ordered composition: only a decline calls the fallback with the original request.
+/// Responses (including 405) and typed errors are final; no cross-group Allow union.
+pub struct Fallback<A, B> {
+    pub first: A,
+    pub next: B,
+}
+impl<A, B> Fallback<A, B> {
+    pub fn new(first: A, next: B) -> Self {
+        Self { first, next }
+    }
+}
+impl<C, E, A: Handler<C, E>, B: Handler<C, E>> Handler<C, E> for Fallback<A, B> {
+    fn handle(
+        &self,
+        request: &Request,
+        params: &[Param],
+        context: &mut C,
+    ) -> Result<Option<Response>, E> {
+        match self.first.handle(request, params, context)? {
+            Some(response) => Ok(Some(response)),
+            None => self.next.handle(request, params, context),
+        }
+    }
+}
+
 struct Route<H> {
     method: Vec<u8>,
     pattern: Vec<u8>,

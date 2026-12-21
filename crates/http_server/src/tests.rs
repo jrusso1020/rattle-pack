@@ -309,3 +309,215 @@ fn request_views_and_representation_helpers_are_raw_and_bounded() {
         ContentType::Text
     );
 }
+
+fn target_and_body(r: &Request, p: &[Param], _: &mut Recorder) -> Result<Option<Response>, ()> {
+    assert!(p.is_empty());
+    assert_eq!(r.method, b"POST");
+    assert_eq!(r.body, b"sample");
+    assert!(r.close);
+    Ok(Some(Response::new(Status::Ok, r.target.clone())))
+}
+
+#[test]
+fn mounts_validate_prefixes_and_preserve_request_fields() {
+    for prefix in [
+        "", "api", "/api/", "/api//v1", "/:id", "/a*b", "/a?b", "/a#b", "/%61", "/./a", "/a/..",
+        "/café",
+    ] {
+        assert!(Mount::new(prefix.as_bytes(), HandlerFn(reply)).is_none());
+    }
+    let child = Mount::new(b"/v1", HandlerFn(target_and_body)).unwrap();
+    let mounted = Mount::new(b"/api", child).unwrap();
+    let mut r = request("POST", "/api/v1/echo/?a=1&a=2&b=%41");
+    r.body = b"sample".to_vec();
+    r.close = true;
+    let inherited = [Param {
+        name: b"id".to_vec(),
+        value: b"parent".to_vec(),
+    }];
+    let response = mounted
+        .handle(&r, &inherited, &mut Recorder::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.body, b"/echo/?a=1&a=2&b=%41");
+    assert_eq!(r.target, b"/api/v1/echo/?a=1&a=2&b=%41");
+    assert_eq!(r.body, b"sample");
+    let root = Mount::new(b"/", HandlerFn(target_and_body)).unwrap();
+    assert_eq!(
+        root.handle(&r, &inherited, &mut Recorder::default())
+            .unwrap()
+            .unwrap()
+            .body,
+        r.target
+    );
+}
+
+#[test]
+fn mount_roots_boundaries_and_raw_captures() {
+    let mut routes = Dispatcher::http();
+    assert!(routes.route(b"GET", b"/", HandlerFn(reply)));
+    assert!(routes.route(b"GET", b"/notes/:id", HandlerFn(reply)));
+    let group = Mount::new(b"/api/v1", routes).unwrap();
+    let mut c = Recorder::default();
+    for path in ["/api/v1", "/api/v1/", "/api/v1?", "/api/v1/?x=1"] {
+        assert_eq!(
+            group
+                .handle(&request("GET", path), &[], &mut c)
+                .unwrap()
+                .unwrap()
+                .body,
+            b"ok"
+        );
+    }
+    for path in [
+        "/api/v10/notes/42",
+        "/api",
+        "/API/v1/",
+        "/api/v1//",
+        "/api/v1/notes/",
+        "/api/v1/notes/42/",
+    ] {
+        assert!(group
+            .handle(&request("GET", path), &[], &mut c)
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(
+        group
+            .handle(&request("GET", "/api/v1/notes/%34%32?x=1"), &[], &mut c)
+            .unwrap()
+            .unwrap()
+            .body,
+        b"%34%32"
+    );
+    let legacy = Mount::new(b"/api", HandlerFn(empty_query)).unwrap();
+    assert!(legacy
+        .handle(&request("GET", "/api?"), &[], &mut c)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn mounted_middleware_scope_order_and_original_fallback() {
+    let mut child = Dispatcher::http();
+    assert!(child.route(b"GET", b"/notes/:id", HandlerFn(decline)));
+    let group = Mount::new(
+        b"/api",
+        Chain::new(
+            Record {
+                enter: "group+",
+                exit: "group-",
+                stop: false,
+            },
+            child,
+        ),
+    )
+    .unwrap();
+    let mut flat = Dispatcher::http();
+    assert!(flat.route(b"GET", b"/api/notes/:id", HandlerFn(reply)));
+    assert!(flat.route(b"GET", b"/other/:id", HandlerFn(reply)));
+    let app = Chain::new(
+        Record {
+            enter: "outer+",
+            exit: "outer-",
+            stop: false,
+        },
+        Fallback::new(group, flat),
+    );
+    let mut c = Recorder::default();
+    let response = app
+        .handle(&request("GET", "/api/notes/42?x=1"), &[], &mut c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.body, b"42");
+    assert_eq!(
+        c.events,
+        ["outer+", "group+", "decline", "group-", "reply", "outer-"]
+    );
+    c.events.clear();
+    assert_eq!(
+        app.handle(&request("GET", "/other/7"), &[], &mut c)
+            .unwrap()
+            .unwrap()
+            .body,
+        b"7"
+    );
+    assert_eq!(c.events, ["outer+", "reply", "outer-"]);
+    c.events.clear();
+    assert!(app
+        .handle(&request("GET", "/api/missing"), &[], &mut c)
+        .unwrap()
+        .is_none());
+    assert_eq!(c.events, ["outer+", "group+", "group-", "outer-"]);
+}
+
+#[test]
+fn mounted_method_errors_head_and_fallback_are_final() {
+    let mut routes = Dispatcher::http();
+    assert!(routes.route(b"GET", b"/notes/:id", HandlerFn(fail)));
+    assert!(routes.route(b"HEAD", b"/notes/:id", HandlerFn(reply)));
+    let group = Mount::new(
+        b"/api",
+        Chain::new(
+            Record {
+                enter: "group+",
+                exit: "group-",
+                stop: false,
+            },
+            routes,
+        ),
+    )
+    .unwrap();
+    let app = Fallback::new(group, HandlerFn(fail));
+    let mut c = Recorder::default();
+    let response = app
+        .handle(&request("HEAD", "/api/notes/42"), &[], &mut c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.body, b"42");
+    c.events.clear();
+    let response = app
+        .handle(&request("POST", "/api/notes/42"), &[], &mut c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status, Status::MethodNotAllowed);
+    assert_eq!(response.allow(), &[b"GET".to_vec(), b"HEAD".to_vec()]);
+    assert_eq!(c.events, ["group+", "group-"]);
+    c.events.clear();
+    assert_eq!(
+        app.handle(&request("GET", "/api/notes/42"), &[], &mut c),
+        Err(())
+    );
+    assert_eq!(c.events, ["group+", "error", "group-"]);
+}
+
+#[test]
+fn mounted_short_circuit_does_not_run_child_or_fallback() {
+    let group = Mount::new(
+        b"/api",
+        Chain::new(
+            Record {
+                enter: "group+",
+                exit: "group-",
+                stop: true,
+            },
+            HandlerFn(fail),
+        ),
+    )
+    .unwrap();
+    let app = Fallback::new(group, HandlerFn(fail));
+    let mut c = Recorder::default();
+    assert_eq!(
+        app.handle(&request("GET", "/api/item"), &[], &mut c)
+            .unwrap()
+            .unwrap()
+            .status,
+        Status::NotFound
+    );
+    assert_eq!(c.events, ["group+", "group-"]);
+}
+
+fn empty_query(r: &Request, p: &[Param], c: &mut Recorder) -> Result<Option<Response>, ()> {
+    assert_eq!(request_query(r), Some(b"".as_slice()));
+    reply(r, p, c)
+}
