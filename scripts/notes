@@ -35,7 +35,13 @@ notes_binary="$tmp/notes"
   keys=$(sql -Atc "SELECT public_id FROM notes ORDER BY id")
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc "SELECT public_id FROM notes ORDER BY id") == "$keys" ]]
-  echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install.'
+  docker exec "$client" /tmp/migrator --revert-to 4
+  [[ $(sql -Atc "SELECT to_regclass('public.revisions_by_version') IS NULL
+    AND (SELECT max(version) FROM public.pack_migrations) = 4") == t ]]
+  docker exec "$client" /tmp/migrator --migrate
+  [[ $(sql -Atc "SELECT public_id FROM notes ORDER BY id") == "$keys" ]]
+  [[ $(sql -Atc "SELECT to_regclass('public.revisions_by_version') IS NOT NULL") == t ]]
+  echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install and index rollback.'
   if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
     docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
     docker exec "$client" /tmp/transaction

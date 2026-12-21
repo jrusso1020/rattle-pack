@@ -55,13 +55,27 @@ GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
             Column::new("public_id", Uuid::new().generated()).unique(),
         )],
     )?;
-    Ok(vec![create, date, history, identifiers])
+    let lookup = Migration::reversible_schema(
+        5,
+        "revisions_by_version",
+        PostgresSchema,
+        &[Change::Index {
+            name: "revisions_by_version",
+            table: "note_revisions",
+            columns: &["version", "note_id"],
+            unique: false,
+            predicate: None,
+        }],
+        &[Change::DropIndex("revisions_by_version")],
+    )?;
+    Ok(vec![create, date, history, identifiers, lookup])
 }
 
 pub enum Mode {
     Status,
     Apply,
     Through(usize),
+    RevertTo(usize),
 }
 
 pub fn run(mode: Mode) -> u8 {
@@ -77,6 +91,7 @@ pub fn run(mode: Mode) -> u8 {
         Mode::Status => db.migration_status(&changes),
         Mode::Apply => db.migrate(&changes),
         Mode::Through(version) => db.migrate_to(&changes, version),
+        Mode::RevertTo(version) => db.revert_to(&changes, version),
     };
     match result {
         Ok(report) => {
@@ -86,6 +101,9 @@ pub fn run(mode: Mode) -> u8 {
                 report.applied().len(),
                 report.pending().len()
             );
+            for entry in report.reverted().iter().rev() {
+                println!("Reverted {} {}", entry.version, entry.name);
+            }
             for entry in report.pending() {
                 println!("Pending {} {}", entry.version, entry.name);
             }

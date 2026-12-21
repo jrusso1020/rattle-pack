@@ -2843,6 +2843,38 @@ Run `scripts/showcase migrations` for the [complete consumer](../crates/db/examp
 
 Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
 
+### Reverting migrations
+
+Use `db.revert_to(&changes, target)` to keep versions 1 through `target`. The runner checks the entire installed history under the migration lock. It refuses to move forward or cross a version without an explicit inverse. A matching target does nothing. Target zero leaves the empty ledger in place if one exists.
+
+Like [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migration.html#execute/2) and [Active Record](https://guides.rubyonrails.org/active_record_migrations.html), the manifest can pair each change with reviewed reverse operations. Provide them in execution order. For example, append an index to a manifest that already creates `books` in version 1.
+
+```rust
+pub fn title_index() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::{schema::Change, Migration, PostgresSchema};
+    Migration::reversible_schema(
+        2,
+        "title_index",
+        PostgresSchema,
+        &[Change::Index {
+            name: "books_by_title",
+            table: "books",
+            columns: &["title"],
+            unique: false,
+            predicate: None,
+        }],
+        &[Change::DropIndex("books_by_title")],
+    )
+}
+```
+
+- For static SQL, use `Migration::new(version, name, up).with_down(down)`. Inspect `down_sql()` before deploying. A missing inverse makes that version irreversible. The ledger compares only the name and exact forward SQL for each version. Changing the reverse script **does not trigger drift detection**. Review it as privileged code with the same restrictions as the forward script.
+- Reverting to version 1 runs the index drop and removes its matching history row in the same transaction. A multi-version revert runs newest first. If a step fails, the transaction rolls back earlier steps too. An unknown commit outcome requires a fresh status check. Keep the newer manifest available until the revert is confirmed.
+- `report.reverted()` lists the removed versions in ascending manifest order. They appear in `pending()` again, so a later `migrate` reinstalls them. `applied()` is empty on a revert.
+- A reverse script can destroy data. Dropping a column cannot restore its previous values. Leave unsafe versions irreversible. Even a [regular index drop](https://www.postgresql.org/docs/16/sql-dropindex.html) can block table access.
+
+Run `scripts/showcase migrations` for a failed reversal and recovery across two versions. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) each expose `--revert-to VERSION` for a removable index in their isolated showcases.
+
 ### Typed schema changes
 
 Use `Migration::schema` for new versions. The [schema declarations](../crates/db/model/src/schema.rs) describe the changes. The [PostgreSQL renderer](../crates/db/src/postgres/schema.rs) produces the SQL without opening a connection. This example creates a table and an index in one version.
@@ -2993,7 +3025,7 @@ pub mod evolution {
 
 - An existing cost of 7 becomes 7.00. A new offer that omits cost gets 12.50. A default leaves existing NULLs alone. Plan an explicit backfill before `SetNotNull` if any are present. [Dispatch](../examples/dispatch/src/schema.rs) preserves unknown event times and sets a default for future events.
 - `Type` changes storage using PostgreSQL's assignment cast. It adds no checks such as a ban on numeric NaN. Review existing defaults and constraints separately. A custom `USING` clause requires trusted SQL. [ALTER TABLE](https://www.postgresql.org/docs/16/sql-altertable.html) can take an exclusive lock, scan or rewrite a table.
-- `DropColumn`, `DropIndex` and `DropTable` use `RESTRICT`. External dependencies can block a drop. A successful drop can still destroy data and local indexes. Plan recovery before committing. The runner has no automatic down migration.
+- `DropColumn`, `DropIndex` and `DropTable` use `RESTRICT`. External dependencies can block a drop. A successful drop can still destroy data and local indexes. Plan recovery before committing. Declare [explicit reverse steps](#reverting-migrations) only when the previous state can be recovered.
 - Validation follows typed declarations in this version. PostgreSQL checks prior schema, data and dependencies. Update exhaustive matches on `Change` and `SchemaError` for the new schema operations, including `AddCheck`, `AddUnique`, `AddExclusion` and the `InvalidConstraint` error.
 
 Run `scripts/showcase migrations` to watch the [archive upgrade](../crates/db/examples/migrations.rs) reject a required timestamp, restore the old table and retry the unrecorded version with a nullable timestamp.
@@ -3040,7 +3072,7 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
 4. Implement transaction reads and writes on one session. Driver authors upgrading from a custom `Session::all` implementation now supply `Session::dialect` and `Session::select`. The default read methods use those hooks to run trusted generated SELECTs. Enforce the supplied result cap in the driver. Keep `Session::query` for trusted static statements. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
 5. Implement `LockingSession` only if the driver can preserve [row locks](#row-locks) through a transaction. Define the supported modes in the associated `Lock` type. For [explicit isolation](#transaction-isolation), implement `TransactionIsolation` with a driver-specific `Level` type. Implement the optional `SavepointSession` for nested work only if the driver supports independent rollback and release. The [shared callback lifecycle](../crates/db/src/savepoint.rs) prevents commit after incomplete cleanup. PostgreSQL shadows earlier marks with the same name. Confirm naming behavior for each backend. Override `Session::commit_rejected` only for definitive rejection. Its default suppresses both pending [callback](#transaction-callbacks) queues after any commit error.
-6. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
+6. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database. Implement `ReversibleMigrationSession` only if the driver can execute an inverse and remove the matching ledger row atomically.
 7. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 
 ## Further work

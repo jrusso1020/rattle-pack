@@ -222,4 +222,4 @@ separates callback errors from the database result.
 transaction runner. Each step runs at most once. A failed step retains
 its name and cause in `PlanError::Step`. Explicit levels use `TransactionIsolation`.
 
-The same Database trait exposes [migration status and forward upgrades](../../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering.
+The same Database trait exposes [migration status and forward upgrades](../../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering. Implement `ReversibleMigrationSession` to opt into [explicit reversal](../../../docs/database.md#reverting-migrations).

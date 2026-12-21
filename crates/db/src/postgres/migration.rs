@@ -1,6 +1,6 @@
 //! PostgreSQL implementation of the shared migration protocol.
 use super::{Error, PgTransaction};
-use pack_model::migration::{Applied, MigrationSession};
+use pack_model::migration::{Applied, MigrationSession, ReversibleMigrationSession};
 use pack_model::{Migration, Row};
 use pack_pg_wire::MAX_ROWS;
 
@@ -66,15 +66,41 @@ impl MigrationSession for PgTransaction {
     }
 
     fn install(&mut self, change: &Migration) -> Result<(), Error> {
+        self.apply_migration(
+            change,
+            change.sql(),
+            "INSERT INTO public.pack_migrations (version, filename, body)
+             VALUES ($1, $2, $3) RETURNING version",
+        )
+    }
+}
+
+impl ReversibleMigrationSession for PgTransaction {
+    fn revert(&mut self, change: &Migration) -> Result<(), Error> {
+        self.apply_migration(
+            change,
+            change.down_sql().ok_or(Error::InvalidInput)?,
+            "DELETE FROM public.pack_migrations WHERE version = $1
+             AND filename = $2 AND body = $3 RETURNING version",
+        )
+    }
+}
+
+impl PgTransaction {
+    fn apply_migration(
+        &mut self,
+        change: &Migration,
+        script: &str,
+        record: &'static str,
+    ) -> Result<(), Error> {
         self.0
-            .query_one("SELECT pg_temp.pack_apply($1)", &[change.sql().as_bytes()])?
+            .query_one("SELECT pg_temp.pack_apply($1)", &[script.as_bytes()])?
             .ok_or(Error::Protocol)?;
         let version = change.version.to_string();
         let row = self
             .0
             .query_one(
-                "INSERT INTO public.pack_migrations (version, filename, body)
-             VALUES ($1, $2, $3) RETURNING version",
+                record,
                 &[
                     version.as_bytes(),
                     change.name.as_bytes(),

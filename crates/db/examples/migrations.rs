@@ -840,6 +840,58 @@ fn evolve_archive(db: &Postgres<'_>, changes: &mut Vec<Migration>) -> Result<(),
     Ok(())
 }
 
+fn reverse_indexes(db: &Postgres<'_>, changes: &mut Vec<Migration>) {
+    changes.push(
+        Migration::reversible_schema(
+            10,
+            "by_author",
+            PostgresSchema,
+            &[Change::Index {
+                name: "books_by_author",
+                table: "books",
+                columns: &["author"],
+                unique: false,
+                predicate: None,
+            }],
+            &[Change::DropIndex("books_by_author")],
+        )
+        .unwrap(),
+    );
+    changes.push(
+        Migration::new(
+            11,
+            "rename_index",
+            "ALTER INDEX public.books_by_author RENAME TO by_author",
+        )
+        .with_down("ALTER INDEX public.by_author RENAME TO books_by_author"),
+    );
+    assert_eq!(db.migrate(changes).unwrap().current(), 11);
+
+    // A failed drop after undoing the rename must restore the index name
+    // and the version 11 ledger row. The correct retry needs both.
+    let mut broken = changes.clone();
+    broken[9] = broken[9]
+        .clone()
+        .with_down("DROP INDEX public.missing_index");
+    assert!(matches!(
+        db.revert_to(&broken, 9),
+        Err(TransactionError::Operation(MigrationError::Revert {
+            version: 10,
+            ..
+        }))
+    ));
+    assert_eq!(db.migration_status(changes).unwrap().current(), 11);
+    let report = db.revert_to(changes, 9).unwrap();
+    assert_eq!(report.current(), 9);
+    assert_eq!(report.reverted().len(), 2);
+    assert_eq!(report.reverted()[0].name, "by_author");
+    assert_eq!(report.reverted()[1].name, "rename_index");
+    assert!(db.revert_to(changes, 9).unwrap().reverted().is_empty());
+    println!(
+        "Failed reversal preserved both versions. Retry reverted the rename and index together."
+    );
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let create = Migration::new(
@@ -966,4 +1018,5 @@ fn main() {
     page_shelves(&db).unwrap();
     evolve_archive(&db, &mut changes).unwrap();
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
+    reverse_indexes(&db, &mut changes);
 }
