@@ -37,6 +37,32 @@ behavior, including method mismatch falling through. Notes keeps that legacy pro
 question mark. `param_text` and `body_text` validate UTF-8 views only. They do not
 percent-decode, parse JSON or normalize repeated query fields.
 
+## Mounted groups
+
+`Mount::new(b"/api/v1", Chain::new(MiddlewareFn(audit), child_routes))` returns
+Some for a valid literal prefix. Compose it with flat routes or another group using
+`Fallback::new(group, flat_routes)`. No existing Dispatcher API changes.
+
+Prefixes contain nonempty ASCII alphanumeric/underscore/hyphen/dot segments, excluding
+`.` and `..`; root `/` is identity. Non-root trailing slashes, params, percent escapes,
+query/fragment markers and empty segments are rejected. Matching is raw and case-sensitive
+at a segment boundary: `/api/v1` excludes `/api/v10`. Exact mount and mount plus `/`
+both become child `/`; other suffix slashes stay significant. Query delimiter/bytes,
+method, body and close are preserved. The original caller Request is unchanged.
+
+Mount starts an empty parameter scope. Only child-route captures are passed to leaf
+handlers; inherited params and dynamic mount captures are not supported. Middleware
+inside Mount sees the relative target and runs for every selected prefix, even a child
+decline or 405; outside Mount it sees all original requests. Wrap a leaf for captures.
+The owned child Request copies its parser-bounded target/method/body for this additive
+API; deeply nested mounts repeat that cost. No original-target field is added.
+
+Fallback calls the next handler only on None, with the original request/params. A
+response (including 404/405) or error is final. There is no cross-group Allow union:
+first-group method errors take precedence over later matching routes. Group ordering
+is explicit; avoid overlapping method sets when a combined method table is intended.
+Child HTTP routing keeps its existing HEAD/Allow semantics and response metadata.
+
 ## Middleware, errors and responses
 
 `Chain::new(MiddlewareFn(audit), handler)` runs the outer layer first and last.
@@ -104,6 +130,5 @@ companion cases, native loopback and the fresh native consumer. See the
 These are regression/compiler-verdict checks, not new functional postconditions for
 routing, middleware, encoding or sockets. Parser contracts are unchanged.
 
-Next concrete slice after the quickstart: specify mounted-router prefix/param rules
-and opt-in overall deadlines before implementing either. Production transport,
-concurrency/backpressure, TLS, upgrades, streaming and deployment remain out of scope.
+Bounded query helpers, overall I/O deadlines and concurrency remain separate work.
+Production transport, TLS, upgrades, streaming and deployment are outside this slice.

@@ -1,8 +1,8 @@
 //! Small-app quickstart: only loopback, no database or framework dependencies.
 use pack_http::{Request, Status};
 use pack_http_server::{
-    body_text, param_text, Chain, Dispatcher, Handler, HandlerFn, LoopbackServer, MiddlewareFn,
-    Param, Recover, Response, ServerLimits, Shutdown,
+    body_text, param_text, request_query, Chain, Dispatcher, Fallback, Handler, HandlerFn,
+    LoopbackServer, MiddlewareFn, Mount, Param, Recover, Response, ServerLimits, Shutdown,
 };
 
 struct App {
@@ -10,6 +10,8 @@ struct App {
     entered: usize,
     exited: usize,
     errors: usize,
+    group_entered: usize,
+    group_exited: usize,
 }
 #[derive(Debug)]
 enum AppError {
@@ -26,6 +28,21 @@ fn audit(
     let result = next.handle(request, params, app);
     app.exited += 1;
     result
+}
+fn group_audit(
+    request: &Request,
+    params: &[Param],
+    app: &mut App,
+    next: &dyn Handler<App, AppError>,
+) -> Result<Option<Response>, AppError> {
+    app.group_entered += 1;
+    let result = next.handle(request, params, app);
+    app.group_exited += 1;
+    result
+}
+fn query(request: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>, AppError> {
+    let raw = request_query(request).unwrap_or(b"");
+    Ok(Some(Response::new(Status::Ok, raw.to_vec())))
 }
 fn health(_: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>, AppError> {
     Ok(Some(Response::json(Status::Ok, b"{\"ok\":true}".to_vec())))
@@ -70,13 +87,24 @@ fn main() {
     assert!(routes.route(b"POST", b"/echo", HandlerFn(echo)));
     assert!(routes.route(b"GET", b"/error", HandlerFn(sample_error)));
     assert!(routes.route(b"POST", b"/stop", HandlerFn(stop)));
-    let handler = Recover::new(Chain::new(MiddlewareFn(audit), routes), recover);
+    let mut api = Dispatcher::http();
+    assert!(api.route(b"GET", b"/", HandlerFn(health)));
+    assert!(api.route(b"GET", b"/hello/:name", HandlerFn(hello)));
+    assert!(api.route(b"POST", b"/echo", HandlerFn(echo)));
+    assert!(api.route(b"GET", b"/query", HandlerFn(query)));
+    let group = Mount::new(b"/api/v1", Chain::new(MiddlewareFn(group_audit), api)).unwrap();
+    let handler = Recover::new(
+        Chain::new(MiddlewareFn(audit), Fallback::new(group, routes)),
+        recover,
+    );
     let shutdown = Shutdown::new();
     let mut app = App {
         shutdown: shutdown.clone(),
         entered: 0,
         exited: 0,
         errors: 0,
+        group_entered: 0,
+        group_exited: 0,
     };
     let server = LoopbackServer::bind(port).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
@@ -84,7 +112,14 @@ fn main() {
         .serve(&handler, &mut app, ServerLimits::default(), &shutdown)
         .unwrap();
     println!(
-        "Stopped {:?} connections={} requests={} middleware={}/{} errors={}",
-        report.end, report.connections, report.requests, app.entered, app.exited, app.errors
+        "Stopped {:?} connections={} requests={} middleware={}/{} errors={} group={}/{}",
+        report.end,
+        report.connections,
+        report.requests,
+        app.entered,
+        app.exited,
+        app.errors,
+        app.group_entered,
+        app.group_exited
     );
 }

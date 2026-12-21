@@ -10,8 +10,26 @@ request, response = helpers["request"], helpers["response"]
 service, connect, stopped = helpers["service"], helpers["connect"], helpers["stopped"]
 
 
-def check(binary):
+def check(binary, mounted=False):
     with service(binary) as (process, address):
+        if mounted:
+            # One cross-package flow; exhaustive prefix/ordering cases belong to unit tests.
+            with connect(address) as (sock, reader):
+                sock.sendall(
+                    request(b"GET", b"/api/v1/hello/%41da?view=short")
+                    + request(b"HEAD", b"/api/v1/hello/Ada")
+                    + request(b"POST", b"/api/v1/hello/Ada")
+                    + request(b"GET", b"/api/v10/hello/Ada")
+                    + request(b"POST", b"/api/v1/echo", b"sample")
+                    + request(b"GET", b"/api/v1/query?view=short&view=full", close=True)
+                )
+                response(reader, 200, b"Hello, %41da!", content_type=b"text/plain; charset=utf-8")
+                response(reader, 200, b"Hello, Ada!", head=True, content_type=b"text/plain; charset=utf-8")
+                response(reader, 405, b"", allow=b"GET, HEAD")
+                response(reader, 404, b"")
+                response(reader, 200, b"sample", content_type=b"text/plain; charset=utf-8")
+                response(reader, 200, b"view=short&view=full", close=True)
+                assert reader.read(1) == b""
         with connect(address) as (sock, reader):
             sock.sendall(
                 request(b"GET", b"/health")
@@ -41,14 +59,23 @@ def check(binary):
             response(reader, 500, b"application error", content_type=b"text/plain; charset=utf-8")
             response(reader, 200, b"stopping", close=True)
             assert reader.read(1) == b""
-        stopped(process, "Stopped Shutdown connections=1 requests=12 middleware=12/12 errors=1")
+        expected = (
+            "Stopped Shutdown connections=2 requests=18 middleware=18/18 errors=1 group=5/5"
+            if mounted else
+            "Stopped Shutdown connections=1 requests=12 middleware=12/12 errors=1 group=0/0"
+        )
+        stopped(process, expected)
         with socket.socket() as sock:
             sock.settimeout(1)
             assert sock.connect_ex(address) != 0
     print("Native quickstart passed: health JSON, named route, middleware, 404/405 Allow, HEAD pipeline, recovery and stop.")
+    if mounted:
+        print("Mounted consumer passed: raw named path/query, body, HEAD/Allow and scoped middleware 5/5.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
-    check(parser.parse_args().binary)
+    parser.add_argument("--mounted", action="store_true", help="add the focused mounted-group consumer flow")
+    args = parser.parse_args()
+    check(args.binary, mounted=args.mounted)
