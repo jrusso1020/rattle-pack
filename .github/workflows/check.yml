@@ -46,8 +46,10 @@ jobs:
 
   packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
+    timeout-minutes: 60
+    env:
+      BAZEL_SCOPE: packages
+    steps: &bazel-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -67,5 +69,12 @@ jobs:
           cp rattle-x86_64-linux/bin/rattle upstream/rattle/build/
           tar -xzf rattle-x86_64-linux/checked.tar.gz -C upstream/rattle/build
           rm tools.zst rattle-x86_64-linux/checked.tar.gz
-      - name: Prove and exercise independent crates and the README consumer
-        run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check
+      - name: Prove and exercise Bazel targets
+        run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
+
+  consumers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BAZEL_SCOPE: consumers
+    steps: *bazel-steps
