@@ -354,6 +354,14 @@
 //! }
 //! ```
 //!
+//! Lowercase index expressions require a text column.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Conflict, Id};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! let _ = Conflict::on_lower(Book::id().unwrap());
+//! ```
+//!
 //! Conflict keys and replacement columns belong to the same model.
 //!
 //! ```compile_fail,E0308
@@ -564,6 +572,8 @@ mod model_tests;
 #[cfg(test)]
 mod write_tests;
 
+#[cfg(test)]
+mod conflict_tests;
 #[cfg(test)]
 mod creation_tests;
 #[cfg(test)]

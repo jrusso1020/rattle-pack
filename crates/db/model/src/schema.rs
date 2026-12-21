@@ -249,6 +249,22 @@ impl IndexPredicate {
     }
 }
 
+/// One index component. Lower uses PostgreSQL lower with C collation
+/// for the same ASCII case folding as the conflict and lookup builders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexKey {
+    Column(Name),
+    Lower(Name),
+}
+
+impl IndexKey {
+    pub fn column(self) -> Name {
+        match self {
+            Self::Column(name) | Self::Lower(name) => name,
+        }
+    }
+}
+
 pub enum Change {
     CreateTable(Table),
     AddColumn(Name, Column),
@@ -256,6 +272,14 @@ pub enum Change {
         name: Name,
         table: Name,
         columns: Names,
+        unique: bool,
+        predicate: Option<IndexPredicate>,
+    },
+    /// Use an expression alongside any plain columns in key order.
+    ExpressionIndex {
+        name: Name,
+        table: Name,
+        keys: &'static [IndexKey],
         unique: bool,
         predicate: Option<IndexPredicate>,
     },
@@ -361,7 +385,7 @@ fn column(c: &Column) -> Result<(), SchemaError> {
     Ok(())
 }
 
-fn key(table: Name, columns: Names) -> Result<(), SchemaError> {
+fn key(table: Name, columns: &[Name]) -> Result<(), SchemaError> {
     if columns.is_empty() {
         return Err(SchemaError::InvalidKey(table));
     }
@@ -386,6 +410,30 @@ struct Catalog {
 }
 
 impl Catalog {
+    fn index(
+        &mut self,
+        name: Name,
+        table: Name,
+        columns: &[Name],
+        predicate: Option<IndexPredicate>,
+    ) -> Result<(), SchemaError> {
+        self.relation(name)?;
+        self.require_table(table)?;
+        key(table, columns)?;
+        if let Some(test) = predicate {
+            identifier(test.column())?;
+            if self.tables.contains(&table) && self.field(table, test.column()).is_none() {
+                return Err(SchemaError::InvalidColumn(test.column()));
+            }
+        }
+        if self.tables.contains(&table)
+            && columns.iter().any(|name| self.field(table, name).is_none())
+        {
+            return Err(SchemaError::InvalidKey(table));
+        }
+        Ok(())
+    }
+
     fn relation(&mut self, name: Name) -> Result<(), SchemaError> {
         identifier(name)?;
         if self.relations.contains(&name) {
@@ -496,23 +544,25 @@ pub(super) fn validate(changes: &[Change]) -> Result<Schema<'_>, SchemaError> {
                 predicate,
                 ..
             } => {
-                catalog.relation(name)?;
-                catalog.require_table(table)?;
-                key(table, columns)?;
-                if let Some(test) = predicate {
-                    identifier(test.column())?;
-                    if catalog.tables.contains(table)
-                        && catalog.field(table, test.column()).is_none()
-                    {
-                        return Err(SchemaError::InvalidColumn(test.column()));
+                catalog.index(name, table, columns, *predicate)?;
+            }
+            Change::ExpressionIndex {
+                name,
+                table,
+                keys,
+                predicate,
+                ..
+            } => {
+                let names: Vec<_> = keys.iter().map(|key| key.column()).collect();
+                catalog.index(name, table, &names, *predicate)?;
+                for key in *keys {
+                    if let IndexKey::Lower(field) = key {
+                        if let Some(c) = catalog.field(table, field) {
+                            if !matches!(c.kind, Kind::Text(_)) {
+                                return Err(SchemaError::InvalidColumn(field));
+                            }
+                        }
                     }
-                }
-                if catalog.tables.contains(table)
-                    && columns
-                        .iter()
-                        .any(|name| catalog.field(table, name).is_none())
-                {
-                    return Err(SchemaError::InvalidKey(table));
                 }
             }
             Change::Sql(sql) => {

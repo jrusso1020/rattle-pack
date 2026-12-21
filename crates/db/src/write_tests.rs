@@ -708,6 +708,11 @@ fn association_inserts_require_the_owner_in_conflict_keys() -> Result<(), BuildE
         build()?.on_conflict_do_nothing(Child::id()?).err(),
         Some(BuildError::ProtectedColumn)
     );
+    let transformed = Conflict::on_lower(Column::<Child, Text>::new("parent_id")?);
+    assert_eq!(
+        build()?.on_conflict(transformed).err(),
+        Some(BuildError::ProtectedColumn)
+    );
     let move_owner = Conflict::on(Child::id()?).replace(Child::parent()?)?;
     assert_eq!(
         Parent::children()?

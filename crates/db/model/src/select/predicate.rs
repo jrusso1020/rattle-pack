@@ -11,6 +11,7 @@ use super::{
 enum Operator {
     Like,
     ILike,
+    LowerEqual,
     Equal,
     Greater,
     Less,
@@ -231,6 +232,11 @@ impl<M: Model, K: super::super::AssociationKey> Column<M, K> {
 }
 
 impl<M: Model> Column<M, Text> {
+    /// Compare ASCII text using the same C collation as a lowercase index.
+    pub fn eq_lower(&self, value: &Text) -> Predicate<M> {
+        self.test(Operator::LowerEqual, vec![value.to_bind_bytes()])
+    }
+
     pub fn like(&self, pattern: LikePattern<'_>) -> Result<Predicate<M>, BuildError> {
         Ok(self.test(Operator::Like, vec![pattern.encode()?]))
     }
@@ -329,11 +335,15 @@ impl Expression {
                 sql.push(b')');
             }
             Self::Test { column, op, slots } => {
+                if matches!(op, Operator::LowerEqual) {
+                    sql.extend_from_slice(b"lower(");
+                }
                 sql.extend_from_slice(prefix);
                 quoted(sql, column);
                 sql.extend_from_slice(match op {
                     Operator::Like => b" LIKE ",
                     Operator::ILike => b" ILIKE ",
+                    Operator::LowerEqual => br#" COLLATE "C") = lower("#,
                     Operator::Equal => b" = ",
                     Operator::IsNull => b" IS NULL",
                     Operator::IsNotNull => b" IS NOT NULL",
@@ -362,6 +372,7 @@ impl Expression {
                     *number += 1;
                 }
                 match op {
+                    Operator::LowerEqual => sql.extend_from_slice(br#"::text COLLATE "C")"#),
                     Operator::In => sql.push(b')'),
                     // Without a scalar cast PostgreSQL infers a range on both sides of @>.
                     Operator::RangePoint(element) => sql.extend_from_slice(match element {

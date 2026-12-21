@@ -1,6 +1,8 @@
 //! Run scripts/showcase upserts against a fresh disposable PostgreSQL.
 use pack_db::postgres::PgTransaction;
-use pack_db::schema::{BigInt, Change, Column, IndexPredicate, Kind, Table, Text as SqlText};
+use pack_db::schema::{
+    BigInt, Change, Column, IndexKey, IndexPredicate, Kind, Table, Text as SqlText,
+};
 use pack_db::validate::decimal;
 use pack_db::{
     count_rows, model, BuildError, Conflict, Creation, Database, Decimal, Id, Insert, Migration,
@@ -29,6 +31,46 @@ model! {
         #[validate(decimal(7, 4))]
         pub discount: Option<Decimal>,
     }
+}
+
+model! {
+    pub struct Bid("bids") {
+        pub id: Id,
+        #[insert_only]
+        pub supplier: Id => "supplier_id",
+        pub code: Text(24) => "sku",
+        pub cents: i64,
+        pub version: Id,
+        pub retired: Option<Id> => "retired_in",
+        pub label: Option<Text>(24),
+    }
+}
+
+fn bid_migration() -> Migration {
+    let bids = Table::new("bids")
+        .add("id", Kind::Identity)
+        .add("supplier_id", BigInt::new().positive())
+        .add("sku", SqlText::new().printable(24))
+        .add("cents", BigInt::new().positive())
+        .add("version", BigInt::new().positive())
+        .column(Column::new("retired_in", BigInt::new().positive()).nullable())
+        .column(Column::new("label", SqlText::new().printable(24)).nullable());
+    Migration::schema(
+        4,
+        "bids",
+        PostgresSchema,
+        &[
+            Change::CreateTable(bids),
+            Change::ExpressionIndex {
+                name: "active_bid",
+                table: "bids",
+                keys: &[IndexKey::Column("supplier_id"), IndexKey::Lower("sku")],
+                unique: true,
+                predicate: Some(IndexPredicate::IsNull("retired_in")),
+            },
+        ],
+    )
+    .unwrap()
 }
 
 fn install(db: &Postgres<'_>) {
@@ -93,7 +135,8 @@ fn install(db: &Postgres<'_>) {
         &[Change::CreateTable(rates)],
     )
     .unwrap();
-    db.migrate(&[migration, versions, add_rates]).unwrap();
+    db.migrate(&[migration, versions, add_rates, bid_migration()])
+        .unwrap();
 }
 
 fn price(
@@ -652,6 +695,106 @@ fn supplier_rates(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn active_bid() -> Result<Conflict<Bid>, BuildError> {
+    Conflict::on(Bid::supplier()?)
+        .and_lower(Bid::code()?)?
+        .where_null(Bid::retired()?)
+}
+
+fn better_bid() -> Result<Conflict<Bid>, BuildError> {
+    active_bid()?
+        .if_newer(Bid::version()?)?
+        .replace_if_lower(Bid::cents()?)
+}
+
+fn bid(supplier: i64, code: &str, cents: i64, version: i64) -> Result<Insert<Bid>, BuildError> {
+    Bid::insert()?
+        .set(Bid::supplier()?, &Id::new(supplier).unwrap())?
+        .set(Bid::code()?, &Bid::code()?.cast(code.as_bytes()).unwrap())?
+        .set(Bid::cents()?, &cents)?
+        .set(Bid::version()?, &Id::new(version).unwrap())
+}
+
+fn competing_bids(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let history = bid(1, "O'Ring", 45, 1)?.set(Bid::retired()?, &Id::new(1).unwrap())?;
+    db.insert(history).unwrap().unwrap();
+    let offer = |supplier, code: &str, cents, version| {
+        bid(supplier, code, cents, version)?.on_conflict(better_bid()?)
+    };
+    let original = db.insert(offer(1, "O'Ring", 100, 2)?).unwrap().unwrap();
+    // A lower stale price and a newer higher price must both lose.
+    assert!(db.insert(offer(1, "o'ring", 50, 1)?).unwrap().is_none());
+    assert_eq!(
+        db.insert_all(vec![
+            offer(1, "O'RING", 110, 4)?,
+            offer(2, "o'ring", 75, 1)?
+        ])
+        .unwrap(),
+        1
+    );
+    let winners = db
+        .insert_all_returning(
+            vec![offer(1, "o'ring", 80, 3)?, offer(2, "O'RING", 75, 2)?],
+            PageLimit::new(1).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(winners[0].id, original.id);
+    assert_eq!(winners[0].code.as_bytes(), b"O'Ring");
+    assert_eq!((winners[0].cents, winners[0].version.get()), (80, 3));
+
+    let proposal = || bid(1, "o'RING", 60, 5)?.set_null(Bid::retired()?);
+    for result in [
+        db.find_or_create(proposal()?, active_bid()?),
+        db.create_or_find(proposal()?, active_bid()?),
+    ] {
+        assert!(
+            matches!(result,Ok(Creation::Found(row)) if row.id == original.id && row.cents == 80)
+        );
+    }
+    let duplicate = vec![
+        offer(1, "o'ring", 70, 4)?,
+        offer(1, "bolt", 60, 1)?,
+        offer(1, "nut", 50, 1)?,
+        offer(1, "washer", 40, 1)?,
+        offer(1, "O'RING", 30, 5)?,
+    ];
+    assert_eq!(
+        db.insert_all(duplicate),
+        Err(TransactionError::Operation(WriteError::Build(
+            BuildError::DuplicateConflictKey { row: 4 }
+        )))
+    );
+    println!(
+        "Only the newer, cheaper bid won. Both lookups found the original spelling and supplier."
+    );
+
+    // A repeated label, including two NULLs, should cause no write.
+    let relabel = |label: Option<&[u8]>| {
+        let proposal = proposal()?;
+        let field = Bid::label()?;
+        let row = match label {
+            Some(bytes) => proposal.set(field, &field.cast(bytes).unwrap())?,
+            None => proposal.set_null(field)?,
+        };
+        row.on_conflict(active_bid()?.replace_if_changed(field)?)
+    };
+    for (label, changed) in [
+        (None, false),
+        (Some(b"best".as_slice()), true),
+        (Some(b"best".as_slice()), false),
+        (None, true),
+    ] {
+        let saved = db.insert(relabel(label)?).unwrap();
+        assert_eq!(saved.is_some(), changed);
+        if let Some(row) = saved {
+            assert_eq!(row.label.as_ref().map(Text::as_bytes), label);
+            assert_eq!((row.cents, row.version.get()), (80, 3));
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
@@ -668,4 +811,5 @@ fn main() {
     cheapest_by_archive(&db).unwrap();
     versioned_quotes(&db).unwrap();
     supplier_rates(&db).unwrap();
+    competing_bids(&db).unwrap();
 }
