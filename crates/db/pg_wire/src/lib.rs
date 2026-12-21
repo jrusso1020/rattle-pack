@@ -137,7 +137,7 @@ impl<'a> LocalRepo<'a> {
 
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
         let mut stream = self.connect()?;
-        let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows);
+        let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
         if synchronized(&result) {
             terminate(&mut stream);
         }
@@ -330,11 +330,17 @@ const AUTOCOMMIT: Cycle = Cycle {
     command: None,
 };
 
+#[derive(PartialEq, Eq)]
+struct Reply {
+    rows: Vec<Row>,
+    tag: Vec<u8>,
+}
+
 enum Phase {
     Parse,
     Bind,
     Execute,
-    Complete,
+    Complete(Vec<u8>),
     Rejected(Error),
 }
 
@@ -343,12 +349,12 @@ fn exchange<S: Read + Write>(
     request: &[u8],
     cycle: Cycle,
     max_rows: usize,
-) -> Result<Vec<Row>, Error> {
+) -> Result<Reply, Error> {
     stream.write_all(request).map_err(|_| Error::Unavailable)?;
     receive(stream, cycle, max_rows)
 }
 
-fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Vec<Row>, Error> {
+fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Reply, Error> {
     let mut rows = Vec::new();
     let mut phase = Phase::Parse;
     for _ in 0..(MAX_ROWS + 64) {
@@ -366,16 +372,18 @@ fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Vec
                 rows.push(row(body.as_slice())?);
                 Phase::Execute
             }
-            (Phase::Execute, b'C') => completion(cycle, body.as_slice())?,
+            (Phase::Execute, b'C') => completion(cycle, body)?,
             (Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
                 Phase::Rejected(server_error(body.as_slice())?)
             }
-            (Phase::Complete, b'E') if cycle.command.is_none() && cycle.success == b'I' => {
+            (Phase::Complete(_), b'E') if cycle.command.is_none() && cycle.success == b'I' => {
                 // Sync can reject an implicit commit after CommandComplete.
                 Phase::Rejected(server_error(body.as_slice())?)
             }
-            (Phase::Complete, b'Z') if verified::ready_state(body.as_slice(), cycle.success) => {
-                return Ok(rows)
+            (Phase::Complete(tag), b'Z')
+                if verified::ready_state(body.as_slice(), cycle.success) =>
+            {
+                return Ok(Reply { rows, tag })
             }
             (Phase::Rejected(error), b'Z')
                 if verified::ready_state(body.as_slice(), cycle.failure) =>
@@ -388,16 +396,16 @@ fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Vec
     Err(Error::Protocol)
 }
 
-fn completion(cycle: Cycle, body: &[u8]) -> Result<Phase, Error> {
+fn completion(cycle: Cycle, body: Vec<u8>) -> Result<Phase, Error> {
     if let Some(expected) = cycle.command {
         if body == expected {
-            return Ok(Phase::Complete);
+            return Ok(Phase::Complete(body));
         }
         if expected == b"COMMIT\0" && body == b"ROLLBACK\0" {
             return Ok(Phase::Rejected(Error::TransactionAborted));
         }
     } else if body.len() > 1 && body.last() == Some(&0) && !body[..body.len() - 1].contains(&0) {
-        return Ok(Phase::Complete);
+        return Ok(Phase::Complete(body));
     }
     Err(Error::Protocol)
 }
@@ -539,7 +547,7 @@ mod tests {
         let first = b"\0\x01\0\0\0\x01a";
         let second = b"\0\x01\xff\xff\xff\xff";
         let wire = command(&[first, second], b"SELECT 2\0", b"I");
-        let rows = receive(&mut wire.as_slice(), AUTOCOMMIT, 2).unwrap();
+        let rows = receive(&mut wire.as_slice(), AUTOCOMMIT, 2).unwrap().rows;
         assert!(rows.len() == 2);
         assert!(rows[0][0].as_ref().unwrap().as_slice() == b"a");
         assert!(rows[1][0].is_none());
@@ -548,6 +556,7 @@ mod tests {
         let wire = command(&[], b"UPDATE 0\0", b"I");
         assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0)
             .unwrap()
+            .rows
             .is_empty());
         assert!(query_request("SELECT 1", &[], MAX_ROWS + 1) == Err(Error::InvalidInput));
     }

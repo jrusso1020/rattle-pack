@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Verify active and historical prices independently after all conflict paths.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase upserts; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/upserts"
+docker exec "$client" /tmp/upserts
+rows=$(sql -Atc 'SELECT supplier_id, sku, reference, cents, retired_in FROM prices ORDER BY supplier_id, sku, retired_in NULLS FIRST')
+[[ $rows == $'1|bolt|original|125|\n1|bolt|archive|80|1\n1|nut|new|50|\n2|bolt|original|150|' ]]
+echo 'Independent SQL confirmed three active prices and the unchanged archived quote.'

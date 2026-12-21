@@ -16,6 +16,10 @@ A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loop
 
 Use `LocalRepo::begin` to obtain a dedicated `Transaction`. Its `query_one` and `query_many` methods accept static statements starting with SELECT, INSERT, UPDATE, DELETE or WITH, following optional ASCII whitespace. The same session processes each statement in order. To end the transaction, consume it with `commit` or `rollback`.
 
+`Transaction::write_count` accepts trusted generated INSERT and scoped UPDATE or DELETE statements without RETURNING. It checks the [command tag](https://www.postgresql.org/docs/16/protocol-message-formats.html) and transaction status. An unexpected row, wrong command or malformed count closes the connection. Use [pack_db bulk writes](../../../docs/database.md#bulk-writes) to build these statements with bound values.
+
+`write_returning_many` accepts trusted generated writes with RETURNING. It requires the command tag count to agree with the number of received rows and aborts the session if the caller's remaining row budget is exceeded. A budget of zero admits an all-skipped batch. `write_returning` keeps the one-row limit.
+
 A statement rejected by PostgreSQL leaves the transaction available for rollback after the adapter receives its failed-transaction status. A wire error, transport failure or excess result closes the session. Dropping an open session lets PostgreSQL roll back the transaction. Commit succeeds after the server confirms both `COMMIT` and the idle state. An unconfirmed commit returns `UnknownOutcome`. Reconcile it against durable data before reissuing a write. A standalone write can also commit before the client sees a transport error. [PostgreSQL message flow](https://www.postgresql.org/docs/current/protocol-flow.html).
 
 The [wire contracts](src/verified.rt) cover message lengths, appended Bind fields and the exact byte used to validate ReadyForQuery state. PostgreSQL controls database execution and durability. Run `cargo test -p pack_pg_wire` for transcript tests or `scripts/showcase notes` for a live round trip. The [consumer](../../../examples/notes) owns the schema, migration, SQL and validation.

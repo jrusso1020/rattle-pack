@@ -19,7 +19,7 @@ The migration describes how to install a table. The model describes the fields t
 
 ```rust
 use pack_db::schema::{self, Change, Kind, Table};
-use pack_db::{cast, model, Id, Migration, PageLimit, PostgresSchema, Text};
+use pack_db::{cast, model, Id, Insert, Migration, PageLimit, PostgresSchema, Text};
 
 model! {
     pub struct Book("books") {
@@ -39,6 +39,11 @@ fn main() {
         .set(Book::title().unwrap(), &title).unwrap()
         .statement().unwrap();
     assert_eq!(insert.bindings(), [Some(b"Ada's book".to_vec())]);
+
+    let row = || Book::insert().unwrap().set(Book::title().unwrap(), &title).unwrap();
+    let batch = Insert::batch(vec![row(), row()]).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert!(batch[0].sql().ends_with("VALUES ($1), ($2)"));
 
     let books = Table::new("books")
         .add("id", Kind::Identity)
@@ -62,12 +67,19 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
+| Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
+| Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
+| Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
 | Load related records | `associations!`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
+
+Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts). Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
+
+Run `scripts/showcase bulk` for [typed bulk writes](../../docs/database.md#bulk-writes) on disposable PostgreSQL. Choose affected counts or a bounded vector of returned records.
 
 Run `scripts/showcase lending` to follow [both directions of a reading list](examples/lending.rs). It exercises the same `pack_db` API that Notes and Dispatch use. Earlier preview declarations like `pub Note::revisions(id)` now start with `pub has_many Note::revisions(id)`. The explicit keyword distinguishes a page of children from a single optional child.
 

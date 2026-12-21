@@ -1,7 +1,10 @@
 //! Driver contract shared by typed queries and explicit transactions.
 //! A session must close or roll back an uncommitted transaction on drop.
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
-use super::write::{Delete, Insert, Update, WriteResult, WriteSession};
+use super::write::{
+    run_batch, run_returning, BulkResult, BulkSession, Delete, Insert, ReturningResult,
+    ReturningSession, Update, WriteError, WriteResult, WriteSession,
+};
 use super::{
     BelongsTo, Dialect, FetchError, ForeignKey, HasMany, HasOne, Loaded, LoadedParents,
     LoadedThrough, Model, PageLimit, PreloadError, Query, RawRows, Select, Through,
@@ -66,6 +69,76 @@ pub trait Database {
         Self::Tx: WriteSession,
     {
         self.transaction(|tx| tx.delete(change))
+    }
+
+    /// Insert a batch in one transaction. An empty input opens no connection.
+    fn insert_all<M: Model>(&self, rows: Vec<Insert<M>>) -> BulkResult<Self::Error>
+    where
+        Self::Tx: BulkSession,
+    {
+        let statements = Insert::batch(rows)
+            .map_err(|error| TransactionError::Operation(WriteError::Build(error)))?;
+        if statements.is_empty() {
+            return Ok(0);
+        }
+        self.transaction(|tx| run_batch(tx, statements))
+    }
+
+    /// Update every matching row and return the server's affected count.
+    fn update_all<M: Model>(&self, change: Update<M>) -> BulkResult<Self::Error>
+    where
+        Self::Tx: BulkSession,
+    {
+        self.transaction(|tx| tx.update_all(change))
+    }
+
+    /// Delete every matching row and return the server's affected count.
+    fn delete_all<M: Model>(&self, change: Delete<M>) -> BulkResult<Self::Error>
+    where
+        Self::Tx: BulkSession,
+    {
+        self.transaction(|tx| tx.delete_all(change))
+    }
+
+    /// Return all inserted or updated models. A limit violation aborts the entire batch.
+    fn insert_all_returning<M: Model>(
+        &self,
+        rows: Vec<Insert<M>>,
+        limit: PageLimit,
+    ) -> ReturningResult<M, Self::Error>
+    where
+        Self::Tx: ReturningSession,
+    {
+        let statements = Insert::batch_returning(rows)
+            .map_err(|error| TransactionError::Operation(WriteError::Build(error)))?;
+        if statements.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.transaction(|tx| run_returning(tx, statements, limit))
+    }
+
+    /// Update all matches and decode their stored values before commit.
+    fn update_all_returning<M: Model>(
+        &self,
+        change: Update<M>,
+        limit: PageLimit,
+    ) -> ReturningResult<M, Self::Error>
+    where
+        Self::Tx: ReturningSession,
+    {
+        self.transaction(|tx| tx.update_all_returning(change, limit))
+    }
+
+    /// Delete all matches and decode the removed rows before commit.
+    fn delete_all_returning<M: Model>(
+        &self,
+        change: Delete<M>,
+        limit: PageLimit,
+    ) -> ReturningResult<M, Self::Error>
+    where
+        Self::Tx: ReturningSession,
+    {
+        self.transaction(|tx| tx.delete_all_returning(change, limit))
     }
 
     /// Validate the manifest against recorded history without applying DDL.
@@ -279,6 +352,132 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    impl WriteSession for Fake {
+        fn execute_write(
+            &mut self,
+            _: &super::super::WriteStatement,
+        ) -> Result<RawRows, Self::Error> {
+            panic!("bulk writes must not request returned rows")
+        }
+    }
+
+    impl BulkSession for Fake {
+        fn execute_bulk(
+            &mut self,
+            statement: &super::super::BulkStatement,
+        ) -> Result<u64, Self::Error> {
+            match self.0 {
+                "rollback" => Err("rejected"),
+                "overflow" => Ok(u64::MAX),
+                _ => Ok(statement.bindings().len() as u64),
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_insert_validates_before_begin_and_preserves_transaction_errors() {
+        use super::super::{BuildError, Column};
+        let change = || {
+            let table = Table::<Count>::new("public", "counts", &["value"]).unwrap();
+            Insert::new(table)
+                .set(Column::new("value").unwrap(), &1i64)
+                .unwrap()
+        };
+        assert_eq!(Fake("begin").insert_all::<Count>(vec![]), Ok(0));
+        let mut rows: Vec<_> = (0..16).map(|_| change()).collect();
+        rows.push(
+            Insert::new(Table::new("other", "counts", &["value"]).unwrap())
+                .set(Column::new("value").unwrap(), &1i64)
+                .unwrap(),
+        );
+        assert_eq!(
+            Fake("begin").insert_all(rows),
+            Err(TransactionError::Operation(WriteError::Build(
+                BuildError::InconsistentBatch { row: 16 }
+            )))
+        );
+        assert_eq!(
+            Fake("begin").insert_all(vec![change()]),
+            Err(TransactionError::Begin("offline"))
+        );
+        assert_eq!(
+            Fake("commit").insert_all(vec![change()]),
+            Err(TransactionError::Commit("unknown"))
+        );
+        assert_eq!(
+            Fake("rollback").insert_all(vec![change()]),
+            Err(TransactionError::Rollback {
+                operation: WriteError::Adapter("rejected"),
+                rollback: "closed"
+            })
+        );
+        assert_eq!(
+            Fake("overflow").insert_all((0..17).map(|_| change()).collect()),
+            Err(TransactionError::Operation(WriteError::CountOverflow))
+        );
+    }
+
+    impl ReturningSession for Fake {
+        fn execute_returning(
+            &mut self,
+            statement: &super::super::WriteStatement,
+            remaining: usize,
+        ) -> Result<RawRows, Self::Error> {
+            assert!(statement.sql().ends_with(r#" RETURNING "value""#));
+            let first = statement.bindings().len() == 16;
+            assert_eq!(remaining, if first { 2 } else { 0 });
+            if first {
+                return Ok(vec![vec![Some(b"1".to_vec())], vec![Some(b"2".to_vec())]]);
+            }
+            match self.0 {
+                "excess" => Ok(vec![vec![Some(b"3".to_vec())]]),
+                "rollback" => Err("rejected"),
+                _ => Ok(vec![]),
+            }
+        }
+    }
+
+    #[test]
+    fn the_returning_budget_includes_all_statements_and_skips_empty_batches() {
+        use super::super::{BuildError, Column};
+        let change = |columns| {
+            let table = Table::<Count>::new("public", "counts", columns).unwrap();
+            Insert::new(table)
+                .set(Column::new("value").unwrap(), &1i64)
+                .unwrap()
+        };
+        let batch = || (0..17).map(|_| change(&["value"])).collect();
+        let limit = PageLimit::new(2).unwrap();
+        assert!(Fake("begin")
+            .insert_all_returning::<Count>(vec![], limit)
+            .unwrap()
+            .is_empty());
+        let mixed = vec![change(&["value"]), change(&["value", "other"])];
+        assert_eq!(
+            Fake("begin").insert_all_returning(mixed, limit).err(),
+            Some(TransactionError::Operation(WriteError::Build(
+                BuildError::InconsistentBatch { row: 1 }
+            )))
+        );
+        let returned = Fake("").insert_all_returning(batch(), limit).unwrap();
+        assert_eq!(returned.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            Fake("excess").insert_all_returning(batch(), limit).err(),
+            Some(TransactionError::Operation(WriteError::TooManyRows))
+        );
+        assert_eq!(
+            Fake("rollback").insert_all_returning(batch(), limit).err(),
+            Some(TransactionError::Rollback {
+                operation: WriteError::Adapter("rejected"),
+                rollback: "closed"
+            })
+        );
+        assert_eq!(
+            Fake("commit").insert_all_returning(batch(), limit).err(),
+            Some(TransactionError::Commit("unknown"))
+        );
     }
 
     #[test]

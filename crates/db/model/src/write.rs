@@ -1,9 +1,18 @@
-//! Typed, single-row data changes. Values are always bound separately.
+//! Typed single-row and set-based changes. Values are always bound separately.
 use super::database::Session;
 use super::{
     verified, BindValue, BuildError, Column, ConstraintKind, FieldCode, FieldError, Id, Model,
     RawRows, RowError, Table,
 };
+
+mod bulk;
+mod conflict;
+mod returning;
+pub(super) use bulk::run_batch;
+pub use bulk::{BulkResult, BulkSession, BulkStatement};
+pub use conflict::Conflict;
+pub(super) use returning::run_returning;
+pub use returning::{ReturningResult, ReturningSession};
 
 type Name = &'static str;
 type Binding = Option<Vec<u8>>;
@@ -11,7 +20,7 @@ const MAX_BINDINGS: usize = 16;
 
 /// Insert-specific options.
 pub struct New {
-    conflict: Option<Name>,
+    conflict: Option<conflict::ConflictSpec>,
     source: Option<Source>,
 }
 
@@ -28,6 +37,7 @@ pub struct Existing {
     lock: Option<Name>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Rule {
     schema: Name,
     table: Name,
@@ -89,7 +99,13 @@ impl<M: Model> Delete<M> {
     }
 
     /// Return the deleted model in declaration order.
-    pub fn statement(mut self) -> Result<WriteStatement, BuildError> {
+    pub fn statement(self) -> Result<WriteStatement, BuildError> {
+        let columns = self.scope.table.columns;
+        Ok(self.bulk_statement()?.returning(columns))
+    }
+
+    /// Preview a scoped deletion of all matches without RETURNING.
+    pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
         let sql = format!("DELETE FROM {}", self.scope.target());
         let conditions = std::mem::take(&mut self.scope.action.conditions);
         self.scope.finish(sql, conditions)
@@ -206,7 +222,13 @@ pub enum WriteError<E> {
     Adapter(E),
     Field(FieldError),
     Decode(RowError),
+    /// Index in the returned records across all chunks, starting at zero.
+    DecodeAt {
+        row: usize,
+        error: RowError,
+    },
     TooManyRows,
+    CountOverflow,
 }
 
 impl<E> From<BuildError> for WriteError<E> {
@@ -293,7 +315,7 @@ impl<M: Model, Action> Write<M, Action> {
         self,
         mut sql: String,
         conditions: Vec<(Name, Vec<u8>)>,
-    ) -> Result<WriteStatement, BuildError> {
+    ) -> Result<BulkStatement, BuildError> {
         if self.fields.len() + conditions.len() > MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
@@ -303,18 +325,11 @@ impl<M: Model, Action> Write<M, Action> {
             bindings.push(Some(value));
             sql.push_str(&format!("\"{name}\" = ${}", bindings.len()));
         }
-        sql.push_str(" RETURNING ");
-        for (index, name) in self.table.columns.iter().enumerate() {
-            if index > 0 {
-                sql.push_str(", ");
-            }
-            sql.push_str(&format!("\"{name}\""));
-        }
-        Ok(WriteStatement {
+        Ok(BulkStatement(WriteStatement {
             sql,
             bindings,
             rules: self.rules,
-        })
+        }))
     }
 }
 
@@ -357,14 +372,18 @@ impl<M: Model> Insert<M> {
         Ok(change)
     }
 
-    /// A duplicate on this unique key produces no row.
-    pub fn on_conflict_do_nothing<T>(mut self, key: Column<M, T>) -> Result<Self, BuildError> {
-        self.check(key.name)?;
-        if self.action.conflict.is_some() {
-            return Err(BuildError::DuplicateColumn);
-        }
-        self.action.conflict = Some(key.name);
-        Ok(self)
+    fn insert_prefix(&self) -> String {
+        let names: Vec<_> = self
+            .fields
+            .iter()
+            .map(|(name, _)| format!("\"{name}\""))
+            .collect();
+        format!(
+            "INSERT INTO {}{} ({})",
+            self.target(),
+            self.insert_alias(),
+            names.join(", ")
+        )
     }
 
     /// Render PostgreSQL SQL with numbered parameters.
@@ -372,13 +391,8 @@ impl<M: Model> Insert<M> {
         if self.fields.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
-        let mut names = Vec::new();
-        let mut params = Vec::new();
-        for (index, (name, _)) in self.fields.iter().enumerate() {
-            names.push(format!("\"{name}\""));
-            params.push(format!("${}", index + 1));
-        }
-        let mut sql = format!("INSERT INTO {} ({})", self.target(), names.join(", "));
+        let mut sql = self.insert_prefix();
+        let mut params: Vec<_> = (1..=self.fields.len()).map(|i| format!("${i}")).collect();
         if let Some(source) = &self.action.source {
             let key = format!("\"{}\"", source.key);
             params[source.index] = key.clone();
@@ -392,10 +406,9 @@ impl<M: Model> Insert<M> {
         } else {
             sql.push_str(&format!(" VALUES ({})", params.join(", ")));
         }
-        if let Some(key) = self.action.conflict {
-            sql.push_str(&format!(" ON CONFLICT (\"{key}\") DO NOTHING"));
-        }
-        self.finish(sql, Vec::new())
+        sql.push_str(&self.conflict_clause()?);
+        let columns = self.table.columns;
+        Ok(self.finish(sql, Vec::new())?.returning(columns))
     }
 }
 
@@ -453,7 +466,13 @@ impl<M: Model> Update<M> {
     }
 
     /// Render PostgreSQL SQL. The update cannot proceed without a predicate.
-    pub fn statement(mut self) -> Result<WriteStatement, BuildError> {
+    pub fn statement(self) -> Result<WriteStatement, BuildError> {
+        let columns = self.table.columns;
+        Ok(self.bulk_statement()?.returning(columns))
+    }
+
+    /// Preview a scoped update of all matches without RETURNING.
+    pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
         if self.fields.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
@@ -517,20 +536,24 @@ fn run<M: Model, S: WriteSession>(
     statement: Result<WriteStatement, BuildError>,
 ) -> Result<Option<M>, WriteError<S::Error>> {
     let statement = statement.map_err(WriteError::Build)?;
-    let rows = tx.execute_write(&statement).map_err(|error| {
-        for rule in &statement.rules {
-            if S::matches_constraint(&error, rule.kind, rule.schema, rule.table, rule.name) {
-                return WriteError::Field(FieldError {
-                    field: rule.field,
-                    code: FieldCode::Constraint(rule.kind),
-                });
-            }
-        }
-        WriteError::Adapter(error)
-    })?;
+    let rows = tx
+        .execute_write(&statement)
+        .map_err(|error| classify::<S>(&statement.rules, error))?;
     match rows.len() {
         0 => Ok(None),
         1 => M::from_row(&rows[0]).map(Some).map_err(WriteError::Decode),
         _ => Err(WriteError::TooManyRows),
     }
+}
+
+fn classify<S: WriteSession>(rules: &[Rule], error: S::Error) -> WriteError<S::Error> {
+    for rule in rules {
+        if S::matches_constraint(&error, rule.kind, rule.schema, rule.table, rule.name) {
+            return WriteError::Field(FieldError {
+                field: rule.field,
+                code: FieldCode::Constraint(rule.kind),
+            });
+        }
+    }
+    WriteError::Adapter(error)
 }

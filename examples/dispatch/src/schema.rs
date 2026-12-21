@@ -36,6 +36,7 @@ fn migrations() -> Result<Vec<Migration>, SchemaError> {
                 table: "tickets",
                 columns: &["project_id", "id"],
                 unique: false,
+                predicate: None,
             },
             Change::CreateTable(activity),
             Change::Sql(GRANTS),

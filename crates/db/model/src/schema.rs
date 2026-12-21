@@ -148,6 +148,21 @@ impl Table {
     }
 }
 
+/// A static partial-index condition. No application values or SQL fragments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexPredicate {
+    IsNull(Name),
+    IsNotNull(Name),
+}
+
+impl IndexPredicate {
+    pub fn column(self) -> Name {
+        match self {
+            Self::IsNull(name) | Self::IsNotNull(name) => name,
+        }
+    }
+}
+
 pub enum Change {
     CreateTable(Table),
     AddColumn(Name, Column),
@@ -156,6 +171,7 @@ pub enum Change {
         table: Name,
         columns: Names,
         unique: bool,
+        predicate: Option<IndexPredicate>,
     },
     /// A complete, trusted statement or script, including terminators.
     Sql(&'static str),
@@ -377,11 +393,20 @@ pub(super) fn validate(changes: &[Change]) -> Result<Schema<'_>, SchemaError> {
                 name,
                 table,
                 columns,
+                predicate,
                 ..
             } => {
                 catalog.relation(name)?;
                 catalog.require_table(table)?;
                 key(table, columns)?;
+                if let Some(test) = predicate {
+                    identifier(test.column())?;
+                    if catalog.tables.contains(table)
+                        && catalog.field(table, test.column()).is_none()
+                    {
+                        return Err(SchemaError::InvalidColumn(test.column()));
+                    }
+                }
                 if catalog.tables.contains(table)
                     && columns
                         .iter()
@@ -411,6 +436,26 @@ mod tests {
     }
 
     #[test]
+    fn partial_indexes_require_valid_known_columns() {
+        let index = |name| Change::Index {
+            name: "active",
+            table: "items",
+            columns: &["sku"],
+            unique: true,
+            predicate: Some(IndexPredicate::IsNull(name)),
+        };
+        assert_eq!(
+            rejected(&[index("bad name")]),
+            SchemaError::InvalidIdentifier("bad name")
+        );
+        let items = Table::new("items").add("sku", Text::new());
+        assert_eq!(
+            rejected(&[Change::CreateTable(items), index("retired")]),
+            SchemaError::InvalidColumn("retired")
+        );
+    }
+
+    #[test]
     fn checks_each_identifier_position_before_rendering() {
         let bad = "not a name";
         for change in [
@@ -429,6 +474,7 @@ mod tests {
                 table: "items",
                 columns: &["id"],
                 unique: true,
+                predicate: None,
             },
         ] {
             assert_eq!(rejected(&[change]), SchemaError::InvalidIdentifier(bad));
@@ -490,6 +536,7 @@ mod tests {
             table: "items",
             columns: &["id"],
             unique: false,
+            predicate: None,
         };
         assert_eq!(
             rejected(&[create(), index()]),

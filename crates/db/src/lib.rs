@@ -75,16 +75,25 @@
 //!     }
 //! }
 //! ```
+//!
+//! Conflict keys and replacement columns belong to the same model.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Conflict, Id, Text};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub name: Text(64) } }
+//! let _ = Conflict::on(Book::id().unwrap()).replace(Author::name().unwrap());
+//! ```
 pub mod postgres;
 
 pub use pack_model::database::{Database, Session, TransactionError};
 pub use pack_model::{
     associations, cast, migration, model, schema, validate, BelongsTo, BindValue, BuildError,
-    CastValue, Changeset, Column, ConstraintKind, Delete, Dialect, Edit, FetchError, FieldCode,
-    FieldError, ForeignKey, HasMany, HasOne, Id, Insert, Loaded, LoadedParents, LoadedThrough,
-    Migration, Model, Order, PageLimit, Param, Params, PreloadError, Query, RawRow, RawRows, Row,
-    RowError, Select, Table, Text, Through, Update, WriteError, WriteResult, WriteSession,
-    WriteStatement,
+    BulkResult, BulkSession, BulkStatement, CastValue, Changeset, Column, Conflict, ConstraintKind,
+    Delete, Dialect, Edit, FetchError, FieldCode, FieldError, ForeignKey, HasMany, HasOne, Id,
+    Insert, Loaded, LoadedParents, LoadedThrough, Migration, Model, Order, PageLimit, Param,
+    Params, PreloadError, Query, RawRow, RawRows, ReturningResult, ReturningSession, Row, RowError,
+    Select, Table, Text, Through, Update, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Postgres, PostgresSchema};
 

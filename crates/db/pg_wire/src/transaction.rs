@@ -39,7 +39,7 @@ pub(super) fn select(
     limit: usize,
 ) -> Result<Vec<Row>, Error> {
     control(&mut stream, "BEGIN READ ONLY", BEGIN)?;
-    let rows = exchange(&mut stream, request, QUERY, limit)?;
+    let rows = exchange(&mut stream, request, QUERY, limit)?.rows;
     control(&mut stream, "ROLLBACK", ROLLBACK)?;
     terminate(&mut stream);
     Ok(rows)
@@ -119,16 +119,39 @@ impl Transaction {
         sql: &str,
         params: &[Option<&[u8]>],
     ) -> Result<Vec<Row>, Error> {
+        self.write_returning_many(sql, params, 1)
+    }
+
+    /// Execute a trusted generated write with an explicit remaining row budget.
+    /// A budget of zero allows only a write that returns no records.
+    pub fn write_returning_many(
+        &mut self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+        remaining: usize,
+    ) -> Result<Vec<Row>, Error> {
         if self.failed {
             return Err(Error::TransactionAborted);
         }
-        let insert = sql.starts_with("INSERT INTO ");
-        let scoped = (sql.starts_with("UPDATE ") || sql.starts_with("DELETE FROM "))
-            && sql.contains(" WHERE ");
-        if !(insert || scoped) || sql.contains(';') || !sql.contains(" RETURNING ") {
+        if remaining > super::MAX_ROWS {
             return Err(Error::InvalidInput);
         }
-        self.run(&super::prepare_nullable(sql, params)?, 1)
+        let prefix = write_command(sql, true)?;
+        self.run_with(&super::prepare_nullable(sql, params)?, remaining, |reply| {
+            returned(reply, prefix)
+        })
+    }
+
+    /// Execute a trusted generated write without RETURNING. Only report the
+    /// server's count after the transaction state has been confirmed.
+    pub fn write_count(&mut self, sql: &str, params: &[Option<&[u8]>]) -> Result<u64, Error> {
+        if self.failed {
+            return Err(Error::TransactionAborted);
+        }
+        let prefix = write_command(sql, false)?;
+        self.run_with(&super::prepare_nullable(sql, params)?, 0, |reply| {
+            affected(&reply.tag, prefix)
+        })
     }
 
     /// Like query_many, with None for SQL NULL.
@@ -148,9 +171,18 @@ impl Transaction {
     }
 
     fn run(&mut self, request: &[u8], max_rows: usize) -> Result<Vec<Row>, Error> {
+        self.run_with(request, max_rows, |reply| Ok(reply.rows))
+    }
+
+    fn run_with<T>(
+        &mut self,
+        request: &[u8],
+        max_rows: usize,
+        decode: impl FnOnce(super::Reply) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let stream = self.stream.as_mut().ok_or(Error::TransactionAborted)?;
-        match exchange(stream, request, QUERY, max_rows) {
-            Ok(rows) => Ok(rows),
+        match exchange(stream, request, QUERY, max_rows).and_then(decode) {
+            Ok(value) => Ok(value),
             Err(
                 error @ (Error::Rejected
                 | Error::Constraint(_)
@@ -191,6 +223,47 @@ impl Transaction {
         }
         result
     }
+}
+
+// These guards check the trusted renderer's shape, never arbitrary user SQL.
+fn write_command(sql: &str, returning: bool) -> Result<&'static [u8], Error> {
+    if sql.contains(';') || sql.contains(" RETURNING ") != returning {
+        return Err(Error::InvalidInput);
+    }
+    if sql.starts_with("INSERT INTO ") {
+        Ok(b"INSERT 0 ")
+    } else if sql.starts_with("UPDATE ") && sql.contains(" WHERE ") {
+        Ok(b"UPDATE ")
+    } else if sql.starts_with("DELETE FROM ") && sql.contains(" WHERE ") {
+        Ok(b"DELETE ")
+    } else {
+        Err(Error::InvalidInput)
+    }
+}
+
+fn returned(reply: super::Reply, prefix: &[u8]) -> Result<Vec<Row>, Error> {
+    if affected(&reply.tag, prefix)? != reply.rows.len() as u64 {
+        return Err(Error::Protocol);
+    }
+    Ok(reply.rows)
+}
+
+fn affected(tag: &[u8], prefix: &[u8]) -> Result<u64, Error> {
+    let digits = tag
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(&[0]))
+        .ok_or(Error::Protocol)?;
+    if digits.is_empty() || (digits.len() > 1 && digits[0] == b'0') {
+        return Err(Error::Protocol);
+    }
+    digits.iter().try_fold(0u64, |n, byte| {
+        if !byte.is_ascii_digit() {
+            return Err(Error::Protocol);
+        }
+        n.checked_mul(10)
+            .and_then(|v| v.checked_add((byte - b'0') as u64))
+            .ok_or(Error::Protocol)
+    })
 }
 
 fn is_data_statement(sql: &str) -> bool {
@@ -330,6 +403,75 @@ mod tests {
             assert_eq!(tx.write_returning(sql, &[]), Err(Error::InvalidInput));
         }
         assert!(!tx.failed);
+    }
+
+    #[test]
+    fn returning_checks_the_command_and_exact_row_count() {
+        let reply = |tag: &[u8]| super::super::Reply {
+            rows: vec![vec![Some(b"1".to_vec())]],
+            tag: tag.to_vec(),
+        };
+        assert_eq!(
+            returned(reply(b"INSERT 0 1\0"), b"INSERT 0 ")
+                .unwrap()
+                .len(),
+            1
+        );
+        for tag in [
+            b"UPDATE 0\0".as_slice(),
+            b"UPDATE 2\0",
+            b"DELETE 1\0",
+            b"UPDATE x\0",
+        ] {
+            assert_eq!(returned(reply(tag), b"UPDATE "), Err(Error::Protocol));
+        }
+        let mut tx = Transaction {
+            stream: None,
+            failed: false,
+        };
+        let sql = "DELETE FROM items WHERE id = $1 RETURNING id";
+        assert_eq!(
+            tx.write_returning_many(sql, &[], 65),
+            Err(Error::InvalidInput)
+        );
+        assert_eq!(
+            tx.write_returning_many("DELETE FROM items RETURNING id", &[], 1),
+            Err(Error::InvalidInput)
+        );
+        assert!(!tx.failed);
+    }
+
+    #[test]
+    fn bulk_counts_require_an_exact_tag_and_canonical_count() {
+        let insert = write_command("INSERT INTO t (id) VALUES ($1)", false).unwrap();
+        assert_eq!(affected(b"INSERT 0 0\0", insert), Ok(0));
+        assert_eq!(affected(b"INSERT 0 16\0", insert), Ok(16));
+        for tag in [
+            b"INSERT 1 2\0".as_slice(),
+            b"INSERT 0 \0",
+            b"INSERT 0 1",
+            b"INSERT 0 01\0",
+            b"INSERT 0 -1\0",
+            b"INSERT 0 1 \0",
+            b"INSERT 0 18446744073709551616\0",
+            b"UPDATE 1\0",
+        ] {
+            assert_eq!(affected(tag, insert), Err(Error::Protocol));
+        }
+        let update = write_command("UPDATE t SET x = $1 WHERE y = $2", false).unwrap();
+        let delete = write_command("DELETE FROM t WHERE id = $1", false).unwrap();
+        assert_eq!(affected(b"UPDATE 4294967296\0", update), Ok(4294967296));
+        assert_eq!(affected(b"DELETE 77\0", delete), Ok(77));
+        for sql in [
+            "DELETE FROM t",
+            "UPDATE t SET x = $1",
+            "SELECT 1",
+            "COMMIT",
+            "DELETE FROM t WHERE id = $1 RETURNING id",
+            "DELETE FROM t WHERE id = $1;",
+        ] {
+            assert_eq!(write_command(sql, false), Err(Error::InvalidInput));
+        }
     }
 
     #[test]

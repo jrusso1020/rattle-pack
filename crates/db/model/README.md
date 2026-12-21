@@ -17,6 +17,11 @@ The library uses only the Rattle or Rust standard library.
   `Params` for optional values. A model column supplies the type and validation.
   [Typed writes](src/write.rs) can map immediate constraint errors to model fields.
   Use a write type that contains just the fields the caller can set.
+- [Conflict policies](src/write/conflict.rs) choose a unique target and which
+  proposed values to copy on conflict. See [upserts](../../../docs/database.md#upserts).
+- [Bulk statements](src/write/bulk.rs) reuse those builders for count-only writes.
+  [Returning operations](src/write/returning.rs) decode full models within a shared limit.
+  Preview inserts with `Insert::batch` and scoped updates or deletes with `bulk_statement` before using [the database API](../../../docs/database.md#bulk-writes).
 - `Row` checks the expected field count. Its getters distinguish a missing
   column, SQL NULL, empty bytes and values that cannot form the requested type.
   Use [model!](../../../docs/database.md#typed-models) to generate the record,
