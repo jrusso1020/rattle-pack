@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Constraint {
     Unique,
     ForeignKey,
@@ -21,13 +21,45 @@ pub enum Constraint {
     Exclusion,
 }
 
+/// A constraint category with optional private PostgreSQL object identity.
+/// Formatting never includes names, statements, server text or rejected values.
+#[derive(PartialEq, Eq)]
+pub struct Violation {
+    pub kind: Constraint,
+    identity: Option<[Vec<u8>; 3]>,
+}
+
+impl Violation {
+    fn new(kind: Constraint) -> Self {
+        Self {
+            kind,
+            identity: None,
+        }
+    }
+
+    /// Require all three identifiers. No suffix, substring or case folding.
+    pub fn matches(&self, schema: &str, table: &str, constraint: &str) -> bool {
+        self.identity.as_ref().is_some_and(|names| {
+            names[0] == schema.as_bytes()
+                && names[1] == table.as_bytes()
+                && names[2] == constraint.as_bytes()
+        })
+    }
+}
+
+impl std::fmt::Debug for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.kind, f)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidInput,
     Unavailable,
     UnsupportedAuthentication,
     Rejected,
-    Constraint(Constraint),
+    Constraint(Violation),
     SerializationFailure,
     Deadlock,
     Protocol,
@@ -372,10 +404,22 @@ fn completion(cycle: Cycle, body: &[u8]) -> Result<Phase, Error> {
 
 fn server_error(mut body: &[u8]) -> Result<Error, Error> {
     let mut outcome = None;
+    let mut names: [Option<&[u8]>; 3] = [None; 3];
     while let Some((&field, rest)) = body.split_first() {
         if field == 0 {
             if rest.is_empty() {
-                return outcome.ok_or(Error::Protocol);
+                let mut error = outcome.ok_or(Error::Protocol)?;
+                if let (Error::Constraint(violation), [Some(schema), Some(table), Some(name)]) =
+                    (&mut error, names)
+                {
+                    if [schema, table, name]
+                        .iter()
+                        .all(|n| !n.is_empty() && n.len() <= 63)
+                    {
+                        violation.identity = Some([schema.to_vec(), table.to_vec(), name.to_vec()]);
+                    }
+                }
+                return Ok(error);
             }
             break;
         }
@@ -383,7 +427,17 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
             .iter()
             .position(|byte| *byte == 0)
             .ok_or(Error::Protocol)?;
-        if field == b'C' {
+        let slot = match field {
+            b's' => Some(0),
+            b't' => Some(1),
+            b'n' => Some(2),
+            _ => None,
+        };
+        if let Some(index) = slot {
+            if names[index].replace(&rest[..end]).is_some() {
+                return Err(Error::Protocol);
+            }
+        } else if field == b'C' {
             let code = &rest[..end];
             if outcome.is_some()
                 || code.len() != 5
@@ -395,11 +449,11 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
             }
             outcome = Some(match code {
                 b"08007" | b"40003" => Error::UnknownOutcome,
-                b"23505" => Error::Constraint(Constraint::Unique),
-                b"23503" => Error::Constraint(Constraint::ForeignKey),
-                b"23502" => Error::Constraint(Constraint::NotNull),
-                b"23514" => Error::Constraint(Constraint::Check),
-                b"23P01" => Error::Constraint(Constraint::Exclusion),
+                b"23505" => Error::Constraint(Violation::new(Constraint::Unique)),
+                b"23503" => Error::Constraint(Violation::new(Constraint::ForeignKey)),
+                b"23502" => Error::Constraint(Violation::new(Constraint::NotNull)),
+                b"23514" => Error::Constraint(Violation::new(Constraint::Check)),
+                b"23P01" => Error::Constraint(Violation::new(Constraint::Exclusion)),
                 b"40001" => Error::SerializationFailure,
                 b"40P01" => Error::Deadlock,
                 _ => Error::Rejected,
@@ -517,7 +571,7 @@ mod tests {
         backend(&mut error, b'Z', b"I");
         assert!(
             receive(&mut error.as_slice(), AUTOCOMMIT, 0)
-                == Err(Error::Constraint(Constraint::Unique))
+                == Err(Error::Constraint(Violation::new(Constraint::Unique)))
         );
 
         let mut bad = Vec::new();
@@ -550,10 +604,44 @@ mod parameter_tests {
     }
 
     #[test]
+    fn diagnostics_are_exact_bounded_and_redacted() {
+        let error = server_error(
+            b"nsecret_key\0Mprivate body\0tsecret_table\0C23505\0Dprivate value\0ssecret_schema\0\0",
+        ).unwrap();
+        assert_eq!(format!("{error:?}"), "Constraint(Unique)");
+        let Error::Constraint(v) = error else {
+            panic!()
+        };
+        assert!(v.matches("secret_schema", "secret_table", "secret_key"));
+        assert!(!v.matches("other", "secret_table", "secret_key"));
+        assert!(!v.matches("secret_schema", "other", "secret_key"));
+        assert!(!v.matches("secret_schema", "secret_table", "key"));
+
+        for field in *b"stn" {
+            let mut duplicate = b"C23505\0sdb\0ttbl\0nkey\0".to_vec();
+            duplicate.extend_from_slice(&[field, b'x', 0, 0]);
+            assert_eq!(server_error(&duplicate), Err(Error::Protocol));
+        }
+        let mut long = b"C23514\0sdb\0ttbl\0n".to_vec();
+        long.extend_from_slice(&[b'x'; 64]);
+        long.extend_from_slice(&[0, 0]);
+        for partial in [
+            long.as_slice(),
+            b"C23514\0ttbl\0nkey\0\0",
+            b"C23514\0sdb\0ttbl\0n\0\0",
+        ] {
+            assert_eq!(
+                server_error(partial),
+                Ok(Error::Constraint(Violation::new(Constraint::Check)))
+            );
+        }
+    }
+
+    #[test]
     fn sqlstate_only_no_message_text() {
         assert!(
             server_error(b"Mprivate data\0C23503\0\0")
-                == Ok(Error::Constraint(Constraint::ForeignKey))
+                == Ok(Error::Constraint(Violation::new(Constraint::ForeignKey)))
         );
         assert!(server_error(b"C40P01\0\0") == Ok(Error::Deadlock));
         assert!(server_error(b"C42601\0\0") == Ok(Error::Rejected));

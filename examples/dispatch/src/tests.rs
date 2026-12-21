@@ -139,7 +139,7 @@ fn ticket_projection_keeps_source_names_and_domain_errors() {
             store::Ticket::from_row(&fields).err(),
             Some(RowError::Invalid {
                 column,
-                code: FieldCode::InvalidValue
+                code: FieldCode::NotIncluded
             })
         );
     }

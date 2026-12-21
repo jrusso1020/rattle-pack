@@ -20,7 +20,7 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 - Declare `Book("books")` to use the public schema or `Book("catalog", "books")` for a specific schema. Column names default to field names. [Dispatch](../examples/dispatch/src/store.rs) uses `pub project: Id => "project_id"` to keep its record field independent of the database name.
 - Use `Id` for positive identities, `i64` for signed integers, `bool` for booleans and `Text(128)` for nonblank printable ASCII up to 128 bytes. `Text(5, valid_status)` also calls an application predicate taking `&Text`. Rejection reports the zero-based column and `InvalidValue`.
 - Wrap the type in `Option` for nullable columns. For example, `Option<Text>(128)` accepts SQL NULL and still validates every present subtitle. Equality and range filters take the underlying value. Use `query.is_null(&Book::subtitle()?)?` for missing values or `query.is_not_null(&Book::subtitle()?)?` for present ones. These predicates consume no parameter slots.
-- `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select`, `insert`, `update` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
+- `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select`, `insert`, `update`, `delete`, `edit` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
 - `Book::COLUMNS` lists source names in decoder order. Match that order in hand-written SELECT and RETURNING lists. Records check exact row width and values, but same-type swaps in raw SQL can go undetected. Implement `Model` directly for custom decoding.
 
 The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body and version from a table that also has a timestamp. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
@@ -50,6 +50,123 @@ Use `Database` for a single write. For a note and its revision, use `db.transact
 - `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
+
+## One-to-one and optional relationships
+
+The [lending example](../crates/db/examples/lending.rs) is a standalone program. Run `scripts/showcase lending` from the repository root. Its members can have one library card and borrow many books. An available book has no holder.
+
+```text
+associations! {
+    pub has_one Member::card(id) => Card::owner(member);
+    pub has_many Member::books(id) => Book::borrower(holder?);
+}
+```
+
+Declare the parent's key as `Id`. The child field is `Id` by default. Use `holder?` for an `Option<Id>` field, even when mapped to a database column such as `holder_id`. Use `has_many` explicitly when updating earlier preview code.
+
+- Back `has_one` with a unique foreign key. `db.child` returns `Option<Card>`. `db.child_per_parent` returns one optional slot for each member in input order. Both override the SELECT limit with the number of requested parents plus one. Multiple matches return `PreloadError::MultipleChildren` even when the supplied limit was one.
+- `db.parents(&Book::borrower()?, &books, Member::select(page)?)` stores each member once. For an optional relationship, each `child_to_parent` slot is `Some(index)` into the parent rows or `None` for SQL NULL. A batch of unborrowed books issues no query. A present key without a corresponding parent remains an error. Required relationships still return plain indexes.
+
+## Many-to-many reads
+
+[Declare a join model](../crates/db/examples/lending.rs) with a required key to each endpoint and a composite primary key. The model owns its own data. In the lending program, removing one reading-list entry leaves the member and book untouched.
+
+```text
+let list = Member::readings()?.through(Reading::book()?);
+let books = db.through(&list, &members, order, Book::select(page)?)?;
+let selected = books.get(member.id);
+```
+
+Here `order` is a `Select<Reading>`. Filter and order this shared page of links explicitly. The second query fetches each distinct book once. `get` returns borrowed books in first-link order, an empty vector for a member without matches, or None for an unrequested member. `targets()` exposes the distinct rows in target-query order. For the inverse, use `Book::readings()?.through(Reading::member()?)`.
+
+There are at most two SELECTs. Empty parent sets skip both. Empty link results skip the target query. These independent reads do not share a snapshot. Each query has 15 filter bindings available, including its own filters. Limit the number of distinct keys accordingly and allow space for all targets. A missing target, including one removed by a target filter, fails the load. Page limits apply to the entire batch.
+
+## Scoped deletes
+
+```text
+let remove = Book::delete(Book::id()?, &book.id)?
+    .filter(Book::holder()?, &member.id)?
+    .optimistic_lock(Book::version()?, book.version)?;
+let deleted = db.delete(remove)?;
+```
+
+Choose a unique scope and supply all ownership conditions explicitly. A delete has no unfiltered constructor or assignments. The lock compares the version without incrementing it. A match returns the removed model via RETURNING. A missing row, wrong holder or stale version returns None. No automatic cascades or retries run in the library. Database foreign keys still apply. A second returned row aborts the connection and its transaction. Use `tx.delete` to compose the operation with other changes and propagate errors from the callback.
+
+## Field rules
+
+Run `cargo run --offline -p pack_db --example models` to try the [loan form](../crates/db/examples/models.rs). The same rules run when casting inputs, assigning values through generated columns and decoding records, including RETURNING.
+
+```text
+use pack_db::validate::{format, inclusion, range};
+use pack_db::{model, Text};
+
+model! {
+    pub struct Loan("loans") {
+        #[validate(format("card_number", |s| s.len() == 6 && s.iter().all(u8::is_ascii_digit)))]
+        pub card: Text(6),
+        #[validate(range(1..=28))]
+        pub days: i64,
+        #[validate(inclusion(&["desk", "locker"]))]
+        pub pickup: Text(6),
+    }
+}
+```
+
+Scalar parsing and text bounds run first. Stack rules in declaration order. The first failure for each field wins. An omitted optional input or a SQL NULL on an optional field skips these checks. For a custom rule, pass a function accepting a reference to the present value and returning `Result<(), FieldCode>`. Keep it deterministic. Adding a stricter rule can make existing rows unreadable, so check stored values first.
+
+| Rule | Error key | Translation data |
+| --- | --- | --- |
+| `format` checks all printable ASCII bytes with a supplied predicate | `invalid_format` | Static rule name |
+| `range` checks an inclusive signed integer interval | `out_of_range` | Configured minimum and maximum |
+| `inclusion` checks an exact case-sensitive text match | `not_included` | Use the field to select a message |
+
+Use `error.field` and `error.code.key()` to look up a message in the application. Match on `FieldCode::OutOfRange { min, max }` to interpolate bounds. The built-in errors do not contain the rejected input. Callers with exhaustive matches on earlier preview versions must handle the three new variants. [Dispatch](../examples/dispatch/src/output.rs) keeps its public `invalid_value` response for an unknown status or priority.
+
+These rules apply to generated model columns. Cast external filter values before building a SELECT. Keep database constraints in the migration so other writers observe the same invariants.
+
+## Casting and database errors
+
+Keep HTTP decoding in the application. Pass the decoded key/value pairs to `cast!`. The field list is the complete allowlist for that operation. For example, [Dispatch](../examples/dispatch/src/input.rs) constructs its write input with the following expression.
+
+```text
+cast!(Ticket { title, priority }, &fields(body)? => NewTicket { title, priority })
+```
+
+The result is a `Changeset<NewTicket>`. All listed fields are required, including any nullable model fields listed here. Unknown keys return a generic form error. Repeating a known key returns a field error. Only model field names are accepted, even when the underlying database column has a different name. Once the keys pass, scalar and domain errors accumulate in declaration order. The expression on the right runs only on success. It receives typed values.
+
+For a raw body, [Notes](../examples/notes/src/model.rs) uses `Note::body()?.cast(bytes)`. For optional input, `Params::new` takes decoded pairs and permitted names. `params.optional(Ticket::status()?)` returns None for omission and an error for an invalid present value. The application decides how to handle a missing field. Use `set_null` explicitly when clearing a column.
+
+Validation cannot prevent two sessions choosing the same name. Declare the exact unique rule on the insert and let PostgreSQL decide.
+
+```text
+let create = Project::insert()?
+    .set(Project::name()?, &name)?
+    .constraint(ConstraintKind::Unique, Project::name()?, "projects_name_key")?;
+let project = tx.insert(create)?;
+```
+
+A matching immediate rejection becomes `WriteError::Field` with the model field and `FieldCode::Constraint(kind)`. Propagate the error to roll back. With the automatic transaction, look for `TransactionError::Operation(WriteError::Field(error))`. [Dispatch](../examples/dispatch/src/store.rs) returns a 409 for a taken name. A foreign key, check or exclusion rule uses the same API. Run `scripts/showcase constraints` for a [standalone consumer](../crates/db/examples/constraints.rs) with all four cases.
+
+The adapter matches the SQLSTATE category, schema, table and exact constraint name. Use the same lowercase identifier grammar as the model, with up to 64 distinct named rules per write. Unknown, mismatched and missing metadata stays an adapter failure. Deferred failures at commit stay commit errors. Handle rollback and commit errors separately. `on_conflict_do_nothing` suppresses a targeted rejection, so a skipped insert still returns None. Keep server text, object names and submitted values out of public responses.
+
+## Tracking edits to a loaded record
+
+A [tracked edit](../crates/db/model/src/write.rs) compares assignments with the original typed values. Pass a unique key from the record. No additional SELECT runs. For a record with a version column, include an optimistic lock.
+
+```text
+let edit = ticket.edit(Ticket::id()?)?
+    .optimistic_lock(Ticket::version()?)?
+    .set(Ticket::title()?, &new_title)?;
+
+if let Some(update) = edit.into_update() {
+    let changed = db.update(update.filter(Ticket::project()?, &project_id)?)?;
+    // A missing row or mismatched project or version returns None.
+}
+```
+
+Use `edit.has_changes()` or `edit.changed(&Ticket::title()?)` before consuming the edit. Assigning the original value removes a pending change. Clearing an originally absent optional value with `set_null` also removes it. The editor protects the scope key and any enabled version field. Manual columns need `read_with` to read the original field.
+
+`edit.into_update()` returns None if nothing changed. That avoids the write and version bump. It does not establish whether the stored row is current. Use the [explicit scoped update](#typed-writes-and-associations) for a request that must check its expected version against the database even if its value is unchanged. The [book consumer](../crates/db/examples/migrations.rs) exercises both paths.
 
 ## From one record to a project board
 
@@ -143,6 +260,6 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 
 ## Further work
 
-Map named constraints to model fields and test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
+Test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
 
-For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. A server-side database failure returns a generic response. No SQL, request bodies or driver errors should enter application logs.
+For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.

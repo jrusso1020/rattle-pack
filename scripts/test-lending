@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# The native example owns the schema and exercises the public database API.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase lending; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/lending"
+docker exec "$client" /tmp/lending
+[[ $(sql -Atc 'SELECT id FROM members ORDER BY id') == $'1\n2' ]]
+[[ $(sql -Atc 'SELECT member_id FROM cards') == 1 ]]
+[[ $(sql -Atc 'SELECT id, holder_id, version FROM books ORDER BY id') == $'1|1|1\n2||1' ]]
+[[ $(sql -Atc 'SELECT member_id, book_id FROM reading_list ORDER BY member_id') == $'1|2\n2|1' ]]
+echo 'Independent SQL confirmed both members, one card, two list entries and two surviving books.'

@@ -172,3 +172,173 @@ fn assignments_and_conditions_share_the_binding_budget() -> Result<(), BuildErro
     assert_eq!(change.statement().err(), Some(BuildError::TooManyBindings));
     Ok(())
 }
+
+#[test]
+fn constraint_declarations_are_unambiguous_and_keep_the_statement_intact() -> Result<(), BuildError>
+{
+    use super::ConstraintKind;
+    let rule = ConstraintKind::ForeignKey;
+    let id = Id::new(3).unwrap();
+    let insert = || Child::insert()?.set(Child::parent()?, &id);
+    let plain = insert()?.statement()?;
+    let mapped = insert()?
+        .constraint(rule, Child::parent()?, "fk_child")?
+        .statement()?;
+    assert_eq!(plain.sql(), mapped.sql());
+    assert_eq!(plain.bindings(), mapped.bindings());
+    assert_eq!(
+        insert()?
+            .constraint(rule, Child::parent()?, "bad name")
+            .err(),
+        Some(BuildError::InvalidIdentifier)
+    );
+    assert_eq!(
+        insert()?
+            .constraint(rule, Column::<Child, Id>::new("other")?, "fk_child")
+            .err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!(
+        insert()?
+            .constraint(rule, Child::parent()?, "fk_child")?
+            .constraint(rule, Child::id()?, "fk_child")
+            .err(),
+        Some(BuildError::DuplicateConstraint)
+    );
+    Ok(())
+}
+
+fn original() -> Child {
+    Child {
+        id: Id::new(4).unwrap(),
+        parent: Id::new(7).unwrap(),
+        title: Text::parse(b"original", 24).unwrap(),
+        memo: None,
+        version: Id::new(3).unwrap(),
+    }
+}
+
+#[test]
+fn edits_compare_with_snapshot_and_drop_reverted_values() -> Result<(), BuildError> {
+    let mut record = original();
+    let draft = Text::parse(b"draft", 24).unwrap();
+    let edit = record
+        .edit(Child::id()?)?
+        .optimistic_lock(Child::version()?)?
+        .set(Child::title()?, &draft)?
+        .set(Child::memo()?, &draft)?;
+    assert!(edit.has_changes());
+    assert!(edit.changed(&Child::title()?));
+    let edit = edit
+        .set(Child::title()?, &record.title)?
+        .set_null(Child::memo()?)?;
+    assert!(!edit.has_changes());
+    assert!(edit.into_update().is_none());
+
+    record.memo = Some(draft.clone());
+    let edit = record
+        .edit(Child::id()?)?
+        .set(Child::title()?, &draft)?
+        .set(Child::title()?, &Text::parse(b"final", 24).unwrap())?
+        .set_null(Child::memo()?)?
+        .optimistic_lock(Child::version()?)?;
+    assert!(!edit.changed(&Child::parent()?));
+    let statement = edit.into_update().unwrap().statement()?;
+    assert_eq!(
+        statement.sql(),
+        r#"UPDATE "records"."children" SET "title" = $1, "memo" = $2, "version" = "version" + 1 WHERE "id" = $3 AND "version" = $4 RETURNING "id", "parent_id", "title", "memo", "version""#
+    );
+    assert_eq!(
+        statement.bindings(),
+        [
+            Some(b"final".to_vec()),
+            None,
+            Some(b"4".to_vec()),
+            Some(b"3".to_vec())
+        ]
+    );
+    assert_eq!(record.title.as_bytes(), b"original");
+    assert_eq!(record.memo, Some(draft));
+    Ok(())
+}
+
+#[test]
+fn edited_records_reject_unreadable_keys_and_protected_assignments() -> Result<(), BuildError> {
+    let record = original();
+    let edit = || record.edit(Child::id()?);
+    assert_eq!(record.edit(Child::memo()?).err(), Some(BuildError::NullKey));
+    assert_eq!(
+        record.edit(Column::<Child, Id>::new("id")?).err(),
+        Some(BuildError::MissingReader)
+    );
+    assert_eq!(
+        edit()?.set(Child::id()?, &record.parent).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        edit()?
+            .set(Child::version()?, &record.parent)?
+            .optimistic_lock(Child::version()?)
+            .err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        edit()?
+            .optimistic_lock(Child::version()?)?
+            .set(Child::version()?, &record.parent)
+            .err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        edit()?.set_null(Child::title()?).err(),
+        Some(BuildError::NotNullable)
+    );
+    assert_eq!(
+        edit()?
+            .set(Child::title()?, &Text::parse(b"invalid", 24).unwrap())
+            .err(),
+        Some(BuildError::InvalidValue {
+            column: "title",
+            code: FieldCode::InvalidValue
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn deletes_bind_the_entire_scope_and_preserve_the_removed_version() -> Result<(), BuildError> {
+    let record = original();
+    let delete = || Child::delete(Child::id()?, &record.id);
+    let stmt = delete()?
+        .filter(Child::parent()?, &record.parent)?
+        .optimistic_lock(Child::version()?, record.version)?
+        .statement()?;
+    assert_eq!(
+        stmt.sql(),
+        r#"DELETE FROM "records"."children" WHERE "id" = $1 AND "parent_id" = $2 AND "version" = $3 RETURNING "id", "parent_id", "title", "memo", "version""#
+    );
+    assert_eq!(
+        stmt.bindings(),
+        [
+            Some(b"4".to_vec()),
+            Some(b"7".to_vec()),
+            Some(b"3".to_vec())
+        ]
+    );
+    assert_eq!(
+        delete()?.filter(Child::id()?, &record.id).err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        delete()?.filter(Column::new("missing")?, &record.id).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!(
+        delete()?
+            .optimistic_lock(Child::version()?, record.version)?
+            .optimistic_lock(Child::parent()?, record.parent)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    Ok(())
+}

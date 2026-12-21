@@ -11,7 +11,11 @@ The library uses only the Rattle or Rust standard library.
   punctuation and leading or trailing spaces. Its byte limit is chosen by
   the caller. Empty, oversized, nonprintable and all-space fields get distinct
   validation codes.
+- [Field rules](src/validate.rs) validate allowed text values, named formats and signed integer ranges. Use [the model guide](../../../docs/database.md#field-rules) for error keys and translation.
 - `Changeset<T>` is a validated application write or a list of field errors.
+  [Cast decoded inputs](src/changeset.rs) with `cast!` for required fields or
+  `Params` for optional values. A model column supplies the type and validation.
+  [Typed writes](src/write.rs) can map immediate constraint errors to model fields.
   Use a write type that contains just the fields the caller can set.
 - `Row` checks the expected field count. Its getters distinguish a missing
   column, SQL NULL, empty bytes and values that cannot form the requested type.
@@ -64,6 +68,11 @@ projection allowlist but leaves schema correspondence to application code.
 `Row::i64` parses canonical signed decimal text. `Row::boolean` recognizes
 `t/f`, `true/false` and `1/0`.
 
+- Declare both directions with `associations!` and the explicit `has_one` or
+  `has_many` keyword. A trailing `?` on the foreign key selects `Option<Id>`.
+  [Lending](../examples/lending.rs) exercises all three cardinalities.
+- `HasOne::preload_many` returns an optional child per parent. Its query
+  fetches at most the number of parents plus one to detect multiple matches.
 - `HasMany::preload` scopes a bounded child page to one parent.
   `preload_many` uses a single IN query for a group of distinct parents
   and returns parent-ordered groups. Its limit applies to the full child
@@ -71,7 +80,11 @@ projection allowlist but leaves schema correspondence to application code.
 - `BelongsTo::preload_many` loads each distinct required parent once and
   returns the parent rows plus a zero-based parent index per child. It
   rejects missing, duplicate or unrelated parent rows. Both batched
-  operations skip the adapter for empty inputs.
+  operations skip the adapter for empty inputs. An optional key produces
+  an `Option<usize>` per child. NULL consumes no binding or parent row.
+- `HasMany::through` follows a required key on the join record. Its
+  `preload_many` performs at most two queries and shares target rows.
+  Link order determines the first occurrence of each target within a group.
 - Association loads validate every returned key using the model accessors
   supplied at declaration time. `BelongsTo` accepts up to 64 children. Both
   directions reserve one filter binding per distinct parent, within the

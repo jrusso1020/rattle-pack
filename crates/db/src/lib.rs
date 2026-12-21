@@ -37,17 +37,59 @@
 //! model! { pub struct Author("authors") { pub id: Id } }
 //! let _ = Book::update(Author::id().unwrap(), &Id::new(1).unwrap());
 //! ```
+//!
+//! A deletion requires its own model's key and accepts no assignments.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let _ = Book::delete(Author::id().unwrap(), &Id::new(1).unwrap());
+//! ```
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{model, Id};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! let id = Id::new(1).unwrap();
+//! let delete = Book::delete(Book::id().unwrap(), &id).unwrap();
+//! let _ = delete.set(Book::id().unwrap(), &id);
+//! ```
+//!
+//! The optional marker must agree with the model declaration.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Member("members") { pub id: Id } }
+//! model! { pub struct Book("books") { pub holder: Option<Id> } }
+//! associations! { pub has_many Member::books(id) => Book::reader(holder); }
+//! ```
+//!
+//! A numeric rule cannot validate a text field.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, validate, Text};
+//! model! {
+//!     pub struct Book("books") {
+//!         #[validate(validate::range(1..=5))]
+//!         pub title: Text(128),
+//!     }
+//! }
+//! ```
 pub mod postgres;
 
 pub use pack_model::database::{Database, Session, TransactionError};
 pub use pack_model::{
-    associations, migration, model, schema, BelongsTo, BindValue, BuildError, Changeset, Column,
-    Dialect, FetchError, FieldCode, FieldError, HasMany, Id, Insert, Loaded, LoadedParents,
-    Migration, Model, Order, PageLimit, Param, PreloadError, Query, RawRow, RawRows, Row, RowError,
-    Select, Table, Text, Update, WriteError, WriteResult, WriteSession, WriteStatement,
+    associations, cast, migration, model, schema, validate, BelongsTo, BindValue, BuildError,
+    CastValue, Changeset, Column, ConstraintKind, Delete, Dialect, Edit, FetchError, FieldCode,
+    FieldError, ForeignKey, HasMany, HasOne, Id, Insert, Loaded, LoadedParents, LoadedThrough,
+    Migration, Model, Order, PageLimit, Param, Params, PreloadError, Query, RawRow, RawRows, Row,
+    RowError, Select, Table, Text, Through, Update, WriteError, WriteResult, WriteSession,
+    WriteStatement,
 };
 pub use postgres::{Postgres, PostgresSchema};
 
+#[cfg(test)]
+mod association_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

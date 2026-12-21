@@ -49,6 +49,10 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 ### Building a database-backed service
 
+Run `scripts/showcase lending` to [load members, cards and reading lists](crates/db/examples/lending.rs), remove one membership and reject a stale book deletion.
+
+Run `scripts/showcase constraints` to see [named constraint errors](crates/db/examples/constraints.rs) and check booking conflicts on PostgreSQL.
+
 Run `scripts/showcase migrations` to [inspect and apply migrations](docs/database.md#schema-migrations), preserve existing records during an upgrade and recover from failed DDL. [Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same public API.
 
 Add [pack_db](crates/db) as the only database dependency. Declare [a typed model](crates/db/examples/models.rs), start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. See the [PostgreSQL feature checklist](docs/database-roadmap.md) for supported operations and gaps. [How to add another driver](docs/database.md#adding-a-driver).
