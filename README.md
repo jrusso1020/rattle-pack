@@ -42,7 +42,7 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 | Library | What it gives you | Smallest example |
 | --- | --- | --- |
 | [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
-| [pack_db](crates/db) | Typed models, queries, associations, migrations and PostgreSQL transactions | [Define a schema offline](crates/db#try-a-schema) |
+| [pack_db](crates/db) | Typed models, queries, writes, associations, migrations and PostgreSQL transactions | [Define a schema offline](crates/db#try-a-schema) |
 | [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
 | [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
@@ -51,7 +51,7 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 Run `scripts/showcase migrations` to [inspect and apply migrations](docs/database.md#schema-migrations), preserve existing records during an upgrade and recover from failed DDL. [Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same public API.
 
-Add [pack_db](crates/db) as the only database dependency. Declare [a typed model](crates/db/examples/models.rs), start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. PostgreSQL is the first driver. [How to add another](docs/database.md#adding-a-driver).
+Add [pack_db](crates/db) as the only database dependency. Declare [a typed model](crates/db/examples/models.rs), start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. See the [PostgreSQL feature checklist](docs/database-roadmap.md) for supported operations and gaps. [How to add another driver](docs/database.md#adding-a-driver).
 
 ## Write a property
 

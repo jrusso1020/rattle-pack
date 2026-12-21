@@ -48,7 +48,7 @@ def response(reader, expected, head_only=False):
         raise AssertionError("response exceeded the expected header count")
 
     length = headers[b"content-length"]
-    assert length.isdigit() and int(length) <= 1024, length
+    assert length.isdigit() and int(length) <= 10 * (19 + 1 + 256 + 1), length
     assert headers[b"x-content-type-options"] == b"nosniff", headers
     assert headers[b"content-type"] in (
         b"application/octet-stream",
@@ -193,12 +193,49 @@ def check_healthy():
     print("HTTP note service passed loopback acceptance checks.")
 
 
+def check_revisions():
+    target = b"/notes/2?version=1"
+    body = b"Ada's second draft; $1"
+    call(b"PUT", b"/notes/999?version=1", 404, body)
+    call(b"PUT", b"/notes/2?version=01", 400, body)
+    call(b"PUT", target, 400, b"   ")
+    assert call(b"PUT", target, 200, body) == b"2"
+    call(b"PUT", target, 409, b"stale")
+    assert call(b"GET", b"/notes/2", 200) == body
+    assert call(b"GET", b"/notes/2/revisions", 200) == b"2 " + body + b"\n1 " + SECOND_NOTE + b"\n"
+    assert call(b"GET", b"/notes/1/revisions", 200) == b"1 " + FIRST_NOTE + b"\n"
+    call(b"GET", b"/notes/999/revisions", 404)
+
+    # A full page of maximum-length edits must be bounded, ordered and scoped.
+    entries = []
+    for version in range(3, 13):
+        target = f"/notes/2?version={version - 1}".encode()
+        body = str(version).encode().ljust(256, b"x")
+        assert call(b"PUT", target, 200, body) == str(version).encode()
+        entries.insert(0, str(version).encode() + b" " + body + b"\n")
+    expected = b"".join(entries)
+    assert call(b"GET", b"/notes/2/revisions", 200) == expected
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", b"/notes/2/revisions", close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == len(expected)
+        expect_closed(reader)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-db", action="store_true")
     parser.add_argument("--rewritten-note", action="store_true")
+    parser.add_argument("--failed-edit", action="store_true")
+    parser.add_argument("--revisions", action="store_true")
     args = parser.parse_args()
-    if args.rewritten_note:
+    if args.failed_edit:
+        call(b"PUT", b"/notes/2?version=1", 500, b"uncommitted")
+        assert call(b"GET", b"/notes/2", 200) == SECOND_NOTE
+        assert call(b"GET", b"/notes/2/revisions", 200) == b"1 " + SECOND_NOTE + b"\n"
+    elif args.revisions:
+        check_revisions()
+    elif args.rewritten_note:
         call(b"POST", b"/notes", 500, b"original")
         assert call(b"GET", b"/notes/1", 200) == FIRST_NOTE
     elif args.offline_db:

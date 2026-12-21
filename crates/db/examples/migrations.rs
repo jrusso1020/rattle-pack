@@ -1,61 +1,73 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_db::migration::MigrationError;
-use pack_db::schema::{Change, Column as SchemaColumn, Kind, Text as SchemaText};
-use pack_db::Postgres;
-use pack_db::PostgresSchema;
-use pack_db::{Column, Id, Migration, Model, PageLimit, Row, RowError, Select, Table, Text};
-use pack_db::{Database, Session, TransactionError};
+use pack_db::postgres::Error;
+use pack_db::schema::{Change, Column, Kind, Text as SqlText};
+use pack_db::{
+    model, Database, Id, Migration, PageLimit, Postgres, PostgresSchema, Text, TransactionError,
+    WriteError,
+};
 
-struct Book {
-    id: Id,
-    title: Text,
-    author: Option<Vec<u8>>,
-}
-
-impl Model for Book {
-    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
-        let row = Row::new(fields, 3)?;
-        Ok(Self {
-            id: row.id(0)?,
-            title: row.text(1, 64)?,
-            author: row.optional(2)?.map(|bytes| bytes.to_vec()),
-        })
+model! {
+    pub struct Original("books") {
+        pub id: Id,
+        pub title: Text(128),
     }
 }
 
-fn check_authors(db: &Postgres<'_>) {
-    let mut tx = db.begin().unwrap();
-    tx.query(
-        "INSERT INTO public.books VALUES (2, $1, NULL)",
-        &[b"Anonymous"],
-        0,
-    )
-    .unwrap();
-    let books = || {
-        Select::<Book>::new(
-            Table::new("public", "books", &["id", "title", "author"]).unwrap(),
-            PageLimit::new(2).unwrap(),
-        )
-    };
-    let author = Column::<Book, Text>::new("author").unwrap();
-    let mut credited = books();
-    credited.is_not_null(&author).unwrap();
-    let rows = tx.all(credited).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id.get(), 1);
-    assert_eq!(rows[0].title.as_bytes(), b"Ada's book");
-    assert_eq!(
-        rows[0].author.as_deref(),
-        Some(b"Unknown; anonymous".as_slice())
-    );
+model! {
+    pub struct Book("books") {
+        pub id: Id,
+        pub title: Text(128),
+        pub author: Option<Text>(64),
+    }
+}
 
-    let mut anonymous = books();
-    anonymous.is_null(&author).unwrap();
-    let rows = tx.all(anonymous).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id.get(), 2);
-    assert!(rows[0].author.is_none());
-    tx.rollback().unwrap();
+fn exercise_writes(db: &Postgres<'_>, title: &Text) {
+    let first = Id::new(1).unwrap();
+    let second = Id::new(2).unwrap();
+    let insert = Book::insert()
+        .unwrap()
+        .set(Book::id().unwrap(), &second)
+        .unwrap()
+        .set(Book::title().unwrap(), title)
+        .unwrap()
+        .set_null(Book::author().unwrap())
+        .unwrap();
+    assert!(db.insert(insert).unwrap().unwrap().author.is_none());
+
+    let author = Text::parse(b"Ada's name; $2", 64).unwrap();
+    let update = Book::update(Book::id().unwrap(), &second)
+        .unwrap()
+        .set(Book::author().unwrap(), &author)
+        .unwrap();
+    assert_eq!(db.update(update).unwrap().unwrap().author, Some(author));
+
+    // The scope is deliberately non-unique. Neither edit may survive.
+    let broad = Book::update(Book::title().unwrap(), title)
+        .unwrap()
+        .set_null(Book::author().unwrap())
+        .unwrap();
+    assert!(matches!(
+        db.update(broad),
+        Err(TransactionError::Rollback {
+            operation: WriteError::Adapter(Error::TooManyRows),
+            ..
+        })
+    ));
+    let mut credited = Book::select(PageLimit::new(2).unwrap()).unwrap();
+    credited.is_not_null(&Book::author().unwrap()).unwrap();
+    assert_eq!(db.all(credited).unwrap().len(), 2);
+    let clear = Book::update(Book::id().unwrap(), &first)
+        .unwrap()
+        .set_null(Book::author().unwrap())
+        .unwrap();
+    assert!(db.update(clear).unwrap().unwrap().author.is_none());
+    let mut anonymous = Book::select(PageLimit::new(2).unwrap()).unwrap();
+    anonymous.is_null(&Book::author().unwrap()).unwrap();
+    assert_eq!(db.optional(anonymous).unwrap().unwrap().id, first);
+    println!(
+        "Bound edits and explicit NULL passed. Too many returned rows aborted the transaction."
+    );
 }
 
 fn main() {
@@ -89,19 +101,29 @@ fn main() {
         return;
     }
     assert_eq!(install.pending().len(), 1);
-    db.transaction(|tx| {
-        tx.query(
-            "INSERT INTO public.books VALUES (1, $1)",
-            &[b"Ada's book"],
-            0,
-        )
-    })
-    .unwrap();
+    let title = Text::parse(b"Ada's book", 128).unwrap();
+    let insert = Original::insert()
+        .unwrap()
+        .set(Original::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap()
+        .set(Original::title().unwrap(), &title)
+        .unwrap();
+    assert_eq!(db.insert(insert).unwrap().unwrap().title, title);
     let upgrade = db.migrate(&changes).unwrap();
     assert_eq!(upgrade.applied().len(), 1);
-    check_authors(&db);
+    let rows = db
+        .select(
+            "SELECT title, author FROM public.books WHERE id = 1",
+            &[],
+            1,
+        )
+        .unwrap();
+    assert!(rows[0][0].as_deref() == Some(b"Ada's book".as_slice()));
+    assert!(rows[0][1].as_deref() == Some(b"Unknown; anonymous".as_slice()));
     assert_eq!(db.migrate(&changes).unwrap().applied().len(), 0);
     println!("Preserved the original book through version 2. Repeat applied zero changes.");
+
+    exercise_writes(&db, &title);
 
     // The first new version and the first statement of the next version
     // must both roll back when the final statement fails.
@@ -119,12 +141,9 @@ fn main() {
         &[
             Change::AddColumn(
                 "books",
-                SchemaColumn::new("partial_change", Kind::Boolean(Some(false))),
+                Column::new("partial_change", Kind::Boolean(Some(false))),
             ),
-            Change::AddColumn(
-                "books",
-                SchemaColumn::new("title", SchemaText::new()).nullable(),
-            ),
+            Change::AddColumn("books", Column::new("title", SqlText::new()).nullable()),
         ],
     )
     .unwrap();

@@ -111,6 +111,25 @@ impl Transaction {
         self.run(&request, max_rows)
     }
 
+    /// Execute one trusted generated insert or scoped update with RETURNING.
+    /// Only the renderer supplies SQL. Values travel in separate Bind fields.
+    /// A second returned row closes the session and aborts its transaction.
+    pub fn write_returning(
+        &mut self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+    ) -> Result<Vec<Row>, Error> {
+        if self.failed {
+            return Err(Error::TransactionAborted);
+        }
+        let insert = sql.starts_with("INSERT INTO ");
+        let update = sql.starts_with("UPDATE ") && sql.contains(" WHERE ");
+        if !(insert || update) || sql.contains(';') || !sql.contains(" RETURNING ") {
+            return Err(Error::InvalidInput);
+        }
+        self.run(&super::prepare_nullable(sql, params)?, 1)
+    }
+
     /// Like query_many, with None for SQL NULL.
     pub fn query_nullable(
         &mut self,

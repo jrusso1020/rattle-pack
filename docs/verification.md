@@ -53,7 +53,7 @@ The hash pins the release file. The publisher supplies the compiler and the prec
 
 Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include the parameter example, Notes and Dispatch against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker. The equivalent commands for Dispatch are `scripts/rattle dispatch /tmp/dispatch` and `scripts/dispatch /tmp/dispatch`.
 
-The [migration contract](../crates/db/model/src/verified.rt) checks the number of pending steps for a forward target and refusal of backward or out-of-range targets. Rust tests cover model expansion, projection order, schema validation and SQL rendering. The Notes and Dispatch showcases check the installed SQL against the original files. Manifest identity, locks, SQL execution, version history and rollback are tested at runtime. Run `scripts/showcase migrations` for a native consumer against disposable PostgreSQL.
+The [migration contract](../crates/db/model/src/verified.rt) checks the number of pending steps for a forward target and refusal of backward or out-of-range targets. Rust tests cover model expansion, projection order, association declarations, bound writes, schema validation and SQL rendering. The Notes and Dispatch showcases check the installed SQL against the original files. Optimistic locking, manifest identity, locks, SQL execution, version history and rollback are tested at runtime. Run `scripts/showcase migrations` for a native consumer against disposable PostgreSQL.
 
 ## Negative proof test
 

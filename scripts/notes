@@ -22,22 +22,34 @@ notes_binary="$tmp/notes"
   docker cp "$notes_binary" "$client:/tmp/migrator"
   docker exec "$client" /tmp/migrator --migrate-to 1
   sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
-  docker exec "$client" /tmp/migrator --migrate
+  docker exec "$client" /tmp/migrator --migrate-to 2
   state=$(sql -Atc "SELECT id, body, created_at IS NOT NULL FROM public.notes ORDER BY id")
   [[ $state == $'1|original note|t\n2|second note|t' ]]
   [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2}' ]]
-  echo 'Upgrade preserved both notes and populated their timestamps.'
+  docker exec "$client" /tmp/migrator --migrate
+  [[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
+    ON n.id = r.note_id AND n.body = r.body AND n.version = r.version
+    WHERE n.version = 1") == 2 ]]
+  echo 'Upgrade preserved both notes, populated their timestamps and backfilled their histories.'
 )
 
 start_database
 migrate_app "$tmp/notes"
-# The native renderer must preserve the exact pre-DSL ledger, including newlines.
+# The native renderer must preserve the exact migration ledger, including newlines.
 sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 1' |
   cmp - <(cat examples/notes/src/migrations/001_notes.sql; echo)
 sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 2' |
   cmp - <(cat examples/notes/src/migrations/002_created_at.sql; echo)
+sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 3' |
+  cmp - <(cat examples/notes/src/migrations/003_revisions.sql; echo)
 schema_ok=$(sql -At <<'SQL'
 SELECT has_column_privilege('pack_app', 'public.notes', 'body', 'INSERT')
+  AND has_column_privilege('pack_app', 'public.notes', 'body', 'UPDATE')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'id', 'UPDATE')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'created_at', 'UPDATE')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'version', 'INSERT')
+  AND NOT has_table_privilege('pack_app', 'public.note_revisions', 'UPDATE')
+  AND NOT has_table_privilege('pack_app', 'public.note_revisions', 'DELETE')
   AND NOT has_column_privilege('pack_app', 'public.notes', 'id', 'INSERT')
   AND NOT has_column_privilege('pack_app', 'public.notes', 'created_at', 'INSERT')
   AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'public'
@@ -72,6 +84,15 @@ if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
   docker exec "$client" /tmp/transaction
   [[ $(sql -At -c 'SELECT count(*) FROM public.notes') == 2 ]]
 fi
+# Roll back a valid edit if its new revision cannot be appended.
+sql -q -c 'REVOKE INSERT ON public.note_revisions FROM pack_app'
+docker exec -i "$client" python - --failed-edit <scripts/test-server.py
+sql -q -c 'GRANT INSERT ON public.note_revisions TO pack_app'
+docker exec -i "$client" python - --revisions <scripts/test-server.py
+[[ $(sql -Atc "SELECT count(*) FROM public.note_revisions") == 13 ]]
+[[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
+  ON n.id = r.note_id AND n.body = r.body AND n.version = r.version") == 2 ]]
+echo 'Typed edits, scoped revisions, conflicts and rollback verified.'
 # Change a valid value before RETURNING. A mismatch must abort the insert.
 sql -q <<'SQL'
 CREATE FUNCTION replace_body() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -22,15 +22,33 @@
 //! let mut query = Book::select(PageLimit::new(1).unwrap()).unwrap();
 //! query.eq(&Author::id().unwrap(), &Id::new(1).unwrap()).unwrap();
 //! ```
+//!
+//! [Insert] checks the value type. [Update] also checks the model of the scope.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(128) } }
+//! let _ = Book::insert().unwrap().set(Book::title().unwrap(), &Id::new(1).unwrap());
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let _ = Book::update(Author::id().unwrap(), &Id::new(1).unwrap());
+//! ```
 pub mod postgres;
 
 pub use pack_model::database::{Database, Session, TransactionError};
 pub use pack_model::{
-    migration, model, schema, BelongsTo, BindValue, BuildError, Changeset, Column, Dialect,
-    FetchError, FieldCode, FieldError, HasMany, Id, Loaded, LoadedParents, Migration, Model, Order,
-    PageLimit, Param, PreloadError, Query, RawRow, RawRows, Row, RowError, Select, Table, Text,
+    associations, migration, model, schema, BelongsTo, BindValue, BuildError, Changeset, Column,
+    Dialect, FetchError, FieldCode, FieldError, HasMany, Id, Insert, Loaded, LoadedParents,
+    Migration, Model, Order, PageLimit, Param, PreloadError, Query, RawRow, RawRows, Row, RowError,
+    Select, Table, Text, Update, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Postgres, PostgresSchema};
 
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod write_tests;

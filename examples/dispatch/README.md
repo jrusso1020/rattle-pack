@@ -11,7 +11,7 @@ scripts/showcase console
 
 Each command builds the server with proof checking, runs [Dispatch’s migration command](src/schema.rs) against an empty database and starts a Python standard-library client on private loopback. No host ports are published. Use synthetic data. The database disappears when the session ends. The client container has a 15-minute lifetime.
 
-The [three model declarations](src/store.rs) define record fields, decoder order and typed columns. Ticket and activity share the status predicate. The project and ticket foreign keys use source aliases in both queries and associations.
+The [three model declarations](src/store.rs) define record fields, decoder order and typed columns. Ticket and activity share the status predicate. The `associations!` declaration pairs `Project::tickets` with `Ticket::owner` and `Ticket::activities` with `Activity::parent`. Both directions use the mapped foreign key. `Ticket::insert` uses `set_from` so a missing project cannot consume a ticket identity.
 
 The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) with two references, a project index and a composite activity key. The [original SQL](src/migrations/001_dispatch.sql) pins the expected history. The command runs through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
 
@@ -57,7 +57,7 @@ The first move takes ticket 1 from version 2 to version 3. The repeated edit ret
 
 1. [client.py](client.py) sends a form body such as `version=2&status=done`. [main.rs](src/main.rs) feeds incoming chunks to [pack_http](../../crates/http) and hands one request at a time to the router.
 2. [input.rs](src/input.rs) accepts only the two writable fields. It rejects duplicate keys, invalid escapes, invalid IDs and unknown states. A [pack_db](../../crates/db) changeset carries typed values or field-level errors.
-3. [store.rs](src/store.rs) runs a typed query with separate parameter bindings on a [pack_db](../../crates/db) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
+3. [store.rs](src/store.rs) uses `Ticket::update` with `filter`, `optimistic_lock` and separate parameter bindings on a [pack_db](../../crates/db) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
 4. The application decodes the returned ticket, inserts a matching activity record, verifies the returned fields and commits. A failed operation rolls back. An uncertain commit returns a storage error. Read the current state before deciding whether to retry.
 5. [output.rs](src/output.rs) serializes printable ASCII fields as JSON. The export route wraps each event in a [pack_frame](../../crates/frame) message. The console independently decodes its four-byte big-endian length and prints the history.
 

@@ -9,7 +9,7 @@ The first vertical slice is a notes application. A new note accepts only a body.
 ## Storage contract
 
 1. Model a persisted note as a positive signed 64-bit identity and a body of 1–256 printable ASCII bytes. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
-2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
+2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
 3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. A fresh connection keeps a bad session from affecting later requests.
 4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
 
@@ -20,10 +20,36 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 - Declare `Book("books")` to use the public schema or `Book("catalog", "books")` for a specific schema. Column names default to field names. [Dispatch](../examples/dispatch/src/store.rs) uses `pub project: Id => "project_id"` to keep its record field independent of the database name.
 - Use `Id` for positive identities, `i64` for signed integers, `bool` for booleans and `Text(128)` for nonblank printable ASCII up to 128 bytes. `Text(5, valid_status)` also calls an application predicate taking `&Text`. Rejection reports the zero-based column and `InvalidValue`.
 - Wrap the type in `Option` for nullable columns. For example, `Option<Text>(128)` accepts SQL NULL and still validates every present subtitle. Equality and range filters take the underlying value. Use `query.is_null(&Book::subtitle()?)?` for missing values or `query.is_not_null(&Book::subtitle()?)?` for present ones. These predicates consume no parameter slots.
-- `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
+- `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select`, `insert`, `update` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
 - `Book::COLUMNS` lists source names in decoder order. Match that order in hand-written SELECT and RETURNING lists. Records check exact row width and values, but same-type swaps in raw SQL can go undetected. Implement `Model` directly for custom decoding.
 
-The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads only the ID and body from a table that also has a timestamp. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
+The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body and version from a table that also has a timestamp. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
+
+## Typed writes and associations
+
+[Notes](../examples/notes/src/model.rs) declares both directions of a relationship in one line.
+
+```text
+associations! { pub has_many Note::revisions(id) => Revision::owner(note); }
+```
+
+The arguments are required `Id` fields. The child field `note` maps to `note_id` in PostgreSQL. `Note::revisions()?` describes a `HasMany` relationship. Pass it to `db.children` or `db.children_many` with a bounded query. `Revision::owner()?` supplies the inverse `BelongsTo` for `db.parents`. No accessor opens a connection. Batched reads share a page limit across the result. The migration owns foreign keys and indexes.
+
+```text
+let create = Note::insert()?.set(Note::body()?, &body)?;
+let note = db.insert(create)?;
+let edit = Note::update(Note::id()?, &id)?
+    .optimistic_lock(Note::version()?, expected)?
+    .set(Note::body()?, &replacement)?;
+let changed = db.update(edit)?;
+```
+
+Use `Database` for a single write. For a note and its revision, use `db.transaction` with `WriteSession` in scope and call `tx.insert` or `tx.update`. Propagate every error out of the callback so decoding or business validation failures roll back both records. See [the full flow](../examples/notes/src/model.rs) for error conversion.
+
+- `set` binds the declared value type and applies the field's text length and predicate. Omit a field to use its database default on insert or leave it unchanged on update. Use `set_null` for an explicit NULL on a nullable field. Keep input allowlists in your application.
+- `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
+- Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
+- `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
 ## From one record to a project board
 
@@ -31,7 +57,7 @@ The [offline example](../crates/db/examples/models.rs) exercises these APIs. [No
 
 The [application store](../examples/dispatch/src/store.rs) owns the queries. It updates the matching version and inserts a history row before committing. The [schema](../examples/dispatch/src/migrations/001_dispatch.sql) rejects duplicate versions of the same ticket and restricts the service role to specific write columns. A fresh read distinguishes stale edits from missing records. The application never automatically repeats a write. Lists use keyset pagination and enforce the same ten-row limit in SQL and at the adapter boundary.
 
-These APIs validate parameter representations and decoded results at runtime. They do not type-check SQL against the database schema. The application is responsible for placeholder order, query semantics and permission checks.
+These APIs validate parameter representations and decoded results at runtime. They do not type-check SQL against the database schema. The application owns query semantics, permission checks and placeholder order in hand-written statements.
 
 ## Schema migrations
 
@@ -109,9 +135,9 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 ## Adding a driver
 
 1. Keep transport code independent of the model. Connect it through a driver module in `pack_db`. Implement [Database and Session](../crates/db/model/src/database.rs). Use [the PostgreSQL adapter](../crates/db/src/postgres.rs) as a reference. Keep application tables and model types in the consumer.
-2. Choose numbered placeholders with `Dialect`. The renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
+2. Choose numbered placeholders with `Dialect`. The SELECT renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
-4. Implement transaction reads and writes on one session. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
+4. Implement transaction reads and writes on one session. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. Add dialect-specific write rendering before enabling it on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
 5. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
 6. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 

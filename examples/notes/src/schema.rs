@@ -1,5 +1,5 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{Change, Column, Kind, SchemaError, Table, Text};
+use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text};
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
@@ -23,7 +23,30 @@ fn migrations() -> Result<Vec<Migration>, SchemaError> {
         PostgresSchema,
         &[Change::AddColumn("notes", timestamp)],
     )?;
-    Ok(vec![create, date])
+    let revision = Table::new("note_revisions")
+        .add("note_id", BigInt::new().references("notes", "id"))
+        .add("version", BigInt::new().positive())
+        .add("body", Text::new().printable(256))
+        .primary_key(&["note_id", "version"]);
+    let history = Migration::schema(
+        3,
+        "003_revisions.sql",
+        PostgresSchema,
+        &[
+            Change::AddColumn(
+                "notes",
+                Column::new("version", BigInt::new().positive().default_value(1)),
+            ),
+            Change::CreateTable(revision),
+            Change::Sql(
+                "INSERT INTO public.note_revisions (note_id, version, body)
+SELECT id, version, body FROM public.notes;
+GRANT UPDATE (body, version) ON public.notes TO pack_app;
+GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
+            ),
+        ],
+    )?;
+    Ok(vec![create, date, history])
 }
 
 pub enum Mode {
