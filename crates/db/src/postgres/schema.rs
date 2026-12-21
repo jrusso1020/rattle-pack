@@ -1,7 +1,7 @@
-//! PostgreSQL DDL for the public schema. Formatting is part of migration history.
+//! PostgreSQL DDL for explicitly qualified tables. Formatting is part of migration history.
 use pack_model::schema::{
-    ArrayType, Change, Column, IndexKey, IndexPredicate, Kind, RangeType, Schema, SchemaDialect,
-    SchemaError,
+    identifier, ArrayType, Change, Column, IndexKey, IndexPredicate, Kind, RangeType, Schema,
+    SchemaDialect, SchemaError,
 };
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
@@ -18,7 +18,7 @@ fn literal(value: &str) -> String {
     }
 }
 
-fn column(c: &Column) -> String {
+fn column(namespace: &str, c: &Column) -> String {
     let name = c.name;
     let ty = match c.kind {
         Kind::Identity => {
@@ -93,7 +93,7 @@ fn column(c: &Column) -> String {
                 sql.push_str(&format!(" DEFAULT {value}"));
             }
             if let Some((table, key)) = number.reference {
-                sql.push_str(&format!(" REFERENCES public.{table}({key})"));
+                sql.push_str(&format!(" REFERENCES {namespace}.{table}({key})"));
             }
             if number.positive {
                 sql.push_str(&format!(" CHECK ({name} > 0)"));
@@ -111,7 +111,7 @@ fn column(c: &Column) -> String {
                 sql.push_str(" DEFAULT gen_random_uuid()");
             }
             if let Some((table, key)) = value.reference {
-                sql.push_str(&format!(" REFERENCES public.{table}({key})"));
+                sql.push_str(&format!(" REFERENCES {namespace}.{table}({key})"));
             }
         }
         Kind::StatementTimestamp => sql.push_str(" DEFAULT statement_timestamp()"),
@@ -122,6 +122,7 @@ fn column(c: &Column) -> String {
 }
 
 fn index_sql(
+    namespace: &str,
     name: &str,
     table: &str,
     columns: &str,
@@ -134,29 +135,56 @@ fn index_sql(
         Some(IndexPredicate::IsNull(field)) => format!(" WHERE {field} IS NULL"),
         Some(IndexPredicate::IsNotNull(field)) => format!(" WHERE {field} IS NOT NULL"),
     };
-    format!("CREATE {prefix}INDEX {name} ON public.{table} ({columns}){condition};\n")
+    format!("CREATE {prefix}INDEX {name} ON {namespace}.{table} ({columns}){condition};\n")
+}
+
+struct InSchema(&'static str);
+
+impl PostgresSchema {
+    /// Compile one version for a named schema. Typed references use the same
+    /// namespace. Trusted SQL fragments and the shared ledger are unchanged.
+    pub fn in_schema(name: &'static str) -> impl SchemaDialect {
+        InSchema(name)
+    }
 }
 
 impl SchemaDialect for PostgresSchema {
     fn render(&self, schema: &Schema) -> Result<String, SchemaError> {
+        InSchema("public").render(schema)
+    }
+}
+
+impl SchemaDialect for InSchema {
+    fn render(&self, schema: &Schema) -> Result<String, SchemaError> {
+        identifier(self.0)?;
+        // Existing migration history compares every byte, including quotation.
+        let namespace = if self.0 == "public" {
+            String::from("public")
+        } else {
+            format!(r#""{}""#, self.0)
+        };
         let mut sql = String::new();
         for change in schema.changes() {
             match change {
                 Change::CreateTable(table) => {
-                    let mut lines: Vec<String> = table.columns.iter().map(column).collect();
+                    let mut lines: Vec<String> = table
+                        .columns
+                        .iter()
+                        .map(|c| column(&namespace, c))
+                        .collect();
                     if let Some(key) = table.primary_key {
                         lines.push(format!("PRIMARY KEY ({})", key.join(", ")));
                     }
                     sql.push_str(&format!(
-                        "CREATE TABLE public.{} (\n    {}\n);\n",
+                        "CREATE TABLE {namespace}.{} (\n    {}\n);\n",
                         table.name,
                         lines.join(",\n    ")
                     ));
                 }
                 Change::AddColumn(table, c) => {
                     sql.push_str(&format!(
-                        "ALTER TABLE public.{table} ADD COLUMN {};\n",
-                        column(c)
+                        "ALTER TABLE {namespace}.{table} ADD COLUMN {};\n",
+                        column(&namespace, c)
                     ));
                 }
                 Change::Index {
@@ -167,6 +195,7 @@ impl SchemaDialect for PostgresSchema {
                     predicate,
                 } => {
                     sql.push_str(&index_sql(
+                        &namespace,
                         name,
                         table,
                         &columns.join(", "),
@@ -189,6 +218,7 @@ impl SchemaDialect for PostgresSchema {
                         })
                         .collect();
                     sql.push_str(&index_sql(
+                        &namespace,
                         name,
                         table,
                         &columns.join(", "),
@@ -392,6 +422,46 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
             let migration = Migration::schema(1, "prices", PostgresSchema, &[change]).unwrap();
             assert_eq!(migration.sql(), format!("CREATE UNIQUE INDEX current_price ON public.prices (supplier_id, sku) WHERE retired {expected};\n"));
         }
+    }
+
+    #[test]
+    fn schema_prefix_qualifies_objects_without_rewriting_sql_or_values() {
+        use pack_model::schema::Uuid;
+        let changes = [
+            Change::Sql("SELECT 'public.logs';"),
+            Change::CreateTable(
+                Table::new("logs")
+                    .add("message", Text::new().default_value("public.logs"))
+                    .add("source", Uuid::new().references("sources", "id")),
+            ),
+            Change::ExpressionIndex {
+                name: "logs_by_message",
+                table: "logs",
+                keys: &[IndexKey::Lower("message")],
+                unique: false,
+                predicate: Some(IndexPredicate::IsNotNull("message")),
+            },
+        ];
+        let compile =
+            |name| Migration::schema(1, "logs", PostgresSchema::in_schema(name), &changes);
+        for invalid in ["", "a.b", "two words", "a\"b"] {
+            assert_eq!(
+                compile(invalid).err(),
+                Some(SchemaError::InvalidIdentifier(invalid))
+            );
+        }
+        assert_eq!(
+            compile("public").unwrap().sql(),
+            Migration::schema(1, "logs", PostgresSchema, &changes)
+                .unwrap()
+                .sql()
+        );
+        assert_eq!(compile("group").unwrap().sql(),concat!(
+            "SELECT 'public.logs';\nCREATE TABLE \"group\".logs (\n",
+            "    message text NOT NULL DEFAULT 'public.logs',\n",
+            "    source uuid NOT NULL REFERENCES \"group\".sources(id)\n);\n",
+            "CREATE INDEX logs_by_message ON \"group\".logs (lower(message COLLATE \"C\")) WHERE message IS NOT NULL;\n"
+        ));
     }
 
     #[test]

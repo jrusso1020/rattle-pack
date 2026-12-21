@@ -2,8 +2,9 @@
 
 use super::select::MAX_FILTER_BINDINGS;
 use super::{
-    verified, BindValue, BuildError, Column, Conflict, Delete, Dialect, Entity, FetchError, Id,
-    Insert, Model, PageLimit, Predicate, RawRows, Select, Update, Uuid,
+    verified, BindValue, BuildError, Column, CompositeBelongsTo, CompositeHasMany, Conflict,
+    Delete, Dialect, Entity, FetchError, Id, Insert, Model, PageLimit, Predicate, RawRows, Select,
+    Update, Uuid,
 };
 
 mod replace;
@@ -11,11 +12,11 @@ pub use replace::{LinkChanges, LinkSession, ReplaceError, ReplaceResult};
 
 mod nested;
 pub use nested::{
-    ChildChange, Nested, NestedCast, NestedChangeset, NestedError, NestedResult, NestedWrite,
-    NestedWriteError,
+    ChildChange, CompositeNested, CompositeNestedChangeset, Nested, NestedCast, NestedChangeset,
+    NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite, NestedWriteError,
 };
 
-const MAX_CHILDREN: usize = 64;
+pub(super) const MAX_CHILDREN: usize = 64;
 
 enum ParentFilter {
     In,
@@ -251,9 +252,13 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let ranked = matches!(filter, ParentFilter::Ranked);
         let children = if ranked {
             // The parent count check above bounds this product by MAX_CHILDREN.
-            query.fetch_ranked(&self.foreign_column, ids.len() as u16 * limit, execute)
+            query.fetch_ranked(
+                &[self.foreign_column.name],
+                ids.len() as u16 * limit,
+                execute,
+            )
         } else if matches!(filter, ParentFilter::Singular) {
-            query.fetch_singular(&self.foreign_column, ids.len(), execute)
+            query.fetch_singular(&[self.foreign_column.name], ids.len(), execute)
         } else {
             query.fetch(execute)
         }
@@ -561,7 +566,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
             }
             .map_err(PreloadError::Build)?;
             if nested {
-                query.fetch_singular(&self.parent_column, ids.len(), execute)
+                query.fetch_singular(&[self.parent_column.name], ids.len(), execute)
             } else {
                 query.fetch(execute)
             }
@@ -735,25 +740,41 @@ impl<P: Model, J: Model, T: Model, A: AssociationKey, B: AssociationKey> Through
     }
 }
 
-/// The two database keys of a declared association, in traversal order.
-/// Constructed only from a has-many, has-one or belongs-to relationship.
+/// The mapped columns of a declared relationship in traversal order.
 pub struct JoinKeys<L: Model, R: Model> {
+    pub(super) parts: Vec<JoinPart>,
+    models: std::marker::PhantomData<(L, R)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct JoinPart {
     pub(super) left: &'static str,
     pub(super) right: &'static str,
     pub(super) uuid: bool,
     pub(super) left_nullable: bool,
-    models: std::marker::PhantomData<(L, R)>,
 }
 
 impl<L: Model, R: Model> JoinKeys<L, R> {
-    fn new<K: AssociationKey>(left: Column<L, K>, right: Column<R, K>) -> Self {
+    pub(super) fn new<K: AssociationKey>(left: Column<L, K>, right: Column<R, K>) -> Self {
         Self {
+            parts: Vec::new(),
+            models: std::marker::PhantomData,
+        }
+        .and(left, right)
+    }
+
+    pub(super) fn and<K: AssociationKey>(
+        mut self,
+        left: Column<L, K>,
+        right: Column<R, K>,
+    ) -> Self {
+        self.parts.push(JoinPart {
             left: left.name,
             right: right.name,
             uuid: K::UUID,
             left_nullable: left.nullable,
-            models: std::marker::PhantomData,
-        }
+        });
+        self
     }
 }
 
@@ -777,8 +798,8 @@ impl<C: Model, P: Model, K: ForeignKey> From<BelongsTo<C, P, K>> for JoinKeys<C,
 
 // Reuse the same traversal direction and mapped keys as the join builder.
 macro_rules! association_filters {
-    ($relation:ident) => {
-        impl<L: Model, R: Entity, K: ForeignKey> $relation<L, R, K> {
+    ($relation:ident, $model:ident, $($k:ident : $bound:ident),+) => {
+        impl<L: $model, R: Entity, $($k: $bound),+> $relation<L, R, $($k),+> {
             /// Match each source record with at least one related row.
             pub fn exists(self) -> Result<Predicate<L>, BuildError> {
                 Predicate::related(self.into(), None)
@@ -797,9 +818,11 @@ macro_rules! association_filters {
     };
 }
 
-association_filters!(HasMany);
-association_filters!(HasOne);
-association_filters!(BelongsTo);
+association_filters!(HasMany, Model, K: ForeignKey);
+association_filters!(HasOne, Model, K: ForeignKey);
+association_filters!(BelongsTo, Model, K: ForeignKey);
+association_filters!(CompositeHasMany, Entity, A: AssociationKey, B: ForeignKey);
+association_filters!(CompositeBelongsTo, Entity, A: AssociationKey, B: ForeignKey);
 
 impl<P: Model, J: Entity, T: Entity, A: ForeignKey, B: ForeignKey> Through<P, J, T, A, B> {
     /// Require a link with a visible target.

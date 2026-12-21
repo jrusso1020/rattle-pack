@@ -1,10 +1,10 @@
 //! Run scripts/showcase nested on disposable PostgreSQL.
 use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
-    associations, cast, model, BuildError, ChildChange, ConstraintKind, Database, FieldCode,
-    FieldError, Id, Migration, NestedCast, NestedChangeset, NestedError, NestedResult,
-    NestedWriteError, Order, PageLimit, Postgres, PostgresSchema, Text, TransactionError, Uuid,
-    WithChildren, WriteError, WriteSession,
+    associations, cast, model, BuildError, ChildChange, CompositeNestedChangeset, ConstraintKind,
+    Database, FieldCode, FieldError, Id, Migration, NestedCast, NestedChangeset, NestedError,
+    NestedResult, NestedWriteError, Order, PageLimit, Postgres, PostgresSchema, Text,
+    TransactionError, Uuid, WithChildren, WriteError, WriteSession,
 };
 
 model! {
@@ -357,6 +357,218 @@ fn albums(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+model! {
+    pub struct SetList("set_lists") {
+        pub org: Id, pub number: Id, pub name: Text(32),
+    }
+    keys { pub identity(org, number); }
+}
+model! {
+    pub struct Song("songs") {
+        pub id: Id,
+        pub org: Id => "org_id",
+        pub list: Option<Id> => "list_number",
+        pub title: Text(32),
+    }
+}
+model! {
+    pub struct Poster("posters") {
+        pub id: Id, pub org: Option<Id>, pub list: Option<Id>,
+    }
+}
+associations! {
+    pub has_many SetList::songs(org, number) => Song::owner(org, list?);
+    pub has_many SetList::posters(org, number) => Poster::owner(org?, list?);
+}
+
+fn set_lists_migration() -> Migration {
+    let lists = Table::new("set_lists")
+        .add("org", BigInt::new().positive())
+        .add("number", BigInt::new().positive())
+        .add("name", SqlText::new().printable(32))
+        .primary_key(&["org", "number"]);
+    let songs = Table::new("songs")
+        .add("id", Kind::Identity)
+        .add("org_id", BigInt::new().positive())
+        .column(Column::new("list_number", BigInt::new().positive()).nullable())
+        .add("title", SqlText::new().printable(32));
+    let posters = Table::new("posters")
+        .add("id", Kind::Identity)
+        .column(Column::new("org", BigInt::new().positive()).nullable())
+        .column(Column::new("list", BigInt::new().positive()).nullable());
+    Migration::schema(
+        4,
+        "set_lists",
+        PostgresSchema,
+        &[
+            Change::CreateTable(lists),
+            Change::CreateTable(songs),
+            Change::CreateTable(posters),
+            Change::Sql(
+                "ALTER TABLE public.songs ADD FOREIGN KEY (org_id, list_number)
+            REFERENCES public.set_lists (org, number);",
+            ),
+            Change::Sql(
+                "ALTER TABLE public.posters ADD FOREIGN KEY (org, list)
+            REFERENCES public.set_lists (org, number) MATCH FULL;",
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+type SetEdit = CompositeNestedChangeset<SetList, Song, Text, Text, Id, Option<Id>>;
+
+fn set_edit(
+    owner: (Id, Id),
+    current: Option<&WithChildren<SetList, Song>>,
+    name: &str,
+    rows: &[Vec<(&str, &str)>],
+) -> SetEdit {
+    let scope = SetList::songs()
+        .unwrap()
+        .nested(owner, Song::id().unwrap(), PageLimit::new(8).unwrap())
+        .unwrap()
+        .allow_unlink()
+        .allow_delete();
+    let parent = cast!(SetList { name }, &[("name",name)] => name);
+    scope
+        .cast(
+            current,
+            parent,
+            rows,
+            |fields| cast!(Song { title }, fields => title),
+        )
+        .unwrap()
+}
+
+fn save_set<D: Database>(db: &D, draft: SetEdit) -> NestedResult<SetList, Song, D::Error>
+where
+    D::Tx: WriteSession,
+{
+    draft.save(
+        db,
+        |write, name| write.set(SetList::name()?, &name),
+        |write, title| write.set(Song::title()?, &title),
+    )
+}
+
+fn set_lists(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let two = Id::new(2).unwrap();
+    let key = (one, one);
+    let first = save_set(
+        db,
+        set_edit(
+            key,
+            None,
+            "First",
+            &[
+                vec![("title", "Sky")],
+                vec![("title", "Cloud")],
+                vec![("title", "Rain")],
+            ],
+        ),
+    )
+    .unwrap();
+    save_set(db, set_edit((two, one), None, "Second", &[])).unwrap();
+    let sky = first.children[0].id.get().to_string();
+    let cloud = first.children[1].id.get().to_string();
+    let rain = first.children[2].id.get().to_string();
+    let edited = save_set(
+        db,
+        set_edit(
+            key,
+            Some(&first),
+            "Rehearsal",
+            &[
+                vec![("id", &sky), ("title", "Night")],
+                vec![("id", &cloud), ("_remove", "unlink")],
+                vec![("id", &rain), ("_remove", "delete")],
+                vec![("title", "Stars")],
+            ],
+        ),
+    )
+    .unwrap();
+
+    // A concurrent move changes only the organization. The local number still matches.
+    let moved = edited.children[1].id;
+    let change = Song::update(Song::id()?, &moved)?.set(Song::org()?, &two)?;
+    assert_eq!(db.update(change).unwrap().unwrap().org, two);
+    let stars = moved.get().to_string();
+    let stale = set_edit(
+        key,
+        Some(&edited),
+        "Stale",
+        &[
+            vec![("id", &sky), ("_remove", "delete")],
+            vec![("id", &stars), ("_remove", "unlink")],
+        ],
+    );
+    assert!(matches!(
+        save_set(db, stale),
+        Err(TransactionError::Operation(
+            NestedWriteError::ChildMismatch { index: 1 }
+        ))
+    ));
+
+    let page = PageLimit::new(8).unwrap();
+    let mut songs = Song::select(page)?;
+    songs.order_by(&Song::id()?, Order::Asc)?;
+    let rows = db
+        .all(songs.preload(Song::owner()?, SetList::select(page)?))
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0].parent.as_ref().unwrap().name.as_bytes(),
+        b"Rehearsal"
+    );
+    assert_eq!(rows[1].record.org, one);
+    assert!(rows[1].parent.is_none());
+    assert_eq!(rows[2].parent.as_ref().unwrap().org, two);
+    let mut missing = Song::select(page)?;
+    missing.filter(Song::owner()?.missing()?)?;
+    assert_eq!(
+        db.optional(missing).unwrap().unwrap().title.as_bytes(),
+        b"Cloud"
+    );
+
+    // The same unlink operation clears both columns of a MATCH FULL link.
+    let poster = db
+        .insert(SetList::posters()?.insert(&edited.record)?)
+        .unwrap()
+        .unwrap();
+    let poster_id = poster.id.get().to_string();
+    let current = WithChildren {
+        record: edited.record,
+        children: vec![poster],
+    };
+    let draft = SetList::posters()?
+        .nested(key, Poster::id()?, page)?
+        .allow_unlink()
+        .cast(
+            Some(&current),
+            Ok(()),
+            &[vec![("id", poster_id.as_str()), ("_remove", "unlink")]],
+            |_| Ok(()),
+        )
+        .unwrap();
+    draft
+        .save(
+            db,
+            |write, _| write.set(SetList::name()?, &current.record.name),
+            |write, _| Ok(write),
+        )
+        .unwrap();
+    let joined = Poster::select(page)?.left_join(Poster::owner()?)?;
+    let rows = db.all(joined).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1.is_none());
+    assert!(Poster::owner()?.select(&rows[0].0)?.is_none());
+    println!("Unlink kept the organization on a song, cleared both poster keys and rejected a stale move.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let playlists = Table::new("playlists")
@@ -412,7 +624,9 @@ fn main() {
         ],
     )
     .unwrap();
-    db.migrate(&[tables, unique, credits_migration]).unwrap();
+    db.migrate(&[tables, unique, credits_migration, set_lists_migration()])
+        .unwrap();
+    set_lists(&db).unwrap();
     albums(&db).unwrap();
     run(&db).unwrap();
 }

@@ -18,7 +18,7 @@ wait "$pid"
 [[ $(sort "$tmp/first" "$tmp/second") == $'Installed 0\nInstalled 1' ]]
 echo 'Read-only status and concurrent installers passed.'
 run_example
-[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4,5}' ]]
+[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4,5,6,7,8}' ]]
 [[ $(sql -At <<'SQL'
 SELECT count(*) = 2
    AND count(*) FILTER (WHERE id = 1 AND author IS NULL) = 1
@@ -79,3 +79,39 @@ BEGIN
 END $checks$;
 SQL
 echo 'Independent SQL matched every thumbnail byte and rejected a 4096-byte write.'
+[[ $(sql -At <<'SQL'
+SELECT to_regclass('archive.books_by_title') IS NOT NULL
+   AND to_regclass('public.books_by_title') IS NOT NULL
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'archive.editions'::regclass
+     AND confrelid = 'archive.books'::regclass AND contype = 'f')
+   AND (SELECT count(*) FROM archive.editions) = 1
+   AND EXISTS (SELECT FROM archive.editions e JOIN archive.books a ON e.book_id = a.id
+     JOIN public.books p ON p.id = a.id
+     WHERE e.label = 'Published' AND a.title = 'Archived book' AND p.title <> a.title);
+SQL
+) == t ]]
+echo 'Both schemas retained their own books, indexes and edition links.'
+[[ $(sql -At <<'SQL'
+SELECT count(*) = 6 AND bool_and(shelf_no = 1)
+   AND count(*) FILTER (WHERE number = 7) = 2
+   AND count(*) FILTER (WHERE library_id = 1 AND number = 7 AND title = 'Original') = 1
+   AND count(*) FILTER (WHERE library_id = 2 AND number = 7 AND title = 'Revised') = 1
+FROM public.volumes;
+SQL
+) == t ]]
+echo 'Only the intended shelf changed. The first library retained its original volume.'
+# Rank all children independently and read only the second row for shelf (1,1).
+[[ $(sql -At <<'SQL'
+WITH ranked AS (
+  SELECT library_id, shelf_no, number,
+         row_number() OVER (PARTITION BY library_id, shelf_no ORDER BY priority DESC, number) AS pos
+  FROM public.volumes
+)
+SELECT s.library_id, s.number, v.number
+FROM public.shelves s LEFT JOIN ranked v
+  ON (s.library_id, s.number) = (v.library_id, v.shelf_no)
+ AND v.pos = CASE WHEN (s.library_id, s.number) = (1, 1) THEN 2 ELSE 1 END
+ORDER BY s.library_id, s.number;
+SQL
+) == $'1|1|8\n1|2|\n2|1|7' ]]
+echo 'Independent window ranks matched the resumed shelf page.'

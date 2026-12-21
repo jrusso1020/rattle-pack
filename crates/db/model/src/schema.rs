@@ -313,7 +313,8 @@ pub trait SchemaDialect {
     fn render(&self, schema: &Schema) -> Result<String, SchemaError>;
 }
 
-fn identifier(name: Name) -> Result<(), SchemaError> {
+/// Check one static database identifier using the same grammar as model declarations.
+pub fn identifier(name: Name) -> Result<(), SchemaError> {
     if !verified::valid_identifier(name.as_bytes()) {
         return Err(SchemaError::InvalidIdentifier(name));
     }

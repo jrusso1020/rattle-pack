@@ -333,6 +333,15 @@
 //! let _ = scope.allow_unlink();
 //! ```
 //!
+//! A nullable composite link must mark every optional component.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Shelf("shelves") { pub org: Id, pub number: Id } }
+//! model! { pub struct Book("books") { pub org: Option<Id>, pub shelf: Option<Id> } }
+//! associations! { pub has_many Shelf::books(org, number) => Book::owner(org, shelf?); }
+//! ```
+//!
 //! The optional marker must agree with the model declaration.
 //!
 //! ```compile_fail,E0308
@@ -589,6 +598,16 @@
 //! let mut query = books.left_join(Book::writer().unwrap()).unwrap();
 //! let _ = query.on(Book::author().unwrap().is_not_null());
 //! ```
+//! A two-column record key requires both components.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id};
+//! model! {
+//!     pub struct Issue("issues") { pub team: Id, pub number: Id }
+//!     keys { pub identity(team, number); }
+//! }
+//! let _ = Issue::identity().unwrap().delete(Id::new(1).unwrap());
+//! ```
 pub mod postgres;
 
 mod savepoint;
@@ -601,17 +620,19 @@ pub use pack_model::{
     associations, cast, count_rows, db_enum, migration, model, schema, validate, Aggregate,
     Aggregates, ArrayElement, AssociationKey, BatchCursor, BelongsTo, Binary, BindValue,
     BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, ChildChange, Column,
-    Conflict, ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal,
-    Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, FieldWrite, Fields,
-    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys,
-    JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Jsonb, Left, LikePattern, LinkChanges,
+    CompositeBelongsTo, CompositeHasMany, CompositeNested, CompositeNestedChangeset, Conflict,
+    ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal, Delete,
+    Dialect, Edit, Entity, FetchError, FieldCode, FieldError, FieldWrite, Fields, ForeignKey,
+    GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys, JoinPath,
+    JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left, LikePattern, LinkChanges,
     LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested,
-    NestedCast, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
-    OptionalColumn, Order, PageLimit, Param, Params, PathFields, PgArray, PgRange, Pluck,
-    Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RangeElement, RawRow,
-    RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult, ReturningSession, Row,
-    RowError, Select, Siblings, Table, Text, Through, Time, Timestamp, Update, Uuid, WithChild,
-    WithChildren, WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
+    NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite,
+    NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params, PathFields, PgArray,
+    PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RangeElement,
+    RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult, ReturningResult,
+    ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time, Timestamp,
+    Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
+    WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

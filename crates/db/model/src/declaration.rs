@@ -94,6 +94,7 @@ macro_rules! declare_model {
                 $(=> $source:literal)?
             ),+ $(,)?
         }
+        $(keys { $($scope:vis $method:ident ($($component:tt)+);)+ })?
     ) => {
         $(#[$attr])*
         $vis struct $record {
@@ -101,6 +102,8 @@ macro_rules! declare_model {
         }
 
         impl $record {
+            $($( $crate::model!(@record_key $scope $method ($($component)+)); )+)?
+
             /// Database column names in decoder order.
             $vis const COLUMNS: &'static [&'static str] = &[
                 $($crate::model!(@name $field $(, $source)?)),+
@@ -199,6 +202,22 @@ macro_rules! declare_model {
             }
         }
     };
+    (@record_key $vis:vis $method:ident ($a:ident $(: $ta:ident)?)) => {
+        $vis fn $method() -> ::std::result::Result<
+            $crate::RecordKey<$crate::Column<Self, $crate::associations!(@key $($ta)?,)>>,
+            $crate::BuildError
+        > {
+            $crate::RecordKey::single(Self::$a()?)
+        }
+    };
+    (@record_key $vis:vis $method:ident ($a:ident $(: $ta:ident)?, $b:ident $(: $tb:ident)?)) => {
+        $vis fn $method() -> ::std::result::Result<
+            $crate::KeyPair<Self, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?,)>,
+            $crate::BuildError
+        > {
+            $crate::RecordKey::pair(Self::$a()?, Self::$b()?)
+        }
+    };
     (@policy $kind:ident $mode:ident;) => { $crate::FieldWrite::$mode };
     (@policy $kind:ident $mode:ident; #[validate($rule:expr)] $($rest:tt)*) => {
         $crate::model!(@policy $kind $mode; $($rest)*)
@@ -278,34 +297,79 @@ macro_rules! declare_model {
 /// Declare both directions of a has_many or has_one relationship.
 /// Parent keys default to Id. Use `(id: Uuid)` for UUIDs and a trailing `?`
 /// on the foreign field for an optional link. Aliases are preserved.
+/// A has_many pair accepts (org, code), (org, code?) or (org?, code?) on the child.
 #[macro_export]
 macro_rules! declare_associations {
     ($(
-        $vis:vis $kind:ident $parent:ident :: $name:ident ($pk:ident $(: $key:ident)?)
-            => $child:ident :: $owner:ident ($fk:ident $($optional:tt)?);
+        $vis:vis $kind:ident $parent:ident :: $name:ident ($($left:tt)+)
+            => $child:ident :: $owner:ident ($($right:tt)+);
     )+) => {
         $(
-            impl $parent {
-                $vis fn $name() -> ::std::result::Result<
-                    $crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?),
-                    $crate::BuildError,
-                > {
-                    Ok(<$crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?)>::new(
-                        |parent: &Self| parent.$pk, |child: &$child| child.$fk, $parent::$pk()?, $child::$fk()?,
-                    ))
-                }
-            }
-            impl $child {
-                $vis fn $owner() -> ::std::result::Result<
-                    $crate::BelongsTo<Self, $parent, $crate::associations!(@key $($key)?, $($optional)?)>,
-                    $crate::BuildError,
-                > {
-                    Ok($crate::BelongsTo::new(
-                        |child: &Self| child.$fk, |parent: &$parent| parent.$pk, $child::$fk()?, $parent::$pk()?,
-                    ))
-                }
-            }
+            $crate::associations!(@declare $vis $kind $parent::$name($($left)+)
+                => $child::$owner($($right)+));
         )+
+    };
+    (@declare $vis:vis has_many $parent:ident :: $name:ident ($($fields:tt)+)
+            => $child:ident :: $owner:ident ($fa:ident, $fb:ident $($optional:tt)?)) => {
+        $crate::associations!(@pair $vis $parent::$name($($fields)+) => $child::$owner($fa, $fb, [], $($optional)?));
+    };
+    (@declare $vis:vis has_many $parent:ident :: $name:ident ($($fields:tt)+)
+            => $child:ident :: $owner:ident ($fa:ident ?, $fb:ident ?)) => {
+        $crate::associations!(@pair $vis $parent::$name($($fields)+) => $child::$owner($fa, $fb, [?], ?));
+    };
+    (@construct $parent:expr, $first:expr, $second:expr,) => {
+        Ok($crate::CompositeHasMany::new($parent, $crate::RecordKey::pair($first, $second)?))
+    };
+    (@construct $parent:expr, $first:expr, $second:expr, ?) => {
+        $crate::CompositeHasMany::optional($parent, $first, $second)
+    };
+    (@pair $vis:vis $parent:ident :: $name:ident ($a:ident $(: $ta:ident)?, $b:ident $(: $tb:ident)?)
+            => $child:ident :: $owner:ident ($fa:ident, $fb:ident, [$($first_opt:tt)?], $($optional:tt)?)) => {
+        impl $parent {
+            $vis fn $name() -> ::std::result::Result<
+                $crate::CompositeHasMany<Self, $child, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?, $($optional)?)>,
+                $crate::BuildError,
+            > {
+                // Typed columns erase Option, so check both markers against the record.
+                let _: fn(&$child) -> (
+                    $crate::associations!(@key $($ta)?, $($first_opt)?),
+                    $crate::associations!(@key $($tb)?, $($optional)?),
+                ) = |row| (row.$fa, row.$fb);
+                $crate::associations!(@construct $crate::RecordKey::pair(Self::$a()?, Self::$b()?)?,
+                    $child::$fa()?, $child::$fb()?, $($optional)?)
+            }
+        }
+        impl $child {
+            $vis fn $owner() -> ::std::result::Result<
+                $crate::CompositeBelongsTo<Self, $parent, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?, $($optional)?)>,
+                $crate::BuildError,
+            > {
+                Ok($parent::$name()?.inverse())
+            }
+        }
+    };
+    (@declare $vis:vis $kind:ident $parent:ident :: $name:ident ($pk:ident $(: $key:ident)?)
+            => $child:ident :: $owner:ident ($fk:ident $($optional:tt)?)) => {
+        impl $parent {
+            $vis fn $name() -> ::std::result::Result<
+                $crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?),
+                $crate::BuildError,
+            > {
+                Ok(<$crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?)>::new(
+                    |parent: &Self| parent.$pk, |child: &$child| child.$fk, $parent::$pk()?, $child::$fk()?,
+                ))
+            }
+        }
+        impl $child {
+            $vis fn $owner() -> ::std::result::Result<
+                $crate::BelongsTo<Self, $parent, $crate::associations!(@key $($key)?, $($optional)?)>,
+                $crate::BuildError,
+            > {
+                Ok($crate::BelongsTo::new(
+                    |child: &Self| child.$fk, |parent: &$parent| parent.$pk, $child::$fk()?, $parent::$pk()?,
+                ))
+            }
+        }
     };
     (@key ,) => { $crate::Id };
     (@key Id,) => { $crate::Id };

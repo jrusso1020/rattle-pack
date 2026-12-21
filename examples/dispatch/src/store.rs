@@ -40,6 +40,10 @@ model! {
         #[generated]
         pub public_id: Uuid,
     }
+    keys {
+        pub on_board(project, id);
+        pub public_key(project, public_id: Uuid);
+    }
 }
 
 model! {
@@ -51,6 +55,7 @@ model! {
         #[generated]
         pub occurred_at: Option<Timestamp>,
     }
+    keys { pub identity(ticket, version); }
 }
 
 associations! {
@@ -260,13 +265,10 @@ pub enum TicketKey {
 }
 
 fn ticket_lookup(project: Id, key: TicketKey) -> ResultOf<Select<Ticket>> {
-    let mut query = Ticket::select(PageLimit::new(1).unwrap())?;
-    query.eq(&Ticket::project()?, &project)?;
-    match key {
-        TicketKey::Internal(id) => query.eq(&Ticket::id()?, &id)?,
-        TicketKey::Public(uuid) => query.eq(&Ticket::public_id()?, &uuid)?,
-    };
-    Ok(query)
+    Ok(match key {
+        TicketKey::Internal(id) => Ticket::on_board()?.select((project, id))?,
+        TicketKey::Public(uuid) => Ticket::public_key()?.select((project, uuid))?,
+    })
 }
 
 pub fn find(repo: &Postgres<'_>, project: Id, key: TicketKey) -> ResultOf<Ticket> {
@@ -276,10 +278,10 @@ pub fn find(repo: &Postgres<'_>, project: Id, key: TicketKey) -> ResultOf<Ticket
         .map_err(|_| Problem::Storage)?
         .ok_or(Problem::Missing)?;
     let matches = match key {
-        TicketKey::Internal(id) => ticket.id == id,
-        TicketKey::Public(uuid) => ticket.public_id == uuid,
+        TicketKey::Internal(id) => Ticket::on_board()?.value(&ticket)? == (project, id),
+        TicketKey::Public(uuid) => Ticket::public_key()?.value(&ticket)? == (project, uuid),
     };
-    if !matches || ticket.project != project {
+    if !matches {
         return Err(Problem::Storage);
     }
     Ok(ticket)
@@ -292,8 +294,7 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
         .set(Activity::status()?, &ticket.status)?;
     let event = tx.insert(insert)?.ok_or(Problem::Storage)?;
     if event.occurred_at.is_none()
-        || event.ticket != ticket.id
-        || event.version != ticket.version
+        || Activity::identity()?.value(&event)? != (ticket.id, ticket.version)
         || event.status != ticket.status
     {
         return Err(Problem::Storage);
@@ -328,8 +329,8 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
             TicketStatus::InProgress => TicketStatus::Open,
             TicketStatus::Done => TicketStatus::InProgress,
         };
-        let update = Project::tickets()?
-            .update_by_key(project, Ticket::id()?, &id)?
+        let update = Ticket::on_board()?
+            .update((project, id))?
             .filter(Ticket::status()?, &prior)?
             .optimistic_lock(Ticket::version()?, change.version)?
             .set(Ticket::status()?, &change.status)?;
@@ -362,10 +363,7 @@ pub struct EventDetails {
 
 /// Read the historical transition and current board context in one snapshot.
 pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<EventDetails> {
-    let mut events = Activity::select(PageLimit::new(2).unwrap())?;
-    events
-        .eq(&Activity::ticket()?, &id)?
-        .eq(&Activity::version()?, &version)?;
+    let events = Activity::identity()?.select((id, version))?;
     let mut tickets = events.inner_join(Activity::parent()?)?;
     tickets.on(Ticket::project()?.eq(&project))?;
     let query = tickets.inner_join(Ticket::owner()?)?;

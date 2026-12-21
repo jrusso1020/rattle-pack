@@ -1,8 +1,11 @@
 //! A typed chain of bounded child queries. Each level loads the whole frontier.
-use super::super::{AssociationKey, BelongsTo, ForeignKey, HasMany, HasOne, PageLimit};
+use super::super::{
+    association::MAX_CHILDREN, AssociationKey, BelongsTo, CompositeBelongsTo, CompositeHasMany,
+    Entity, ForeignKey, HasMany, HasOne, PageLimit,
+};
 use super::{
-    fetch_rows, quoted, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model,
-    Order, RawRows, ReadQuery, Select,
+    fetch_rows, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model, Order,
+    RawRows, ReadQuery, Select,
 };
 use std::sync::Arc;
 
@@ -40,6 +43,25 @@ pub struct Preload<M: Model, Path> {
 /// A has-many preload with an optional nested path.
 pub type PreloadMany<P, C, K = Id, N = ()> = Preload<P, (HasMany<P, C, K>, Preload<C, N>)>;
 
+type CollectionPlan<M, R, C, N> = Preload<M, (R, Preload<C, N>)>;
+
+/// Collection links that can partition a ranked preload by their owner.
+pub trait Collection {
+    fn owner_column(&self, name: &str) -> bool;
+}
+impl<M: Model, C: Model, K: ForeignKey> Collection for HasMany<M, C, K> {
+    fn owner_column(&self, name: &str) -> bool {
+        self.foreign_column.name == name
+    }
+}
+impl<M: Entity, C: Entity, A: AssociationKey, B: ForeignKey> Collection
+    for CompositeHasMany<M, C, A, B>
+{
+    fn owner_column(&self, name: &str) -> bool {
+        self.foreign_columns().contains(&name)
+    }
+}
+
 impl<M: Model> From<Select<M>> for Preload<M, ()> {
     fn from(query: Select<M>) -> Self {
         Self {
@@ -71,16 +93,19 @@ impl<M: Model> Select<M> {
     /// Load up to the child selection's limit for each parent on PostgreSQL.
     /// Append a non-null ID unique within that parent to break ordering ties.
     /// The actual parent count times the child limit must fit in 64 rows.
-    pub fn preload_per_parent<C: Model, K: ForeignKey, N: Attach<C>>(
+    pub fn preload_per_parent<C: Model, R: Collection, N: Attach<C>>(
         self,
-        relation: HasMany<M, C, K>,
+        relation: R,
         children: impl Into<Preload<C, N>>,
         key: Column<C, impl AssociationKey>,
         order: Order,
-    ) -> Result<PreloadMany<M, C, K, N>, BuildError> {
+    ) -> Result<CollectionPlan<M, R, C, N>, BuildError>
+    where
+        (R, Preload<C, N>): Attach<M>,
+    {
         let mut children = children.into();
         if key.nullable
-            || key.name == relation.foreign_column.name
+            || relation.owner_column(key.name)
             || children
                 .query
                 .orderings
@@ -99,7 +124,7 @@ impl<M: Model> Select<M> {
     // the end of the user's ordering is visible inside the wire limit.
     pub(crate) fn fetch_singular<E, F>(
         mut self,
-        key: &Column<M, impl AssociationKey>,
+        keys: &[&str],
         count: usize,
         execute: F,
     ) -> Result<Vec<M>, FetchError<E>>
@@ -115,9 +140,9 @@ impl<M: Model> Select<M> {
         self.render_columns(&mut sql);
         let slot = self.render_source(&mut sql);
         sql.extend_from_slice(b" ORDER BY COUNT(*) OVER (PARTITION BY ");
-        quoted(&mut sql, key.name);
+        super::join::fields(&mut sql, b"", keys);
         sql.extend_from_slice(b") DESC, ");
-        quoted(&mut sql, key.name);
+        super::join::fields(&mut sql, b"", keys);
         sql.extend_from_slice(b" LIMIT ");
         verified::append_placeholder(&mut sql, false, slot);
         let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
@@ -126,7 +151,7 @@ impl<M: Model> Select<M> {
 
     pub(crate) fn fetch_ranked<E, F>(
         &self,
-        foreign_key: &Column<M, impl AssociationKey>,
+        foreign_keys: &[&str],
         total: u16,
         execute: F,
     ) -> Result<Vec<M>, FetchError<E>>
@@ -139,14 +164,14 @@ impl<M: Model> Select<M> {
         sql.extend_from_slice(b" FROM (SELECT ");
         self.render_columns(&mut sql);
         sql.extend_from_slice(b", ROW_NUMBER() OVER (PARTITION BY ");
-        quoted(&mut sql, foreign_key.name);
+        super::join::fields(&mut sql, b"", foreign_keys);
         self.render_order(&mut sql);
         sql.extend_from_slice(br#") AS "pack.rank""#);
         let slot = self.render_source(&mut sql);
         sql.extend_from_slice(br#") AS ranked WHERE "pack.rank" <= "#);
         verified::append_placeholder(&mut sql, false, slot);
         sql.extend_from_slice(b" ORDER BY ");
-        quoted(&mut sql, foreign_key.name);
+        super::join::fields(&mut sql, b"", foreign_keys);
         sql.extend_from_slice(br#", "pack.rank""#);
         let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
         fetch_rows(sql, self.bind_values(), total, execute)
@@ -163,7 +188,6 @@ pub struct WithRelations<M, T> {
 /// Two branches of a preload plan, both rooted at the same records.
 pub struct Siblings<A, B>(A, B);
 
-type TogetherMany<M, A, C, K, N> = Together<M, A, HasMany<M, C, K>, C, N>;
 type Together<M, A, R, C, N> = Preload<M, Siblings<A, (R, Preload<C, N>)>>;
 
 // A plain Select converts to Preload<M, ()> as a leaf. Only an existing
@@ -190,13 +214,16 @@ impl<M: Model, A: Attach<M> + Nonempty> Preload<M, A> {
     }
 
     /// Load another has-many relationship with a separate limit for each parent.
-    pub fn preload_per_parent<C: Model, K: ForeignKey, N: Attach<C>>(
+    pub fn preload_per_parent<C: Model, R: Collection, N: Attach<C>>(
         self,
-        relation: HasMany<M, C, K>,
+        relation: R,
         children: impl Into<Preload<C, N>>,
         key: Column<C, impl AssociationKey>,
         order: Order,
-    ) -> Result<TogetherMany<M, A, C, K, N>, BuildError> {
+    ) -> Result<Together<M, A, R, C, N>, BuildError>
+    where
+        (R, Preload<C, N>): Attach<M>,
+    {
         let ranked = self
             .query
             .preload_per_parent(relation, children, key, order)?;
@@ -327,51 +354,57 @@ impl<M: Model, A: Attach<M>, B: Attach<M>> Attach<M> for Siblings<A, B> {
     }
 }
 
-impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Attach<M>
-    for (HasMany<M, C, K>, Preload<C, N>)
-{
-    type Output = WithChildren<M, N::Output>;
-    type Slot = Vec<N::Output>;
-    fn finish(record: M, children: Self::Slot) -> Self::Output {
-        WithChildren { record, children }
-    }
+macro_rules! collection_path {
+    ($relation:ty, $model:ident, $($k:ident : $bound:ident),+) => {
+        impl<M: $model, C: $model, $($k: $bound),+, N: Attach<C>> Attach<M>
+            for ($relation, Preload<C, N>)
+        {
+            type Output = WithChildren<M, N::Output>;
+            type Slot = Vec<N::Output>;
+            fn finish(record: M, children: Self::Slot) -> Self::Output {
+                WithChildren { record, children }
+            }
 
-    fn load<E, F>(
-        self,
-        records: &[M],
-        depth: usize,
-        dialect: Dialect,
-        execute: &mut F,
-    ) -> Result<Vec<Self::Slot>, FetchError<E>>
-    where
-        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
-    {
-        let (relation, mut children) = self;
-        children.query.with_dialect(dialect);
-        let groups = relation
-            .preload_page(records, children.query, children.per_parent, &mut *execute)
-            .map_err(|error| FetchError::Preload {
-                depth,
-                error: Box::new(error),
-            })?;
+            fn load<E, F>(
+                self,
+                records: &[M],
+                depth: usize,
+                dialect: Dialect,
+                execute: &mut F,
+            ) -> Result<Vec<Self::Slot>, FetchError<E>>
+            where
+                F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+            {
+                let (relation, mut children) = self;
+                children.query.with_dialect(dialect);
+                let groups = relation
+                    .preload_page(records, children.query, children.per_parent, &mut *execute)
+                    .map_err(|error| FetchError::Preload {
+                        depth,
+                        error: Box::new(error),
+                    })?;
 
-        // Load descendants once for all the groups, then restore their boundaries.
-        let mut lengths = Vec::with_capacity(groups.len());
-        let mut rows = Vec::new();
-        for group in groups {
-            lengths.push(group.rows.len());
-            rows.extend(group.rows);
+                // Load descendants once for all the groups, then restore their boundaries.
+                let mut lengths = Vec::with_capacity(groups.len());
+                let mut rows = Vec::new();
+                for group in groups {
+                    lengths.push(group.rows.len());
+                    rows.extend(group.rows);
+                }
+                let mut loaded = children
+                    .path
+                    .attach(rows, depth + 1, dialect, execute)?
+                    .into_iter();
+                Ok(lengths
+                    .into_iter()
+                    .map(|length| loaded.by_ref().take(length).collect())
+                    .collect())
+            }
         }
-        let mut loaded = children
-            .path
-            .attach(rows, depth + 1, dialect, execute)?
-            .into_iter();
-        Ok(lengths
-            .into_iter()
-            .map(|length| loaded.by_ref().take(length).collect())
-            .collect())
-    }
+    };
 }
+collection_path!(HasMany<M, C, K>, Model, K: ForeignKey);
+collection_path!(CompositeHasMany<M, C, A, B>, Entity, A: AssociationKey, B: ForeignKey);
 
 impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Attach<M>
     for (HasOne<M, C, K>, Preload<C, N>)
@@ -470,6 +503,49 @@ where
             .child_to_parent
             .into_iter()
             .map(|link| K::resolve(link, &shared))
+            .collect())
+    }
+}
+
+impl<M: Entity, P: Entity, A: AssociationKey, B: Resolve<N::Output>, N: Attach<P>> Attach<M>
+    for (CompositeBelongsTo<M, P, A, B>, Preload<P, N>)
+{
+    type Output = WithParent<M, B::Output>;
+    type Slot = B::Output;
+    fn finish(record: M, parent: Self::Slot) -> Self::Output {
+        WithParent { record, parent }
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let (relation, mut parents) = self;
+        // Nested inverse reads derive their limit from the distinct child keys.
+        parents
+            .query
+            .with_dialect(dialect)
+            .with_limit(PageLimit::new(MAX_CHILDREN as u16).unwrap());
+        let links = relation
+            .preload_many(records, parents.query, &mut *execute)
+            .map_err(|error| FetchError::Preload {
+                depth,
+                error: Box::new(error),
+            })?;
+        let rows = parents
+            .path
+            .attach(links.parents, depth + 1, dialect, execute)?;
+        let shared: Vec<_> = rows.into_iter().map(Arc::new).collect();
+        Ok(links
+            .child_to_parent
+            .into_iter()
+            .map(|i| B::resolve(i, &shared))
             .collect())
     }
 }

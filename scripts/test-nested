@@ -16,3 +16,17 @@ echo 'Independent SQL confirmed three playlists, five linked tracks, one unlinke
 [[ $(sql -Atc 'SELECT a.name,c.role FROM credits c LEFT JOIN albums a ON a.id=c.album_id
   ORDER BY c.role') == $'Studio|Arranger\nLive|Drums\n|Guest\nStudio|Producer' ]]
 echo 'Independent SQL confirmed two albums, three linked credits and one unlinked guest after rollback.'
+[[ $(sql -Atc 'SELECT org,number,name FROM set_lists ORDER BY org') == $'1|1|Rehearsal\n2|1|Second' ]]
+[[ $(sql -Atc 'SELECT org_id,list_number,title FROM songs ORDER BY id') == $'1|1|Night\n1||Cloud\n2|1|Stars' ]]
+[[ $(sql -Atc 'SELECT org IS NULL AND list IS NULL FROM posters') == t ]]
+sql -q <<'SQL'
+DO $checks$
+BEGIN
+    BEGIN
+        UPDATE posters SET org = 1;
+        RAISE EXCEPTION 'partial poster owner accepted';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+END $checks$;
+SQL
+echo 'Independent SQL confirmed both organizations, the retained song, both unlink policies and MATCH FULL.'

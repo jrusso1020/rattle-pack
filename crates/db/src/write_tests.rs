@@ -1463,3 +1463,117 @@ mod timestamps {
         );
     }
 }
+
+mod record_keys {
+    use super::*;
+    use crate::Uuid;
+
+    model! {
+        struct Issue("issues") {
+            team: Id => "team_id", number: Id, slug: Uuid, parent: Option<Id>, title: Text(24),
+        }
+        keys {
+            primary(team, number);
+            public_key(team, slug: Uuid);
+            by_slug(slug: Uuid);
+            invalid(team, parent);
+            repeated(team, team);
+        }
+    }
+
+    model! {
+        struct Comment("comments") {
+            org: Id, issue: Uuid, number: Id,
+        }
+    }
+    associations! {
+        has_many Issue::comments(team, slug: Uuid) => Comment::owner(org, issue);
+    }
+
+    #[test]
+    fn composite_link_protects_both_assignments_and_conflict_scope() -> Result<(), BuildError> {
+        let issue = Issue {
+            team: Id::new(1).unwrap(),
+            number: Id::new(7).unwrap(),
+            slug: Uuid::from_bytes([3; 16]),
+            parent: None,
+            title: Text::parse(b"Discussion", 24).unwrap(),
+        };
+        let link = Issue::comments()?;
+        assert!(matches!(
+            link.insert(&issue)?.set(Comment::org()?, &issue.number),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
+            link.insert(&issue)?.on_conflict_do_nothing(Comment::org()?),
+            Err(BuildError::ProtectedColumn)
+        ));
+        let edit =
+            link.update_by_key((issue.team, issue.slug), Comment::number()?, &issue.number)?;
+        assert!(matches!(
+            edit.set(Comment::issue()?, &issue.slug),
+            Err(BuildError::ProtectedColumn)
+        ));
+        let comment = Comment {
+            org: issue.team,
+            issue: issue.slug,
+            number: issue.number,
+        };
+        assert_eq!(
+            Comment::owner()?.select(&comment)?.bind_values(),
+            Issue::public_key()?
+                .select((issue.team, issue.slug))?
+                .bind_values()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn record_key_reads_and_protects_every_component() -> Result<(), BuildError> {
+        let row = Issue {
+            team: Id::new(4).unwrap(),
+            number: Id::new(9).unwrap(),
+            slug: Uuid::from_bytes([2; 16]),
+            parent: None,
+            title: Text::parse(b"Before", 24).unwrap(),
+        };
+        let key = Issue::primary()?;
+        let point = key.value(&row)?;
+        assert_eq!(point, (row.team, row.number));
+        let q = key.select(point)?;
+        assert_eq!(
+            q.bind_values(),
+            [b"4".to_vec(), b"9".to_vec(), b"2".to_vec()]
+        );
+        let public = Issue::public_key()?.select((row.team, row.slug))?;
+        assert_eq!(public.bind_values()[1], row.slug.to_string().into_bytes());
+        assert_eq!(Issue::by_slug()?.value(&row)?, row.slug);
+        for column in [Issue::team()?, Issue::number()?] {
+            assert!(matches!(
+                key.update(point)?.set(column, &row.team),
+                Err(BuildError::ProtectedColumn)
+            ));
+        }
+        let change = key
+            .update(point)?
+            .set(Issue::title()?, &row.title)?
+            .statement()?;
+        assert!(
+            change
+                .sql()
+                .contains(r#"WHERE "team_id" = $2 AND "number" = $3"#),
+            "{}",
+            change.sql()
+        );
+        let delete = key.delete(point)?.statement()?;
+        assert!(delete
+            .sql()
+            .contains(r#"WHERE "team_id" = $1 AND "number" = $2"#));
+        assert!(matches!(Issue::invalid(), Err(BuildError::NullKey)));
+        assert!(matches!(
+            Issue::repeated(),
+            Err(BuildError::DuplicateColumn)
+        ));
+        Ok(())
+    }
+}

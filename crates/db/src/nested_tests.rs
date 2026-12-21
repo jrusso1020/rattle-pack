@@ -803,3 +803,117 @@ fn nested_uuid_owner_is_bound_and_checked_for_integer_children() -> Result<(), B
     ));
     Ok(())
 }
+
+mod composite {
+    use super::*;
+
+    model! { struct Board("boards") {org:Id, number:Id, title:Text(8)} }
+    model! {
+        struct Card("cards") {
+            id:Id,
+            tenant:Id => "org_id",
+            board:Option<Id> => "board_number",
+            title:Text(8),
+        }
+    }
+    associations! {has_many Board::cards(org,number) => Card::owner(tenant,board?);}
+
+    fn scope() -> CompositeNested<Board, Card, Id, Option<Id>> {
+        Board::cards()
+            .unwrap()
+            .nested(
+                (id(1), id(9)),
+                Card::id().unwrap(),
+                PageLimit::new(3).unwrap(),
+            )
+            .unwrap()
+    }
+
+    fn current() -> WithChildren<Board, Card> {
+        WithChildren {
+            record: Board {
+                org: id(1),
+                number: id(9),
+                title: Text::parse(b"Board", 8).unwrap(),
+            },
+            children: vec![Card {
+                id: id(7),
+                tenant: id(1),
+                board: Some(id(9)),
+                title: Text::parse(b"Card", 8).unwrap(),
+            }],
+        }
+    }
+
+    #[test]
+    fn nested_cast_rejects_cross_tenant_snapshots_and_both_owner_aliases() {
+        let mut snapshot = current();
+        let rows = [[("id", "7")]];
+        snapshot.record.org = id(2);
+        let cast = |snapshot: &WithChildren<Board, Card>| {
+            scope()
+                .cast(Some(snapshot), Ok(()), &rows, |_| Ok(()))
+                .err()
+        };
+        assert_eq!(cast(&snapshot), Some(vec![NestedError::ParentMismatch]));
+        snapshot.record.org = id(1);
+        snapshot.children[0].tenant = id(2);
+        assert_eq!(
+            cast(&snapshot),
+            Some(vec![NestedError::InvalidSnapshot { index: 0 }])
+        );
+        for name in ["tenant", "org_id", "board", "board_number"] {
+            let draft = scope().cast(None, Ok(()), &[[(name, "1")]], |_| Ok(()));
+            assert_eq!(
+                draft.err(),
+                Some(vec![child(0, "form", FieldCode::InvalidValue)])
+            );
+        }
+    }
+
+    #[test]
+    fn all_three_child_keys_are_protected_and_unlink_rechecks_tenant() {
+        let snapshot = current();
+        let rename =
+            |write: NestedWrite<Board>, ()| write.set(Board::title()?, &snapshot.record.title);
+        for column in [
+            Card::id().unwrap(),
+            Card::tenant().unwrap(),
+            Card::board().unwrap(),
+        ] {
+            let draft = scope()
+                .cast(Some(&snapshot), Ok(()), &[[("id", "7")]], |_| Ok(()))
+                .unwrap();
+            let mut tx = Tx::default();
+            tx.results.push_back(row(&["1", "9", "Board"]));
+            let result = draft.apply(&mut tx, rename, |write, ()| write.set(column, &id(2)));
+            assert!(matches!(
+                result,
+                Err(NestedWriteError::Child {
+                    index: 0,
+                    error: WriteError::Build(BuildError::ProtectedColumn)
+                })
+            ));
+        }
+        let draft = scope()
+            .allow_unlink()
+            .cast(
+                Some(&snapshot),
+                Ok(()),
+                &[[("id", "7"), ("_remove", "unlink")]],
+                |_| Ok(()),
+            )
+            .unwrap();
+        let mut tx = Tx::default();
+        let mut changed = row(&["7", "2", "9", "Card"]);
+        changed[0][2] = None;
+        tx.results.extend([row(&["1", "9", "Board"]), changed]);
+        let result = draft.apply(&mut tx, rename, |_, ()| {
+            panic!("unlink does not assign fields")
+        });
+        assert!(matches!(
+            result,
+            Err(NestedWriteError::ChildMismatch { index: 0 })
+        ));
+    }
+}

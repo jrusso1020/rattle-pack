@@ -102,13 +102,7 @@ impl<P: Path, R: Entity, K: Mode> Path for JoinPath<P, R, K> {
         let (last, prior) = slots.split_last().expect("a joined table");
         self.previous.render(from, prior);
         let parent = &prior[last.parent];
-        from.append(
-            &self.clause,
-            K::outer(),
-            &parent.prefix,
-            parent.names[last.parent_key],
-            &last.prefix,
-        );
+        from.append(&self.clause, K::outer(), &parent.prefix, &last.prefix);
     }
 }
 
@@ -153,17 +147,16 @@ impl<P: Path, R: Entity, K: Mode> JoinPath<P, R, K> {
             previous.last().columns
         };
         let target = R::table()?;
-        let left_key = position(columns, keys.left)?;
-        let right_key = position(target.columns, keys.right)?;
+        for part in &keys.parts {
+            position(columns, part.left)?;
+            position(target.columns, part.right)?;
+        }
         Ok(Self {
             previous,
             from_source,
-            uuid: keys.uuid,
-            left_nullable: keys.left_nullable,
             clause: JoinClause {
                 target,
-                left_key,
-                right_key,
+                parts: keys.parts,
                 conditions: vec![],
             },
             orderings: vec![],
@@ -211,8 +204,12 @@ pub struct Slot {
     orderings: Vec<(&'static str, Order)>,
     start: usize,
     parent: usize,
-    parent_key: usize,
-    key: usize,
+    keys: Vec<KeySlot>,
+}
+
+struct KeySlot {
+    source: usize,
+    target: usize,
 }
 
 pub trait Project<S>: Path {
@@ -230,8 +227,7 @@ impl<L: Model, A: Projection<L, Fields>> Project<A> for Select<L> {
             orderings: self.orderings.clone(),
             start: 0,
             parent: 0,
-            parent_key: 0,
-            key: 0,
+            keys: vec![],
         });
         Ok(())
     }
@@ -247,14 +243,15 @@ impl<P: Project<A>, R: Entity, K: Match<B::Output>, A, B: Projection<R, Fields>>
     fn layout(&self, fields: &(A, B), slots: &mut Vec<Slot>) -> Result<(), BuildError> {
         self.previous.layout(&fields.0, slots)?;
         let index = slots.len();
-        let (parent, columns) = if self.from_source {
-            (0, self.root().table.columns)
-        } else {
-            (index - 1, self.previous.last().columns)
-        };
-        let parent_key = include_key(&mut slots[parent].names, columns[self.clause.left_key]);
+        let parent = if self.from_source { 0 } else { index - 1 };
         let mut names = self.last().field_names(&fields.1)?;
-        let key = include_key(&mut names, self.last().columns[self.clause.right_key]);
+        let mut keys = Vec::with_capacity(self.clause.parts.len());
+        for part in &self.clause.parts {
+            keys.push(KeySlot {
+                source: include_key(&mut slots[parent].names, part.left),
+                target: include_key(&mut names, part.right),
+            });
+        }
         let prefix = if index == 1 {
             b"r.".to_vec()
         } else {
@@ -265,8 +262,7 @@ impl<P: Project<A>, R: Entity, K: Match<B::Output>, A, B: Projection<R, Fields>>
             prefix,
             orderings: self.orderings.clone(),
             parent,
-            parent_key,
-            key,
+            keys,
             start: 0,
         });
         Ok(())
@@ -279,23 +275,49 @@ impl<P: Project<A>, R: Entity, K: Match<B::Output>, A, B: Projection<R, Fields>>
     ) -> Result<Self::Output, RowError> {
         let (slot, prior) = slots.split_last().expect("a joined table");
         let previous = self.previous.read(&fields.0, prior, row)?;
-        let source = prior[slot.parent].start + slot.parent_key;
-        let target = slot.start + slot.key;
+        let parent = &prior[slot.parent];
+        let target = slot.start + slot.keys[0].target;
         let raw = &row.fields[slot.start..slot.start + slot.names.len()];
-        let matched = if raw.iter().all(Option::is_none) {
-            // An outer join may have already removed the entire parent binding.
-            let parent = &prior[slot.parent];
-            let absent = slot.parent != 0 && row.optional(parent.start + parent.key)?.is_none();
-            if !absent && (!self.left_nullable || row.optional(source)?.is_some()) {
-                if self.uuid {
+        let empty = raw.iter().all(Option::is_none);
+        // A previous outer join can erase a whole binding. Its own decoder
+        // has already ruled out a partially missing key.
+        let absent = slot.parent != 0
+            && row
+                .optional(parent.start + parent.keys[0].target)?
+                .is_none();
+        // MATCH FULL permits a wholly absent pair, never a partial one.
+        if empty
+            && !absent
+            && slot.keys.len() == 2
+            && self.clause.parts.iter().all(|p| p.left_nullable)
+        {
+            let left = parent.start + slot.keys[0].source;
+            let right = parent.start + slot.keys[1].source;
+            if row.optional(left)?.is_none() != row.optional(right)?.is_none() {
+                return Err(RowError::Null {
+                    column: if row.optional(left)?.is_none() {
+                        left
+                    } else {
+                        right
+                    },
+                });
+            }
+        }
+        for (part, key) in self.clause.parts.iter().zip(&slot.keys) {
+            let source = parent.start + key.source;
+            if !empty {
+                check_keys(row, part.uuid, source, slot.start + key.target)?;
+            } else if !absent && (!part.left_nullable || row.optional(source)?.is_some()) {
+                if part.uuid {
                     row.uuid(source)?;
                 } else {
                     row.id(source)?;
                 }
             }
+        }
+        let matched = if empty {
             None
         } else {
-            check_keys(row, self.uuid, source, target)?;
             let mut start = slot.start;
             Some(fields.1.read(row, &mut start, None)?)
         };

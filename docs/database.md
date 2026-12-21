@@ -31,6 +31,124 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 
 The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body, version, creation time and public UUID. Its separate `NewNote` input permits only a body. Model declarations do not generate DDL or modify recorded migrations.
 
+### Named and composite keys
+
+[Notes](../examples/notes/src/model.rs) looks up a note by ID or public UUID. [Dispatch](../examples/dispatch/src/store.rs) requires a project for either lookup. Its `Ticket::public_key()?.select((project, uuid))?` binds the two values together. Use a named key when leaving out a column would change which records the operation can reach.
+
+In the [shelf example](../crates/db/examples/migrations.rs), two libraries both have a shelf numbered 1. A volume belongs to the shelf identified by its library and shelf number.
+
+```rust
+pub mod library {
+    use pack_db::{associations, model, BuildError, Id, Insert, Text, Update};
+
+    model! {
+        pub struct Shelf("shelves") {
+            pub library: Id => "library_id",
+            pub number: Id,
+        }
+        keys { pub identity(library, number); }
+    }
+    model! {
+        pub struct Volume("volumes") {
+            pub library: Id => "library_id",
+            pub shelf: Id => "shelf_no",
+            pub number: Id,
+            pub title: Text(64),
+        }
+        keys { pub identity(library, number); }
+    }
+    associations! {
+        pub has_many Shelf::volumes(library, number) => Volume::location(library, shelf);
+    }
+
+    pub fn shelve(shelf: &Shelf, number: Id, title: &Text) -> Result<Insert<Volume>, BuildError> {
+        Shelf::volumes()?.insert(shelf)?
+            .set(Volume::number()?, &number)?
+            .set(Volume::title()?, title)
+    }
+
+    pub fn rename(shelf: &Shelf, number: Id, title: &Text) -> Result<Update<Volume>, BuildError> {
+        let key = Shelf::identity()?.value(shelf)?;
+        Shelf::volumes()?.update_by_key(key, Volume::number()?, &number)?
+            .set(Volume::title()?, title)
+    }
+}
+```
+
+- Declare one or two required fields per key. Fields default to `Id`. Write `keys { pub by_uuid(public_id: Uuid); pub in_project(project, public_id: Uuid); }` for alternate UUID lookups. Use a different name for each method and field.
+- Pass `Shelf::identity()?.select((library, number))?` to `db.optional`. A second result signals a uniqueness error. Use `predicate` to compose a filter, `update` to change other fields, or `delete` to remove the matching record. Updating through a key protects all its columns.
+- Pass `Shelf::volumes()?.select(&shelf, limit)?` to `db.all` and `Volume::location()?.select(&volume)?` to `db.optional`. The association pairs columns in declaration order. Its writes bind both owner columns. A child key used by `update_by_key` or `delete_by_key` must be unique within the shelf.
+- Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and a trusted `Change::Sql` for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
+- Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
+
+### Reading composite associations
+
+To show the two highest-numbered volumes on each shelf, filter the shelf query to an authorized library. The second query partitions by both library and shelf number. Empty shelves stay in the result.
+
+```rust
+pub fn shelf_contents<D: pack_db::Database>(db: &D, library_id: pack_db::Id)
+    -> Result<Vec<pack_db::WithChildren<library::Shelf, library::Volume>>, pack_db::FetchError<D::Error>>
+{
+    use library::{Shelf, Volume};
+    use pack_db::{Order, PageLimit};
+
+    let mut shelves = Shelf::select(PageLimit::new(10).unwrap())?;
+    shelves.eq(&Shelf::library()?, &library_id)?;
+    shelves.order_by(&Shelf::number()?, Order::Asc)?;
+    let volumes = Volume::select(PageLimit::new(2).unwrap())?;
+    db.all(shelves.preload_per_parent(
+        Shelf::volumes()?, volumes, Volume::number()?, Order::Desc,
+    )?)
+}
+```
+
+Choose the operation based on the result you need.
+
+| Goal | Operation |
+| --- | --- |
+| Read matching pairs in one statement | `shelves.inner_join(Shelf::volumes()?)?` |
+| Include shelves without volumes | `shelves.left_join(Shelf::volumes()?)?` |
+| Find only empty shelves | `shelves.filter(Shelf::volumes()?.missing()?)?` |
+| Share a child page across loaded shelves | `db.children_many(&Shelf::volumes()?, &rows, volumes)` |
+| Load each referenced shelf once | `db.parents(&Volume::location()?, &copies, shelves)` |
+
+A join compares both columns and checks both when decoding projected rows. A preload issues one query per populated level. Use `preload` for a shared page or `preload_per_parent` for a [separate limit](#per-parent-limits) on each group. Multiple queries can see different committed data. Use a suitable transaction isolation level when the entire tree needs a consistent snapshot.
+
+PostgreSQL batches bind two arrays and [expand them together](https://www.postgresql.org/docs/16/functions-array.html). Requesting shelves (2, 1) and (1, 2) excludes (1, 1). Up to 64 input records fit in one batch. Child groups follow the requested order, including empty groups. A standalone inverse query must have room for every distinct pair. Nested inverse queries derive their own limit and share the loaded parent within that level. Missing required parents and unexpected rows are errors.
+
+### Resuming one shelf
+
+Use [`join_per_parent`](#paging-children-per-parent) to load the shelves and their volumes in one statement. Pass the full shelf identity to `after`. For example, if shelf 8 in library 4 returned volumes 7 and 6, pass `Some((shelf_number, last_volume))` with 8 and 6. Only that shelf resumes below 6. Every other shelf starts at its highest volume number.
+
+```rust
+pub fn shelf_pages<D: pack_db::Database>(
+    db: &D,
+    library_id: pack_db::Id,
+    resume: Option<(pack_db::Id, pack_db::Id)>,
+) -> Result<Vec<pack_db::WithChildren<library::Shelf, library::Volume>>, pack_db::FetchError<D::Error>>
+{
+    use library::{Shelf, Volume};
+    use pack_db::{Order, PageLimit};
+
+    let mut shelves = Shelf::select(PageLimit::new(10).unwrap())?;
+    shelves.eq(&Shelf::library()?, &library_id)?;
+    let mut pages = shelves.join_per_parent(
+        Shelf::volumes()?, Volume::select(PageLimit::new(2).unwrap())?,
+        Volume::number()?, Order::Desc,
+    )?;
+    if let Some((shelf_number, last_volume)) = resume {
+        pages.after((library_id, shelf_number), last_volume)?;
+    }
+    db.all(pages)
+}
+```
+
+Let the compiler infer the owner type from the association. If you previously wrote `join_per_parent::<Book, Option<Id>, _>` for a nullable link, use `join_per_parent::<Book, _, _>` or omit the type arguments. A checkpoint always identifies an existing parent.
+
+Keep the authorized library filter on the parent query. A checkpoint only controls where the child page starts. The [runnable example](../crates/db/examples/migrations.rs) uses a second child field to break a tie on priority. Run `scripts/showcase migrations` to compare the result with SQL window ranks.
+
+For optional pairs and edits, see [nested writes with composite owners](#nested-writes-with-composite-owners).
+
 ### PostgreSQL ranges
 
 A pass valid through leap day includes February 29. The next pass starts March 1. PostgreSQL stores an inclusive end date as the following exclusive date. `PgRange<Date>` does the same as soon as you construct it, so reading the pass back does not trigger a change.
@@ -839,7 +957,7 @@ Here both fields are required `Id` values. See [UUID keys and relationships](#uu
 ```text
 let create = Note::insert()?.set(Note::body()?, &body)?;
 let note = db.insert(create)?;
-let edit = Note::update(Note::id()?, &id)?
+let edit = Note::identity()?.update(id)?
     .optimistic_lock(Note::version()?, expected)?
     .set(Note::body()?, &replacement)?;
 let changed = db.update(edit)?;
@@ -997,6 +1115,65 @@ The last two type arguments describe the child's foreign key and its own identit
 
 Only load credits the caller may change. A submitted UUID must match a credit in that snapshot. Two spellings of the same UUID count as a duplicate. Updates also match the album in SQL so a credit moved after validation cannot be changed by the old owner. Run `scripts/showcase nested` to verify that a duplicate role rolls back the parent rename and earlier credit edit.
 
+### Nested writes with composite owners
+
+The [set list example](../crates/db/examples/nested.rs) has two organizations with the same list number. A song must keep its organization even after the editor removes it from the list. Supply the authorized organization and list number separately from the submitted fields.
+
+```rust
+pub mod concerts {
+    use pack_db::{
+        associations, cast, model, BuildError, CompositeNested, CompositeNestedChangeset,
+        Database, Id, NestedCast, NestedResult, PageLimit, Text, WithChildren, WriteSession,
+    };
+
+    model! {
+        pub struct SetList("set_lists") { pub org: Id, pub number: Id, pub name: Text(32) }
+    }
+    model! {
+        pub struct Song("songs") {
+            pub id: Id,
+            pub org: Id => "org_id",
+            pub list: Option<Id> => "list_number",
+            pub title: Text(32),
+        }
+    }
+    associations! {
+        pub has_many SetList::songs(org, number) => Song::owner(org, list?);
+    }
+
+    pub type Editor = CompositeNested<SetList, Song, Id, Option<Id>>;
+    pub type Edit = CompositeNestedChangeset<SetList, Song, Text, Text, Id, Option<Id>>;
+
+    pub fn editor(owner: (Id, Id), limit: PageLimit) -> Result<Editor, BuildError> {
+        Ok(SetList::songs()?.nested(owner, Song::id()?, limit)?.allow_unlink())
+    }
+
+    pub fn edit(scope: Editor, current: Option<&WithChildren<SetList, Song>>,
+                name: &str, rows: &[Vec<(&str, &str)>]) -> NestedCast<Edit> {
+        let parent = cast!(SetList { name }, &[("name", name)] => name);
+        scope.cast(current, parent, rows, |pairs| cast!(Song { title }, pairs => title))
+    }
+
+    pub fn save<D: Database>(db: &D, draft: Edit) -> NestedResult<SetList, Song, D::Error>
+    where D::Tx: WriteSession {
+        draft.save(db, |write, name| write.set(SetList::name()?, &name),
+            |write, title| write.set(Song::title()?, &title))
+    }
+}
+```
+
+Pass `None` to create a list with the supplied pair. To edit, pass `Some(&loaded)` with an authorized snapshot. The cast checks the list's identity and every child link, including children omitted from the submission. The database assigns new song IDs. The assignment callbacks cannot change either owner column or the generated song ID.
+
+Each update, delete and unlink matches the song ID **and both owner columns**. A stale operation rolls back the entire save. Use `allow_delete()` separately when an editor can also delete a song. An absent link produces `None` from `Song::owner()?.select(&song)?`, so callers can skip the database. A present pair that fails to resolve in a batch is a missing-parent error.
+
+| Child declaration | PostgreSQL constraint | Effect of unlink |
+| --- | --- | --- |
+| `owner(org, list)` | Both fields required | Unlink unavailable |
+| `owner(org, list?)` | Required organization and nullable list, default `MATCH SIMPLE` | Keep the organization, clear the list |
+| `owner(org?, list?)` | Two nullable fields and `MATCH FULL` | Clear both together |
+
+Place the required column first when only one component is nullable. The question marks must match the model. Add the [foreign key constraint](https://www.postgresql.org/docs/16/ddl-constraints.html) in the migration. PostgreSQL's default matching permits a half-filled nullable pair. `MATCH FULL` rejects it even for direct SQL writers. Inverse loads also reject a half-filled full pair with `BuildError::PartialKey`. Run `scripts/showcase nested` to exercise both unlink policies and recovery from a stale edit.
+
 ## Removing children explicitly
 
 Both operations are disabled by default. Choose permissions in application code for the authorized collection. A removal row must contain exactly the child identity field and the reserved `_remove` field. It bypasses both the ordinary field validator and the assignment callback. Never use the callback as your authorization check.
@@ -1124,7 +1301,7 @@ The table shows a single hop. With nesting, a related record carries the next re
 
 - The root page controls how many books you get. For a single related record, the loader derives its own cap from the number of distinct keys, replacing the related selection's limit. A filter can hide a card and yield `None`. Filtering out a referenced borrower fails the lookup because the book has a non-null key.
 - Enforce a unique foreign key for `has_one`. With fewer than 64 keys, the loader requests an extra row to catch duplicate matches. At 64 keys, PostgreSQL sorts larger groups first so a duplicate cannot hide beyond the result cap. The output retains root order. Ambiguous results fail before any deeper lookup.
-- If you already have records in memory, use the [standalone relationship methods](#one-to-one-and-optional-relationships). Those use individual bindings for up to 15 distinct keys.
+- If you already have records in memory, use the [standalone relationship methods](#one-to-one-and-optional-relationships). Single-column links use individual bindings for up to 15 distinct keys. [Composite links](#reading-composite-associations) use two arrays.
 
 ### Loading sibling associations
 
@@ -1184,7 +1361,7 @@ pub fn member_picks<S: pack_db::Session>(tx: &mut S)
 With ten members, this returns at most twenty books and twenty reading-list entries in at most three SELECTs. Members with no matches still have an empty vector. Use `preload` and `preload_per_parent` together when only one level needs its own quota.
 
 - Apply child filters and any leading `order_by` terms before calling `preload_per_parent`. PostgreSQL ranks matching rows within each parent using [ROW_NUMBER](https://www.postgresql.org/docs/16/tutorial-window.html). The [Lending example](../crates/db/examples/lending.rs) sorts by version, then by ID to settle ties.
-- Choose a non-null `Id` or `Uuid` unique within the parent. The builder rejects a nullable key, the foreign key itself or a duplicate ordering of that final key with `BuildError::PreloadOrder`. The database schema must enforce uniqueness. The final key counts toward the eight ordering terms.
+- Choose a non-null `Id` or `Uuid` unique within the parent. The builder rejects a nullable key, any owner column or a duplicate ordering of that final key with `BuildError::PreloadOrder`. The database schema must enforce uniqueness. The final key counts toward the eight ordering terms.
 - The actual parent count times the child limit must fit in 64 rows for each relationship. For a limit of two, 32 parents fit. A 33rd causes `PreloadError::TooManyParents { max: 32 }` before the child SELECT, even if some parents have no matches. Reduce the parent page or the per-parent limit. PostgreSQL may examine more rows than it returns.
 - This query requires PostgreSQL. The adapter checks the total result and each group's length. A group over its limit returns `PreloadError::ChildLimitExceeded` with the zero-based parent position. As with shared preloads, child failures carry their depth in `FetchError::Preload`.
 
@@ -1304,8 +1481,8 @@ pub mod recent_loans {
 Start with `db.all(recent_loans::page(None, None)?)?`. If member 1 has IDs 14, 12 and 1, the first page shows 14 and 12. Pass `Some((member_id, last_book_id))` with 1 and 12 to show only 1 for that member. Everyone else starts at their newest book again. To move to the next set of members, pass the last member ID as `after_member`. The parent query determines membership even if you supply a checkpoint for someone outside the page.
 
 - Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable non-null key unique within the parent. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
-- Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query adds the parent key in ascending order if absent. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
-- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs two bindings per field in the child order. With no other filters, you can resume seven members on a single ID or three on a two-field key. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
+- Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query preserves your parent ordering and appends missing parent key columns in ascending order. Keep foreign key columns out of the child order because they are constant within a group. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
+- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs two bindings per child ordering field, plus one extra binding for a two-column owner. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
 
 Run `scripts/showcase lending` to [compare both approaches](../crates/db/examples/lending.rs) across a tie. [Notes](../examples/notes/README.md) pages revisions newest first. [Dispatch](../examples/dispatch/README.md) filters tickets before taking two per project.
 
@@ -2198,11 +2375,46 @@ pub fn books() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
 
 Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same database methods. Columns are required by default. Use `table.column(Column::new("author", Text::new()).nullable())` for an optional author. [Notes](../examples/notes/src/schema.rs) adds a timestamp to an existing table. [Dispatch](../examples/dispatch/src/schema.rs) uses references, a composite primary key and an ordered index.
 
-- Steps run in declaration order. Local checks reject malformed identifiers, invalid defaults and references to a table created later in the same version. PostgreSQL checks the installed schema, reserved words and foreign key uniqueness. Choose lowercase unquoted identifiers in the `public` schema.
+- Steps run in declaration order. Local checks reject malformed identifiers, invalid defaults and references to a table created later in the same version. PostgreSQL checks the installed schema, reserved words and foreign key uniqueness. Choose lowercase unquoted identifiers. The default schema is `public`.
 - Use `Change::Sql` only for trusted, complete statements such as grants. Keep their terminators. The final script, including newlines and escaped literals, must fit in 8192 bytes.
 - Keep `Migration::new` for existing scripts. When converting a version, compare `migration.sql()` against the original bytes before applying. A change in whitespace counts as drift. The Notes and Dispatch showcases compare the stored scripts with their original SQL fixtures.
 
 **Upgrading Rust callers.** `Migration` now owns its SQL. Use `migration.sql()` in place of field access. Borrow the manifest or clone an entry when reusing it. The type implements `Clone` and no longer implements `Copy`.
+
+### Schema prefixes
+
+A schema prefix lets two tables share the same name and IDs. Declare the prefix on both the model and its migration. The model fixes the table used by reads, inserts, updates and associations. The migration renderer qualifies typed tables, added columns, index targets and foreign key targets in that version.
+
+```rust
+pub mod archive {
+    use pack_db::{model, Id, Migration, PostgresSchema, Text};
+    use pack_db::schema::{Change, Kind, SchemaError, Table, Text as SqlText};
+
+    model! {
+        pub struct ArchivedBook("archive", "books") {
+            #[generated]
+            pub id: Id,
+            pub title: Text(128),
+        }
+    }
+
+    pub fn create() -> Result<Migration, SchemaError> {
+        let books = Table::new("books")
+            .add("id", Kind::Identity)
+            .add("title", SqlText::new().printable(128));
+        Migration::schema(1, "archive", PostgresSchema::in_schema("archive"), &[
+            Change::Sql("CREATE SCHEMA archive;"),
+            Change::CreateTable(books),
+        ])
+    }
+}
+```
+
+This example starts a fresh manifest. In an existing database, append the next version to the shared manifest. `public.pack_migrations` records all versions, including ones for other schemas. Changing the prefix of an installed version changes its SQL and triggers drift detection.
+
+Supply one static schema name. Use separate table and schema arguments, since `"archive.books"` is rejected as a single identifier. The default `PostgresSchema` keeps the original `public` SQL. The renderer leaves trusted `Change::Sql` fragments untouched and keeps the connection's `search_path` unchanged. Configure privileges separately for each role.
+
+Run `scripts/showcase migrations` for the [two-schema example](../crates/db/examples/migrations.rs). A book exists in both schemas with ID 1. A second book exists only in `public`. An archive edition can reference the first book. A scoped insert for the second returns `None`.
 
 ## Adding a driver
 
