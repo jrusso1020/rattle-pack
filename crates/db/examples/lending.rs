@@ -2,8 +2,9 @@
 use pack_db::postgres::{Constraint, Error};
 use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
 use pack_db::{
-    associations, model, BuildError, Database, Id, Migration, Order, PageLimit, Postgres,
-    PostgresSchema, Session, Text, TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Database, FetchError, HasOne, Id, Migration, Order, PageLimit,
+    Postgres, PostgresSchema, PreloadError, ReadQuery, ReturningSession, Session, Text,
+    TransactionError, WriteError, WriteSession,
 };
 
 model! {
@@ -17,6 +18,7 @@ model! {
     pub struct Card("cards") {
         pub member: Id => "member_id",
         pub number: Id,
+        pub active: bool,
     }
 }
 
@@ -33,6 +35,7 @@ model! {
     pub struct Reading("reading_list") {
         pub member_id: Id,
         pub book_id: Id,
+        pub pinned: bool,
     }
 }
 
@@ -72,24 +75,122 @@ fn install(db: &Postgres<'_>) {
         ],
     )
     .unwrap();
-    db.migrate(&[migration]).unwrap();
+    let activation = Migration::schema(
+        2,
+        "card_activation",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "cards",
+            Column::new("active", Kind::Boolean(Some(false))),
+        )],
+    )
+    .unwrap();
+    let pins = Migration::schema(
+        3,
+        "reading_list_pins",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "reading_list",
+            Column::new("pinned", Kind::Boolean(Some(false))),
+        )],
+    )
+    .unwrap();
+    db.migrate(&[migration, activation, pins]).unwrap();
+}
+
+// Which of Ada's loans also appear on Grace's reading list?
+fn loan_requests(
+    db: &Postgres<'_>,
+    members: &[Member],
+    books: &[Book],
+) -> Result<(), FetchError<Error>> {
+    let ada = members[0].id;
+    let grace = members[1].id;
+    let page = PageLimit::new(10).unwrap();
+    let requests = || {
+        let mut readers = Member::select(page)?;
+        readers.order_by(&Member::id()?, Order::Asc)?;
+        let mut loans = Book::select(page)?;
+        loans
+            .eq(&Book::holder()?, &ada)?
+            .order_by(&Book::id()?, Order::Asc)?;
+        let mut wanted = Reading::select(page)?;
+        wanted.eq(&Reading::member_id()?, &grace)?;
+        let books = loans.preload(Book::readings()?, wanted);
+        Ok::<_, BuildError>(readers.preload(Member::books()?, books))
+    };
+
+    let rows = db.all(requests()?)?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].record.id, ada);
+    assert_eq!(rows[1].record.id, grace);
+    assert!(rows[1].children.is_empty());
+    let loans = &rows[0].children;
+    assert_eq!(loans.len(), 2);
+    assert_eq!(loans[0].record.id, books[0].id);
+    assert_eq!(loans[0].children.len(), 1);
+    assert_eq!(loans[0].children[0].member_id, grace);
+    assert_eq!(loans[1].record.id, books[2].id);
+    assert!(loans[1].children.is_empty());
+
+    // Read an uncommitted deletion through the same session, then undo it.
+    let mut tx = db.begin().unwrap();
+    let readers = Book::readings()?.through(Reading::member()?);
+    let remove = readers.detach_by_keys(books[0].id, grace)?;
+    assert!(tx.delete(remove).unwrap().unwrap().pinned);
+    let pending = tx.all(requests()?)?;
+    assert!(pending[0].children[0].children.is_empty());
+    tx.rollback().unwrap();
+    assert_eq!(db.all(requests()?)?[0].children[0].children.len(), 1);
+    println!("Grace wants one of Ada's two loans. A rolled-back change restored her request.");
+    Ok(())
 }
 
 fn reading_lists(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Result<(), BuildError> {
     let page = PageLimit::new(10).unwrap();
     let ada = members[0].id;
     let grace = members[1].id;
-    for (member, book) in [(ada, books[0].id), (ada, books[1].id), (grace, books[0].id)] {
-        let link = Reading::insert()?
-            .set(Reading::member_id()?, &member)?
-            .set(Reading::book_id()?, &book)?;
-        db.insert(link).unwrap().unwrap();
+    let reading_list = Member::readings()?.through(Reading::book()?);
+    let shared = &books[0];
+    for (member, book) in [
+        (&members[0], shared),
+        (&members[0], &books[1]),
+        (&members[1], shared),
+    ] {
+        let link = db
+            .insert(reading_list.attach(member, book)?)
+            .unwrap()
+            .unwrap();
+        assert!(!link.pinned);
     }
+    let pin = reading_list
+        .update_link(&members[1], shared)?
+        .set(Reading::pinned()?, &true)?;
+    let pinned = db.update(pin).unwrap().unwrap();
+    assert!(pinned.pinned);
+    assert_eq!((pinned.member_id, pinned.book_id), (grace, shared.id));
+
+    // A duplicate add keeps the existing pin. A missing link stays missing.
+    let retry = reading_list
+        .attach_by_keys(grace, shared.id)?
+        .on_conflict(reading_list.link_key()?)?;
+    assert!(db.insert(retry).unwrap().is_none());
+    let absent = reading_list
+        .update_link_by_keys(grace, books[1].id)?
+        .set(Reading::pinned()?, &true)?;
+    assert!(db.update(absent).unwrap().is_none());
+    let missing = Id::new(999).unwrap();
+    for (member, book) in [(missing, shared.id), (ada, missing)] {
+        let invalid = reading_list.attach_by_keys(member, book)?;
+        assert!(matches!(db.insert(invalid),
+            Err(TransactionError::Operation(WriteError::Adapter(Error::Constraint(v))))
+                if v.kind == Constraint::ForeignKey));
+    }
+    loan_requests(db, members, books).unwrap();
     let mut order = Reading::select(page)?;
     order
         .order_by(&Reading::book_id()?, Order::Asc)?
         .order_by(&Reading::member_id()?, Order::Asc)?;
-    let reading_list = Member::readings()?.through(Reading::book()?);
     let lists = db
         .through(&reading_list, members, order, Book::select(page)?)
         .unwrap();
@@ -99,9 +200,10 @@ fn reading_lists(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Resul
     assert_eq!(lists.get(grace).unwrap()[0].id, books[0].id);
 
     // Remove a membership without deleting its book or the other member's link.
-    let remove =
-        Reading::delete(Reading::member_id()?, &ada)?.filter(Reading::book_id()?, &books[0].id)?;
-    db.delete(remove).unwrap().unwrap();
+    let remove = reading_list.detach(&members[0], shared)?;
+    assert!(!db.delete(remove).unwrap().unwrap().pinned);
+    let retry = reading_list.detach_by_keys(ada, shared.id)?;
+    assert!(db.delete(retry).unwrap().is_none());
     let readers = Book::readings()?.through(Reading::member()?);
     let by_book = db
         .through(
@@ -115,7 +217,7 @@ fn reading_lists(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Resul
     assert_eq!(by_book.get(books[0].id).unwrap()[0].id, grace);
     assert_eq!(by_book.get(books[1].id).unwrap()[0].id, ada);
     assert!(by_book.get(books[2].id).unwrap().is_empty());
-    println!("Two reading lists shared one book. Removing a link preserved the other reader.");
+    println!("Removing Ada's link preserved the shared book and Grace's pin.");
     Ok(())
 }
 
@@ -162,6 +264,122 @@ fn joined_shelf(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Result
     Ok(())
 }
 
+fn borrower_cards(db: &Postgres<'_>) -> Result<(), FetchError<Error>> {
+    let page = PageLimit::new(10).unwrap();
+    let mut shelf = Book::select(page)?;
+    shelf.order_by(&Book::id()?, Order::Asc)?;
+    let borrowers = Member::select(page)?.preload(Member::card()?, Card::select(page)?);
+    let rows = db.all(shelf.preload(Book::borrower()?, borrowers))?;
+    assert_eq!(rows.len(), 3);
+    let ada = rows[0].parent.as_ref().unwrap();
+    assert_eq!(ada.record.name.as_bytes(), b"Ada");
+    assert_eq!(ada.child.as_ref().unwrap().member, ada.record.id);
+    assert!(rows[1].parent.is_none());
+    assert!(std::sync::Arc::ptr_eq(
+        ada,
+        rows[2].parent.as_ref().unwrap()
+    ));
+
+    let mut readers = Member::select(page)?;
+    readers.order_by(&Member::id()?, Order::Asc)?;
+    let overview = readers
+        .preload(Member::card()?, Card::select(page)?)
+        .preload_per_parent(
+            Member::books()?,
+            Book::select(PageLimit::new(2).unwrap())?,
+            Book::id()?,
+            Order::Desc,
+        )?;
+    let members = db.all(overview)?;
+    assert_eq!(members.len(), 2);
+    let (card, loans) = &members[0].related;
+    assert_eq!(
+        card.as_ref().unwrap().number,
+        ada.child.as_ref().unwrap().number
+    );
+    assert_eq!(loans.len(), 2);
+    assert_eq!(loans[0].id, rows[2].record.id);
+    let (card, loans) = &members[1].related;
+    assert!(card.is_none() && loans.is_empty());
+    println!("Two books shared Ada and her card. The available book and Grace's missing card stayed visible.");
+    Ok(())
+}
+
+// Issuing a card and activating it are separate operations. A retry must
+// never replace an existing card or deactivate it.
+fn issue_card(db: &Postgres<'_>, ada: &Member, grace: &Member) -> Result<(), BuildError> {
+    let issued = db.insert(Member::card()?.insert(ada)?).unwrap().unwrap();
+    assert_eq!(issued.member, ada.id);
+    assert!(!issued.active);
+    let activate = Member::card()?
+        .update(ada)?
+        .filter(Card::number()?, &issued.number)?
+        .set(Card::active()?, &true)?;
+    let active = db.update(activate).unwrap().unwrap();
+    assert!(active.active);
+    assert_eq!(active.number, issued.number);
+
+    let duplicate = Member::card()?.insert_by_key(ada.id)?;
+    assert!(matches!(db.insert(duplicate),
+        Err(TransactionError::Operation(WriteError::Adapter(Error::Constraint(v))))
+            if v.kind == Constraint::Unique && v.matches("public", "cards", "cards_member_id_key")));
+    let retry = Member::card()?
+        .insert(ada)?
+        .on_conflict_do_nothing(Card::member()?)?;
+    assert!(db.insert(retry).unwrap().is_none());
+
+    let missing = Id::new(999).unwrap();
+    assert!(db
+        .insert(Member::card()?.insert_by_key(missing)?)
+        .unwrap()
+        .is_none());
+    let stale = Member {
+        id: missing,
+        name: Member::name()?.cast(b"Former member").unwrap(),
+    };
+    assert!(matches!(db.insert(Member::card()?.insert(&stale)?),
+        Err(TransactionError::Operation(WriteError::Adapter(Error::Constraint(v))))
+            if v.kind == Constraint::ForeignKey && v.matches("public", "cards", "cards_member_id_fkey")));
+    let no_card = Member::card()?
+        .update_by_key(grace.id)?
+        .set(Card::active()?, &true)?;
+    assert!(db.update(no_card).unwrap().is_none());
+
+    // Replace a card explicitly in a transaction, then replay stale requests.
+    let mut tx = db.begin().unwrap();
+    let original = tx
+        .delete(Member::card()?.delete_by_key(ada.id)?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.number, issued.number);
+    assert!(original.active);
+    let new = tx
+        .insert(Member::card()?.insert_by_key(ada.id)?)
+        .unwrap()
+        .unwrap();
+    assert_ne!(new.number, issued.number);
+    assert_eq!(new.member, ada.id);
+    let edit = Member::card()?
+        .update_by_key(ada.id)?
+        .filter(Card::number()?, &issued.number)?
+        .set(Card::active()?, &true)?;
+    let revoke = Member::card()?
+        .delete(ada)?
+        .filter(Card::number()?, &issued.number)?;
+    assert!(tx.update(edit).unwrap().is_none());
+    assert!(tx.delete(revoke).unwrap().is_none());
+    let current = tx.all(Card::select(PageLimit::new(2).unwrap())?).unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].number, new.number);
+    assert_eq!(current[0].member, ada.id);
+    assert!(!current[0].active);
+    tx.rollback().unwrap();
+    println!(
+        "Issued and activated one card. Duplicate, missing parent and stale card checks passed."
+    );
+    Ok(())
+}
+
 fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let page = PageLimit::new(10).unwrap();
     let one = PageLimit::new(1).unwrap();
@@ -175,8 +393,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     }
     let ada = &members[0];
     let grace = &members[1];
-    let card = Card::insert()?.set(Card::member()?, &ada.id)?;
-    db.insert(card).unwrap().unwrap();
+    issue_card(db, ada, grace)?;
     let cards = db
         .child_per_parent(&Member::card()?, &members, Card::select(one)?)
         .unwrap();
@@ -215,6 +432,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert!(groups[1].rows.is_empty());
     println!("One card, two borrowed books and one available book. Two loans share one borrower.");
 
+    borrower_cards(db).unwrap();
     joined_shelf(db, &members, &books)?;
 
     // A foreign key blocks erasing the member. A nonunique scope must roll back.
@@ -230,7 +448,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(db.all(Book::select(page)?).unwrap().len(), 3);
 
     // A composed deletion participates in the caller's rollback.
-    let undo = Card::delete(Card::member()?, &ada.id)?;
+    let undo = Member::card()?.delete(ada)?;
     let pending = Member::select(page)?.left_join(Member::card()?)?;
     let rolled_back = db.transaction(|tx| {
         let removed = tx.delete(undo).unwrap().unwrap();
@@ -258,8 +476,8 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
         .set(Book::holder()?, &grace.id)?;
     let current = db.update(transfer).unwrap().unwrap();
     let remove = |holder: Id, version: Id| {
-        Book::delete(Book::id()?, &old.id)?
-            .filter(Book::holder()?, &holder)?
+        Member::books()?
+            .delete_by_key(holder, Book::id()?, &old.id)?
             .optimistic_lock(Book::version()?, version)
     };
     assert!(db.delete(remove(grace.id, old.version)?).unwrap().is_none());
@@ -285,8 +503,253 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// Count real SELECTs with a full page of members and loans. Keep the
+// larger fixture inside a transaction and roll it back after the check.
+fn full_page(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let page = PageLimit::new(64).unwrap();
+    let mut tx = db.begin().unwrap();
+    let guest = Member::name()?.cast(b"Guest").unwrap();
+    let title = Book::title()?.cast(b"Library copy").unwrap();
+    let mut readers = Vec::new();
+    for _ in 0..page.get() {
+        readers.push(Member::insert()?.set(Member::name()?, &guest)?);
+    }
+    let mut copies = Vec::new();
+    let mut cards = Vec::new();
+    for member in tx.insert_all_returning(readers, page).unwrap() {
+        cards.push(Member::card()?.insert(&member)?);
+        copies.push(
+            Book::insert()?
+                .set(Book::title()?, &title)?
+                .set(Book::holder()?, &member.id)?,
+        );
+    }
+    assert_eq!(tx.insert_all_returning(cards, page).unwrap().len(), 64);
+    let mut entries = Vec::new();
+    let reading_list = Member::readings()?.through(Reading::book()?);
+    for book in tx.insert_all_returning(copies, page).unwrap() {
+        entries.push(reading_list.attach_by_keys(book.holder.unwrap(), book.id)?);
+    }
+    assert_eq!(tx.insert_all_returning(entries, page).unwrap().len(), 64);
+
+    for ranked in [false, true] {
+        let mut members = Member::select(page)?;
+        members
+            .eq(&Member::name()?, &guest)?
+            .order_by(&Member::id()?, Order::Desc)?;
+        let query = if ranked {
+            let one = PageLimit::new(1).unwrap();
+            let loans = Book::select(one)?.preload_per_parent(
+                Book::readings()?,
+                Reading::select(one)?,
+                Reading::member_id()?,
+                Order::Asc,
+            )?;
+            members.preload_per_parent(Member::books()?, loans, Book::id()?, Order::Desc)?
+        } else {
+            let loans = Book::select(page)?.preload(Book::readings()?, Reading::select(page)?);
+            members.preload(Member::books()?, loans)
+        };
+        let mut selects = 0;
+        let result = query
+            .run(tx.dialect(), |sql, params, cap| {
+                selects += 1;
+                tx.select(sql, params, cap)
+            })
+            .unwrap();
+        assert_eq!(selects, 3);
+        assert_eq!(result.len(), 64);
+        for member in result {
+            assert_eq!(member.children.len(), 1);
+            let loan = &member.children[0];
+            assert_eq!(loan.record.holder, Some(member.record.id));
+            assert_eq!(loan.children.len(), 1);
+            assert_eq!(loan.children[0].member_id, member.record.id);
+            assert_eq!(loan.children[0].book_id, loan.record.id);
+        }
+    }
+    // Load the card and the latest loan for each reader from one member page.
+    let mut members = Member::select(page)?;
+    members
+        .eq(&Member::name()?, &guest)?
+        .order_by(&Member::id()?, Order::Desc)?;
+    let overview = members
+        .preload(Member::card()?, Card::select(page)?)
+        .preload_per_parent(
+            Member::books()?,
+            Book::select(PageLimit::new(1).unwrap())?,
+            Book::id()?,
+            Order::Desc,
+        )?;
+    let mut selects = 0;
+    let results = overview
+        .run(tx.dialect(), |sql, params, cap| {
+            selects += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(selects, 3);
+    assert_eq!(results.len(), 64);
+    for member in results {
+        let (card, loans) = member.related;
+        assert_eq!(card.unwrap().member, member.record.id);
+        assert_eq!(loans.len(), 1);
+        assert_eq!(loans[0].holder, Some(member.record.id));
+    }
+    println!("64 members received their card and latest loan in three SELECTs.");
+
+    // The inverse and optional child lookups both need the full 64-key page.
+    let one = PageLimit::new(1).unwrap();
+    let mut books = Book::select(page)?;
+    books
+        .eq(&Book::title()?, &title)?
+        .order_by(&Book::id()?, Order::Asc)?;
+    let owners = Member::select(one)?.preload(Member::card()?, Card::select(one)?);
+    let query = books.preload(Book::borrower()?, owners);
+    let mut calls = 0;
+    let loans = query
+        .run(tx.dialect(), |sql, params, cap| {
+            calls += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(calls, 3);
+    assert_eq!(loans.len(), 64);
+    for loan in &loans {
+        let owner = loan.parent.as_ref().unwrap();
+        assert_eq!(loan.record.holder, Some(owner.record.id));
+        assert_eq!(owner.child.as_ref().unwrap().member, owner.record.id);
+    }
+
+    // Deliberately misdeclare the loans as one-to-one. The last member
+    // has two copies, and the duplicate is row 65 in ordinary ID order.
+    let mut readers = Member::select(page)?;
+    readers
+        .eq(&Member::name()?, &guest)?
+        .order_by(&Member::id()?, Order::Asc)?;
+    let last = tx
+        .last(Member::select(page)?.page_by(Member::id()?, Order::Asc, None)?)
+        .unwrap()
+        .unwrap();
+    tx.insert(
+        Member::books()?
+            .insert(&last)?
+            .set(Book::title()?, &title)?,
+    )
+    .unwrap()
+    .unwrap();
+    let invalid = HasOne::new(
+        |m: &Member| m.id,
+        |b: &Book| b.holder,
+        Member::id()?,
+        Book::holder()?,
+    );
+    let mut copies = Book::select(one)?;
+    copies.order_by(&Book::id()?, Order::Asc)?;
+    let rejected = tx.all(readers.preload(invalid, copies));
+    assert!(
+        matches!(rejected, Err(FetchError::Preload { depth: 1, error })
+        if matches!(*error, PreloadError::MultipleChildren { parent: 63 }))
+    );
+    let duplicates = tx.query(
+        "SELECT count(*) FROM books WHERE title = 'Library copy' GROUP BY holder_id HAVING count(*) > 1",
+        &[], 1,
+    ).unwrap();
+    assert_eq!(duplicates, vec![vec![Some(b"2".to_vec())]]);
+    println!("64 borrowers and cards loaded in three SELECTs. A duplicate at row 65 was rejected.");
+    tx.rollback().unwrap();
+    println!("64 members, loans and reading-list entries. Shared and per-parent limits each used three SELECTs.");
+    Ok(())
+}
+
+// Find each member's two most revised copies of Atlas. Newer copies win ties.
+fn top_loans(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let mut tx = db.begin().unwrap();
+    let member_page = PageLimit::new(3).unwrap();
+    let mut members = Vec::new();
+    for name in [b"Reader A", b"Reader B", b"Reader C"] {
+        let reader =
+            Member::insert()?.set(Member::name()?, &Member::name()?.cast(name).unwrap())?;
+        members.push(tx.insert(reader).unwrap().unwrap());
+    }
+    let atlas = Book::title()?.cast(b"Atlas").unwrap();
+    let other = Book::title()?.cast(b"Other").unwrap();
+    // Exclude the highest version before ranking. Two copies tie for second.
+    for (reader, title, version) in [
+        (0, &atlas, 2),
+        (0, &atlas, 3),
+        (0, &atlas, 2),
+        (0, &other, 4),
+        (1, &atlas, 1),
+        (2, &other, 5),
+    ] {
+        let copy = Member::books()?
+            .insert(&members[reader])?
+            .set(Book::title()?, title)?
+            .set(Book::version()?, &Id::new(version).unwrap())?;
+        tx.insert(copy).unwrap().unwrap();
+    }
+
+    let mut readers = Member::select(member_page)?;
+    readers.order_by(&Member::id()?, Order::Desc)?;
+    let mut copies = Book::select(PageLimit::new(2).unwrap())?;
+    copies
+        .eq(&Book::title()?, &atlas)?
+        .order_by(&Book::version()?, Order::Desc)?;
+    let query = readers.preload_per_parent(Member::books()?, copies, Book::id()?, Order::Desc)?;
+    let mut selects = 0;
+    let rows = query
+        .run(tx.dialect(), |sql, params, cap| {
+            selects += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(selects, 2);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].children.is_empty());
+    assert_eq!(rows[1].children.len(), 1);
+    assert_eq!(rows[2].children.len(), 2);
+    assert_eq!(rows[2].children[0].version.get(), 3);
+    assert_eq!(rows[2].children[1].version.get(), 2);
+
+    // Independent check on the same uncommitted data, using a correlated LIMIT.
+    let reference = tx
+        .query(
+            "SELECT m.id, b.id FROM (SELECT id FROM members ORDER BY id DESC LIMIT 3) m
+         LEFT JOIN LATERAL (SELECT id, version FROM books
+           WHERE holder_id = m.id AND title = 'Atlas'
+           ORDER BY version DESC, id DESC LIMIT 2) b ON true
+         ORDER BY m.id DESC, b.version DESC, b.id DESC",
+            &[],
+            6,
+        )
+        .unwrap();
+    let mut actual = Vec::new();
+    for row in rows {
+        let member = Some(row.record.id.get().to_string().into_bytes());
+        if row.children.is_empty() {
+            actual.push(vec![member, None]);
+        } else {
+            for copy in row.children {
+                actual.push(vec![
+                    member.clone(),
+                    Some(copy.id.get().to_string().into_bytes()),
+                ]);
+            }
+        }
+    }
+    assert_eq!(actual, reference);
+    tx.rollback().unwrap();
+    println!(
+        "Two SELECTs returned 0, 1 and 2 copies per reader. All IDs matched the lateral query."
+    );
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
     exercise(&db).unwrap();
+    full_page(&db).unwrap();
+    top_loans(&db).unwrap();
 }

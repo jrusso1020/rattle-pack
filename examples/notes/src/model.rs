@@ -65,8 +65,8 @@ fn atomic<F: FnOnce(&mut PgTransaction) -> Result<Note, StorageError>>(
 
 impl Note {
     fn record(self, tx: &mut PgTransaction) -> Result<Self, StorageError> {
-        let insert = Revision::insert()?
-            .set(Revision::note()?, &self.id)?
+        let insert = Self::revisions()?
+            .insert(&self)?
             .set(Revision::version()?, &self.version)?
             .set(Revision::body()?, &self.body)?;
         let revision = tx.insert(insert)?.ok_or(StorageError::Failure)?;

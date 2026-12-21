@@ -1,6 +1,6 @@
 //! Nonempty, model-specific expressions for SELECT.
 use super::{
-    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
+    quoted, verified, BindValue, BuildError, Column, Id, LikePattern, Model, PhantomData, Text,
     MAX_FILTERS,
 };
 
@@ -14,6 +14,7 @@ enum Operator {
     IsNull,
     IsNotNull,
     In,
+    AnyId,
 }
 
 #[derive(Clone)]
@@ -97,6 +98,22 @@ impl<M: Model, T: BindValue> Column<M, T> {
             Operator::In,
             values.iter().map(BindValue::to_bind_bytes).collect(),
         ))
+    }
+}
+
+impl<M: Model> Column<M, Id> {
+    // Each validated positive ID contributes only its canonical decimal digits.
+    // This parameter is used only by the PostgreSQL eager loader.
+    pub(crate) fn any_id(&self, ids: &[Id]) -> Predicate<M> {
+        let mut array = vec![b'{'];
+        for (index, id) in ids.iter().enumerate() {
+            if index > 0 {
+                array.push(b',');
+            }
+            array.extend(id.to_bind_bytes());
+        }
+        array.push(b'}');
+        self.test(Operator::AnyId, vec![array])
     }
 }
 
@@ -210,6 +227,7 @@ impl Expression {
                     Operator::Greater => b" > ",
                     Operator::Less => b" < ",
                     Operator::In => b" IN (",
+                    Operator::AnyId => b" = ANY(",
                 });
                 for slot in 0..*slots {
                     if slot != 0 {
@@ -220,6 +238,7 @@ impl Expression {
                 }
                 match op {
                     Operator::In => sql.push(b')'),
+                    Operator::AnyId => sql.extend_from_slice(b"::bigint[])"),
                     Operator::Like | Operator::ILike => sql.extend_from_slice(b" ESCAPE '!'"),
                     _ => {}
                 }

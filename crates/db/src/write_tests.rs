@@ -18,7 +18,10 @@ model! {
     }
 }
 
+model! { struct Loan("loans") { id: Id, reader: Option<Id> => "reader_id" } }
+
 associations! {
+    has_many Parent::loans(key) => Loan::borrower(reader?);
     has_many Parent::children(key) => Child::owner(parent);
 }
 
@@ -656,4 +659,422 @@ fn batch_returning_uses_the_model_projection_after_the_conflict_clause() -> Resu
     assert_eq!(statements[0].bindings().len(), 16);
     assert_eq!(statements[1].bindings(), [Some(b"9".to_vec()), None]);
     Ok(())
+}
+
+#[test]
+fn association_inserts_take_the_key_from_the_declared_parent() -> Result<(), BuildError> {
+    let p = Parent {
+        key: Id::new(41).unwrap(),
+    };
+    let text = Text::parse(b"Child's $1", 24).unwrap();
+    let row = Parent::children()?
+        .insert(&p)?
+        .set(Child::title()?, &text)?
+        .statement()?;
+    assert_eq!(
+        row.sql(),
+        r#"INSERT INTO "records"."children" ("parent_id", "title") VALUES ($1, $2) RETURNING "id", "parent_id", "title", "memo", "version""#
+    );
+    assert_eq!(
+        row.bindings(),
+        [Some(b"41".to_vec()), Some(text.as_bytes().to_vec())]
+    );
+
+    let by_key = Parent::children()?
+        .insert_by_key(p.key)?
+        .set(Child::title()?, &text)?
+        .statement()?;
+    assert_eq!(
+        by_key.sql(),
+        r#"INSERT INTO "records"."children" ("parent_id", "title") SELECT "parent_key", $2 FROM "public"."parents" WHERE "parent_key" = $1 RETURNING "id", "parent_id", "title", "memo", "version""#
+    );
+    assert_eq!(by_key.bindings(), row.bindings());
+    Ok(())
+}
+
+#[test]
+fn association_inserts_require_the_owner_in_conflict_keys() -> Result<(), BuildError> {
+    use super::{Conflict, Insert};
+    let p = Parent {
+        key: Id::new(41).unwrap(),
+    };
+    let child = Id::new(2).unwrap();
+    let build = || Parent::children()?.insert(&p)?.set(Child::id()?, &child);
+    assert_eq!(
+        build()?.set(Child::parent()?, &child).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        build()?.on_conflict_do_nothing(Child::id()?).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    let move_owner = Conflict::on(Child::id()?).replace(Child::parent()?)?;
+    assert_eq!(
+        Parent::children()?
+            .insert_by_key(p.key)?
+            .on_conflict(move_owner)
+            .err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    let scoped = Conflict::on(Child::parent()?)
+        .and(Child::id()?)?
+        .replace(Child::memo()?)?;
+    let row = build()?.set_null(Child::memo()?)?.on_conflict(scoped)?;
+    let statements = Insert::batch(vec![row])?;
+    assert!(statements[0]
+        .sql()
+        .contains(r#"ON CONFLICT ("parent_id", "id") DO UPDATE SET "memo" = EXCLUDED."memo""#));
+    Ok(())
+}
+
+#[test]
+fn association_update_keeps_the_parent_scope_and_lock() -> Result<(), BuildError> {
+    let p = Id::new(41).unwrap();
+    let id = Id::new(7).unwrap();
+    let version = Id::new(2).unwrap();
+    let update = || Parent::children()?.update_by_key(p, Child::id()?, &id);
+    let statement = update()?
+        .optimistic_lock(Child::version()?, version)?
+        .set_null(Child::memo()?)?
+        .statement()?;
+    assert_eq!(
+        statement.sql(),
+        r#"UPDATE "records"."children" SET "memo" = $1, "version" = "version" + 1 WHERE "id" = $2 AND "parent_id" = $3 AND "version" = $4 RETURNING "id", "parent_id", "title", "memo", "version""#
+    );
+    assert_eq!(
+        statement.bindings(),
+        [
+            None,
+            Some(b"7".to_vec()),
+            Some(b"41".to_vec()),
+            Some(b"2".to_vec())
+        ]
+    );
+    let alias = Column::mapped("different_field", "parent_id")?;
+    assert_eq!(
+        update()?.set(alias, &id).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        update()?.optimistic_lock(Child::parent()?, id).err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        Parent::children()?
+            .update_by_key(p, Child::parent()?, &id)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    Ok(())
+}
+
+#[test]
+fn association_writes_set_nullable_links_and_prevent_detaching() -> Result<(), BuildError> {
+    let p = Parent {
+        key: Id::new(41).unwrap(),
+    };
+    let row = Parent::loans()?.insert(&p)?.statement()?;
+    assert!(row.sql().contains(r#"("reader_id") VALUES ($1)"#));
+    assert_eq!(row.bindings(), [Some(b"41".to_vec())]);
+    let update = Parent::loans()?.update_by_key(p.key, Loan::id()?, &Id::new(7).unwrap())?;
+    assert_eq!(
+        update.set_null(Loan::reader()?).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    Ok(())
+}
+
+mod association_changes {
+    use super::*;
+
+    model! {
+        struct Profile("records", "profiles") {
+            id: Id,
+            owner_id: Option<Id> => "holder",
+            active: bool,
+            version: Id,
+        }
+    }
+    associations! { has_one Parent::profile(key) => Profile::owner(owner_id?); }
+
+    fn parent() -> Parent {
+        Parent {
+            key: Id::new(41).unwrap(),
+        }
+    }
+
+    #[test]
+    fn singular_inserts_use_the_mapped_parent_and_child_keys() -> Result<(), BuildError> {
+        let owner = parent();
+        let immediate = Parent::profile()?
+            .insert(&owner)?
+            .set(Profile::active()?, &true)?
+            .statement()?;
+        let checked = Parent::profile()?
+            .insert_by_key(owner.key)?
+            .set(Profile::active()?, &true)?
+            .statement()?;
+        assert_eq!(
+            immediate.sql(),
+            r#"INSERT INTO "records"."profiles" ("holder", "active") VALUES ($1, $2) RETURNING "id", "holder", "active", "version""#
+        );
+        assert_eq!(
+            checked.sql(),
+            r#"INSERT INTO "records"."profiles" ("holder", "active") SELECT "parent_key", $2 FROM "public"."parents" WHERE "parent_key" = $1 RETURNING "id", "holder", "active", "version""#
+        );
+        assert_eq!(checked.bindings(), immediate.bindings());
+        assert_eq!(checked.bindings()[0], Some(b"41".to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn singular_update_and_delete_can_guard_the_current_child() -> Result<(), BuildError> {
+        let owner = parent();
+        let id = Id::new(9).unwrap();
+        let version = Id::new(3).unwrap();
+        for change in [
+            Parent::profile()?.update(&owner)?,
+            Parent::profile()?.update_by_key(owner.key)?,
+        ] {
+            let row = change
+                .filter(Profile::id()?, &id)?
+                .optimistic_lock(Profile::version()?, version)?
+                .set(Profile::active()?, &false)?
+                .statement()?;
+            assert_eq!(
+                row.sql(),
+                r#"UPDATE "records"."profiles" SET "active" = $1, "version" = "version" + 1 WHERE "holder" = $2 AND "id" = $3 AND "version" = $4 RETURNING "id", "holder", "active", "version""#
+            );
+            assert_eq!(
+                &row.bindings()[1..],
+                [
+                    Some(b"41".to_vec()),
+                    Some(b"9".to_vec()),
+                    Some(b"3".to_vec())
+                ]
+            );
+        }
+        for remove in [
+            Parent::profile()?.delete(&owner)?,
+            Parent::profile()?.delete_by_key(owner.key)?,
+        ] {
+            let row = remove.filter(Profile::id()?, &id)?.statement()?;
+            assert_eq!(
+                row.sql(),
+                r#"DELETE FROM "records"."profiles" WHERE "holder" = $1 AND "id" = $2 RETURNING "id", "holder", "active", "version""#
+            );
+            assert_eq!(row.bindings(), [Some(b"41".to_vec()), Some(b"9".to_vec())]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn singular_changes_cannot_redirect_or_detach_an_owner() -> Result<(), BuildError> {
+        let owner = parent();
+        let other = Id::new(8).unwrap();
+        let change = || Parent::profile()?.update(&owner);
+        assert_eq!(change()?.statement().err(), Some(BuildError::EmptyWrite));
+        assert_eq!(
+            change()?.set_null(Profile::owner_id()?).err(),
+            Some(BuildError::ProtectedColumn)
+        );
+        let alias = Column::mapped("other", "holder")?;
+        assert_eq!(
+            change()?.set(alias, &other).err(),
+            Some(BuildError::ProtectedColumn)
+        );
+        assert_eq!(
+            change()?.optimistic_lock(Profile::owner_id()?, other).err(),
+            Some(BuildError::DuplicateColumn)
+        );
+        assert_eq!(
+            Parent::profile()?
+                .insert(&owner)?
+                .set(Profile::owner_id()?, &other)
+                .err(),
+            Some(BuildError::ProtectedColumn)
+        );
+        assert_eq!(
+            Parent::profile()?
+                .insert_by_key(owner.key)?
+                .on_conflict_do_nothing(Profile::id()?)
+                .err(),
+            Some(BuildError::ProtectedColumn)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collection_delete_requires_both_keys_and_preserves_version() -> Result<(), BuildError> {
+        let key = parent().key;
+        let id = Id::new(4).unwrap();
+        let version = Id::new(2).unwrap();
+        let row = Parent::children()?
+            .delete_by_key(key, Child::id()?, &id)?
+            .optimistic_lock(Child::version()?, version)?
+            .statement()?;
+        assert_eq!(
+            row.sql(),
+            r#"DELETE FROM "records"."children" WHERE "id" = $1 AND "parent_id" = $2 AND "version" = $3 RETURNING "id", "parent_id", "title", "memo", "version""#
+        );
+        assert_eq!(
+            row.bindings(),
+            [
+                Some(b"4".to_vec()),
+                Some(b"41".to_vec()),
+                Some(b"2".to_vec())
+            ]
+        );
+        assert_eq!(
+            Parent::loans()?
+                .delete_by_key(key, Loan::reader()?, &id)
+                .err(),
+            Some(BuildError::DuplicateColumn)
+        );
+        Ok(())
+    }
+}
+
+mod membership {
+    use super::*;
+    use crate::Insert;
+
+    model! { struct Label("labels") { code: Id } }
+
+    fn valid_key(value: &Id) -> Result<(), FieldCode> {
+        if value.get() == 99 {
+            Err(FieldCode::InvalidId)
+        } else {
+            Ok(())
+        }
+    }
+
+    model! {
+        struct Link("catalog", "links") {
+            #[validate(valid_key)]
+            item: Id => "item_id",
+            #[validate(valid_key)]
+            label: Id => "label_id",
+            active: bool,
+            version: Id,
+        }
+    }
+    associations! {
+        has_many Parent::links(key) => Link::parent(item);
+        has_many Label::links(code) => Link::tag(label);
+    }
+
+    fn id(n: i64) -> Id {
+        Id::new(n).unwrap()
+    }
+
+    #[test]
+    fn through_binds_two_mapped_keys_in_both_directions() -> Result<(), BuildError> {
+        let parent = Parent { key: id(27) };
+        let label = Label { code: id(8) };
+        let links = Parent::links()?.through(Link::tag()?);
+        let row = links.attach(&parent, &label)?.statement()?;
+        assert_eq!(
+            row.sql(),
+            r#"INSERT INTO "catalog"."links" ("item_id", "label_id") VALUES ($1, $2) RETURNING "item_id", "label_id", "active", "version""#
+        );
+        assert_eq!(row.bindings(), [Some(b"27".to_vec()), Some(b"8".to_vec())]);
+        let reverse = Label::links()?.through(Link::parent()?);
+        let removal = reverse.detach(&label, &parent)?.statement()?;
+        assert_eq!(
+            removal.sql(),
+            r#"DELETE FROM "catalog"."links" WHERE "label_id" = $1 AND "item_id" = $2 RETURNING "item_id", "label_id", "active", "version""#
+        );
+        assert_eq!(
+            removal.bindings(),
+            [Some(b"8".to_vec()), Some(b"27".to_vec())]
+        );
+        assert_eq!(
+            links.detach_by_keys(id(27), id(8))?.statement()?.bindings(),
+            row.bindings()
+        );
+        let edit = links
+            .update_link(&parent, &label)?
+            .set(Link::active()?, &true)?
+            .optimistic_lock(Link::version()?, id(1))?
+            .statement()?;
+        assert_eq!(
+            edit.sql(),
+            r#"UPDATE "catalog"."links" SET "active" = $1, "version" = "version" + 1 WHERE "item_id" = $2 AND "label_id" = $3 AND "version" = $4 RETURNING "item_id", "label_id", "active", "version""#
+        );
+        assert_eq!(&edit.bindings()[1..3], row.bindings());
+        Ok(())
+    }
+
+    #[test]
+    fn through_protects_each_endpoint_and_allows_link_metadata() -> Result<(), BuildError> {
+        let links = Parent::links()?.through(Link::tag()?);
+        for name in ["item_id", "label_id"] {
+            let column = || Column::mapped("alias", name);
+            let change = || links.update_link_by_keys(id(4), id(9));
+            let new = || links.attach_by_keys(id(4), id(9));
+            assert_eq!(
+                change()?.set(column()?, &id(3)).err(),
+                Some(BuildError::ProtectedColumn)
+            );
+            assert_eq!(
+                change()?.set_null(column()?.nullable()).err(),
+                Some(BuildError::ProtectedColumn)
+            );
+            assert_eq!(
+                change()?.optimistic_lock(column()?, id(2)).err(),
+                Some(BuildError::DuplicateColumn)
+            );
+            assert_eq!(
+                new()?.set(column()?, &id(1)).err(),
+                Some(BuildError::ProtectedColumn)
+            );
+            assert_eq!(
+                new()?.on_conflict_do_nothing(column()?).err(),
+                Some(BuildError::ProtectedColumn)
+            );
+        }
+        let mut batch = Vec::new();
+        for key in [4, 5] {
+            batch.push(
+                links
+                    .attach_by_keys(id(key), id(4))?
+                    .set(Link::active()?, &true)?
+                    .on_conflict(links.link_key()?.replace(Link::active()?)?)?,
+            );
+        }
+        let statements = Insert::batch(batch)?;
+        assert_eq!(statements.len(), 1);
+        assert!(statements[0].sql().ends_with(
+            r#"ON CONFLICT ("item_id", "label_id") DO UPDATE SET "active" = EXCLUDED."active""#
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn through_preserves_declared_validators_on_both_keys() -> Result<(), BuildError> {
+        let links = Parent::links()?.through(Link::tag()?);
+        for (first, second, column) in [(99, 1, "item_id"), (1, 99, "label_id")] {
+            assert_eq!(
+                links.attach_by_keys(id(first), id(second)).err(),
+                Some(BuildError::InvalidValue {
+                    column,
+                    code: FieldCode::InvalidId
+                })
+            );
+        }
+        assert!(links.attach_by_keys(id(1), id(1)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn through_rejects_a_path_back_over_the_same_column() -> Result<(), BuildError> {
+        let bad = Parent::links()?.through(Link::parent()?);
+        let duplicate = Some(BuildError::DuplicateColumn);
+        assert_eq!(bad.link_key().err(), duplicate);
+        assert_eq!(bad.attach_by_keys(id(1), id(2)).err(), duplicate);
+        assert_eq!(bad.update_link_by_keys(id(1), id(2)).err(), duplicate);
+        assert_eq!(bad.detach_by_keys(id(1), id(2)).err(), duplicate);
+        Ok(())
+    }
 }

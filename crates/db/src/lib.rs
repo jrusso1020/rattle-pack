@@ -126,6 +126,54 @@
 //! let _ = Book::update(Author::id().unwrap(), &Id::new(1).unwrap());
 //! ```
 //!
+//! A [HasMany] insert takes a parent record. Its update key must be a child column.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub id: Id, pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::writer(author); }
+//! let id = Id::new(1).unwrap();
+//! let book = Book { id, author: id };
+//! let _ = Author::books().unwrap().insert(&book);
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub id: Id, pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::writer(author); }
+//! let id = Id::new(1).unwrap();
+//! let _ = Author::books().unwrap().update_by_key(id, Author::id().unwrap(), &id);
+//! ```
+//!
+//! A [HasOne] write takes the declared parent, even when the child carries its key.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Member("members") { pub id: Id } }
+//! model! { pub struct Card("cards") { pub owner: Id } }
+//! associations! { pub has_one Member::card(id) => Card::member(owner); }
+//! let card = Card { owner: Id::new(1).unwrap() };
+//! let _ = Member::card().unwrap().update(&card);
+//! ```
+//!
+//! A [Through] takes both loaded endpoints in traversal order.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Member("members") { pub id: Id } }
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Entry("entries") { pub member: Id, pub book: Id } }
+//! associations! {
+//!     pub has_many Member::entries(id) => Entry::reader(member);
+//!     pub has_many Book::entries(id) => Entry::title(book);
+//! }
+//! let id = Id::new(1).unwrap();
+//! let list = Member::entries().unwrap().through(Entry::title().unwrap());
+//! let _ = list.attach(&Book { id }, &Member { id });
+//! ```
+//!
 //! A deletion requires its own model's key and accepts no assignments.
 //!
 //! ```compile_fail,E0308
@@ -244,6 +292,31 @@
 //! let _ = Book::author().unwrap().count().gt(&-1_i64);
 //! ```
 //!
+//! The final ordering key for a per-parent preload belongs to the child model.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, Order, PageLimit};
+//! model! { pub struct Member("members") { pub id: Id } }
+//! model! { pub struct Book("books") { pub id: Id, pub holder: Id } }
+//! associations! { pub has_many Member::books(id) => Book::reader(holder); }
+//! let page = PageLimit::new(2).unwrap();
+//! let readers = Member::select(page).unwrap();
+//! let books = Book::select(page).unwrap();
+//! let _ = readers.preload_per_parent(Member::books().unwrap(), books, Member::id().unwrap(), Order::Asc);
+//! ```
+//!
+//! A nested preload must follow the declared child model.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Member("members") { pub id: Id } }
+//! model! { pub struct Book("books") { pub holder: Id } }
+//! associations! { pub has_many Member::books(id) => Book::reader(holder); }
+//! let page = PageLimit::new(10).unwrap();
+//! let readers = Member::select(page).unwrap();
+//! let _ = readers.preload(Member::books().unwrap(), Member::select(page).unwrap());
+//! ```
+//!
 //! A join starts on the declared source model.
 //!
 //! ```compile_fail,E0277
@@ -280,9 +353,10 @@ pub use pack_model::{
     Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, Fields, ForeignKey,
     GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys, Left,
     LikePattern, Loaded, LoadedParents, LoadedThrough, Migration, Model, OptionalColumn, Order,
-    PageLimit, Param, Params, Pluck, Predicate, PreloadError, Projection, Query, RawRow, RawRows,
-    ReadQuery, ReturningResult, ReturningSession, Row, RowError, Select, Table, Text, Through,
-    Update, WriteError, WriteResult, WriteSession, WriteStatement,
+    PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection,
+    Query, RawRow, RawRows, ReadQuery, ReturningResult, ReturningSession, Row, RowError, Select,
+    Siblings, Table, Text, Through, Update, WithChild, WithChildren, WithParent, WithRelations,
+    WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

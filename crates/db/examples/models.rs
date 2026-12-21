@@ -22,19 +22,15 @@ associations! {
 }
 
 fn preview(book: &Book) -> Result<(), BuildError> {
-    let insert = Book::insert()?
-        .set_from(
-            Book::author()?,
-            Author::table()?,
-            Author::id()?,
-            &book.author,
-        )?
+    let insert = Author::books()?
+        .insert_by_key(book.author)?
         .set(Book::title()?, &book.title)?
         .set(Book::available()?, &true)?
         .set_null(Book::subtitle()?)?
         .statement()?;
     assert_eq!(insert.bindings()[3], None);
-    let checkout = Book::update(Book::id()?, &book.id)?
+    let checkout = Author::books()?
+        .update_by_key(book.author, Book::id()?, &book.id)?
         .filter(Book::available()?, &true)?
         .set(Book::available()?, &false)?
         .statement()?;

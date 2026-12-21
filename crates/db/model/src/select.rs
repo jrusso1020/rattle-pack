@@ -7,7 +7,37 @@ use super::{
 use std::marker::PhantomData;
 
 mod join;
-pub use join::{Entity, Inner, Join, Left, ReadQuery};
+pub use join::{Entity, Inner, Join, Left};
+mod preload;
+pub use preload::{
+    Preload, PreloadMany, Siblings, WithChild, WithChildren, WithParent, WithRelations,
+};
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A bounded selection accepted by Database::all and Session::all.
+pub trait ReadQuery: sealed::Sealed {
+    type Output;
+
+    /// Execute one statement per populated level with separate parameters and row bounds.
+    fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>;
+}
+
+impl<M: Model> sealed::Sealed for Select<M> {}
+impl<M: Model> ReadQuery for Select<M> {
+    type Output = M;
+    fn run<E, F>(mut self, dialect: Dialect, execute: F) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.with_dialect(dialect);
+        self.fetch(execute)
+    }
+}
+
 mod projection;
 pub use projection::{
     count_rows, Aggregate, Aggregates, Decimal, Fields, GroupBy, GroupedRows, Having,
@@ -65,6 +95,7 @@ pub enum BuildError {
     CursorOrder,
     UngroupedOrder,
     DistinctOrder,
+    PreloadOrder,
     UnsupportedDialect,
     NullKey,
     ProtectedColumn,
@@ -115,7 +146,9 @@ type Validator<T> = fn(&T) -> Result<(), FieldCode>;
 /// A trusted schema declaration with a model and Rust binding type.
 ///
 /// The column must occur in the table's projection. The application declares its
-/// binding type to match the column's database type.
+/// binding type to match the column's database type. Modifiers such as
+/// [Self::validate_with] return a new column and leave the original unchanged.
+#[must_use = "use the returned column to keep its configuration"]
 pub struct Column<M: Model, T> {
     pub(super) field: &'static str,
     pub(super) name: &'static str,
@@ -124,6 +157,16 @@ pub struct Column<M: Model, T> {
     reader: Option<Reader<M, T>>,
     model: PhantomData<M>,
     value: PhantomData<T>,
+}
+
+// Columns hold static metadata and function pointers, never an M or T.
+// Keep reusable declarations independent of Clone bounds on stored records.
+impl<M: Model, T> Copy for Column<M, T> {}
+
+impl<M: Model, T> Clone for Column<M, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<M: Model, T> Column<M, T> {
@@ -413,19 +456,21 @@ impl<M: Model> Select<M> {
     /// Render the SQL. The result contains placeholders and validated identifiers.
     pub fn sql(&self) -> String {
         let mut sql = b"SELECT ".to_vec();
-        for (index, &column) in self.table.columns.iter().enumerate() {
-            if index != 0 {
-                sql.extend_from_slice(b", ");
-            }
-            quoted(&mut sql, column);
-        }
+        self.render_columns(&mut sql);
         self.render_page(&mut sql);
         String::from_utf8(sql).expect("SELECT uses ASCII syntax")
     }
 
-    fn render_page(&self, sql: &mut Vec<u8>) {
-        let number = self.render_source(sql);
+    fn render_columns(&self, sql: &mut Vec<u8>) {
+        for (index, &column) in self.table.columns.iter().enumerate() {
+            if index != 0 {
+                sql.extend_from_slice(b", ");
+            }
+            quoted(sql, column);
+        }
+    }
 
+    fn render_order(&self, sql: &mut Vec<u8>) {
         for (index, &(column, order)) in self.orderings.iter().enumerate() {
             if index == 0 {
                 sql.extend_from_slice(b" ORDER BY ");
@@ -438,6 +483,11 @@ impl<M: Model> Select<M> {
                 Order::Desc => sql.extend_from_slice(b" DESC"),
             }
         }
+    }
+
+    fn render_page(&self, sql: &mut Vec<u8>) {
+        let number = self.render_source(sql);
+        self.render_order(sql);
         sql.extend_from_slice(b" LIMIT ");
         verified::append_placeholder(sql, self.dialect == Dialect::Sqlite, number);
     }

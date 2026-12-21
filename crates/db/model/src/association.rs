@@ -1,9 +1,19 @@
-//! Explicit one-query association loading with key validation at the adapter boundary.
+//! Typed association reads and parent-scoped writes.
 
 use super::select::MAX_FILTER_BINDINGS;
-use super::{verified, BuildError, Column, FetchError, Id, Model, PageLimit, RawRows, Select};
+use super::{
+    verified, BindValue, BuildError, Column, Conflict, Delete, Dialect, Entity, FetchError, Id,
+    Insert, Model, PageLimit, RawRows, Select, Update,
+};
 
 const MAX_CHILDREN: usize = 64;
+
+enum ParentFilter {
+    In,
+    PostgresArray,
+    Ranked,
+    Singular,
+}
 
 /// A failure building, executing or checking a batched association load.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,6 +27,7 @@ pub enum PreloadError<E> {
     DuplicateReturnedParent { row: usize },
     UnexpectedChild { row: usize },
     MultipleChildren { parent: usize },
+    ChildLimitExceeded { parent: usize, limit: u16 },
     UnexpectedParent { row: usize },
     MissingParent { child: usize },
 }
@@ -56,7 +67,7 @@ pub struct HasMany<P: Model, C: Model, K: ForeignKey = Id> {
     parent_key: fn(&P) -> Id,
     child_key: fn(&C) -> K,
     parent_column: Column<P, Id>,
-    foreign_column: Column<C, Id>,
+    pub(super) foreign_column: Column<C, Id>,
 }
 
 impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
@@ -96,7 +107,8 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        let mut groups = self.preload_keys(std::iter::once(id), query, execute)?;
+        let mut groups =
+            self.preload_keys(std::iter::once(id), query, ParentFilter::In, execute)?;
         Ok(groups.pop().expect("one group for one parent").rows)
     }
 
@@ -113,13 +125,40 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        self.preload_keys(parents.iter().map(self.parent_key), query, execute)
+        self.preload_keys(
+            parents.iter().map(self.parent_key),
+            query,
+            ParentFilter::In,
+            execute,
+        )
+    }
+
+    pub(super) fn preload_page<E, F>(
+        &self,
+        parents: &[P],
+        query: Select<C>,
+        per_parent: bool,
+        execute: F,
+    ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let filter = match (query.dialect(), per_parent) {
+            (Dialect::Postgres, true) => ParentFilter::Ranked,
+            (Dialect::Postgres, false) => ParentFilter::PostgresArray,
+            (Dialect::Sqlite, false) => ParentFilter::In,
+            (Dialect::Sqlite, true) => {
+                return Err(PreloadError::Build(BuildError::UnsupportedDialect))
+            }
+        };
+        self.preload_keys(parents.iter().map(self.parent_key), query, filter, execute)
     }
 
     fn preload_keys<E, F>(
         &self,
         parents: impl ExactSizeIterator<Item = Id>,
         mut query: Select<C>,
+        filter: ParentFilter,
         execute: F,
     ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
     where
@@ -128,10 +167,13 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         if parents.len() == 0 {
             return Ok(Vec::new());
         }
-        if parents.len() > MAX_FILTER_BINDINGS {
-            return Err(PreloadError::TooManyParents {
-                max: MAX_FILTER_BINDINGS,
-            });
+        let max = match filter {
+            ParentFilter::In => MAX_FILTER_BINDINGS,
+            ParentFilter::PostgresArray | ParentFilter::Singular => MAX_CHILDREN,
+            ParentFilter::Ranked => MAX_CHILDREN / usize::from(query.max_rows()),
+        };
+        if parents.len() > max {
+            return Err(PreloadError::TooManyParents { max });
         }
         let mut ids = Vec::with_capacity(parents.len());
         let mut keys = Vec::with_capacity(parents.len());
@@ -147,24 +189,129 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
                 rows: Vec::new(),
             });
         }
-        query
-            .where_in(&self.foreign_column, &ids)
-            .map_err(PreloadError::Build)?;
-        let children = query.fetch(execute).map_err(PreloadError::Fetch)?;
+        match filter {
+            ParentFilter::In => query.where_in(&self.foreign_column, &ids),
+            ParentFilter::PostgresArray | ParentFilter::Ranked | ParentFilter::Singular => {
+                query.filter(self.foreign_column.any_id(&ids))
+            }
+        }
+        .map_err(PreloadError::Build)?;
+        let limit = query.max_rows();
+        let ranked = matches!(filter, ParentFilter::Ranked);
+        let children = if ranked {
+            // The parent count check above bounds this product by MAX_CHILDREN.
+            query.fetch_ranked(&self.foreign_column, ids.len() as u16 * limit, execute)
+        } else if matches!(filter, ParentFilter::Singular) {
+            query.fetch_singular(&self.foreign_column, ids.len(), execute)
+        } else {
+            query.fetch(execute)
+        }
+        .map_err(PreloadError::Fetch)?;
         for (row, child) in children.into_iter().enumerate() {
             let key = (self.child_key)(&child)
                 .into()
                 .ok_or(PreloadError::UnexpectedChild { row })?;
             let index = verified::parent_index(&keys, key.get())
                 .ok_or(PreloadError::UnexpectedChild { row })?;
+            if ranked && groups[index].rows.len() >= usize::from(limit) {
+                return Err(PreloadError::ChildLimitExceeded {
+                    parent: index,
+                    limit,
+                });
+            }
             groups[index].rows.push(child);
         }
         Ok(groups)
     }
 }
 
+impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
+    /// Build a child insert using a loaded parent's key. No parent lookup occurs.
+    /// The database foreign key enforces that the parent still exists.
+    pub fn insert(self, parent: &P) -> Result<Insert<C>, BuildError> {
+        let owner = self.foreign_column.name;
+        let key = (self.parent_key)(parent);
+        let insert = Insert::new(C::table()?).set(self.foreign_column, &key)?;
+        Ok(insert.protect_keys(owner, None))
+    }
+
+    /// Build an INSERT … SELECT using the declared unique parent key.
+    /// When no parent matches, submitting the insert returns Ok(None).
+    pub fn insert_by_key(self, parent: Id) -> Result<Insert<C>, BuildError> {
+        let owner = self.foreign_column.name;
+        let insert = Insert::new(C::table()?).set_from(
+            self.foreign_column,
+            P::table()?,
+            self.parent_column,
+            &parent,
+        )?;
+        Ok(insert.protect_keys(owner, None))
+    }
+
+    /// Scope a child update by both its key and the declared parent link.
+    /// Choose a child key unique within the parent. The link cannot be reassigned.
+    pub fn update_by_key<T: BindValue>(
+        self,
+        parent: Id,
+        key: Column<C, T>,
+        value: &T,
+    ) -> Result<Update<C>, BuildError> {
+        let owner = self.foreign_column.name;
+        let update = Update::new(C::table()?, key, value)?.filter(self.foreign_column, &parent)?;
+        Ok(update.protect_keys(owner, None))
+    }
+
+    /// Delete one child by its parent and a key unique within that parent.
+    /// A missing child or a different owner yields no row.
+    pub fn delete_by_key<T: BindValue>(
+        self,
+        parent: Id,
+        key: Column<C, T>,
+        value: &T,
+    ) -> Result<Delete<C>, BuildError> {
+        Delete::new(C::table()?, key, value)?.filter(self.foreign_column, &parent)
+    }
+}
+
 /// A zero-or-one child per parent. Back this relationship with a UNIQUE key.
 pub struct HasOne<P: Model, C: Model, K: ForeignKey = Id>(HasMany<P, C, K>);
+
+impl<P: Entity, C: Entity, K: ForeignKey> HasOne<P, C, K> {
+    /// Build an insert with the loaded parent's key. A unique constraint
+    /// rejects an existing child unless the caller chooses a conflict policy.
+    pub fn insert(self, parent: &P) -> Result<Insert<C>, BuildError> {
+        self.0.insert(parent)
+    }
+
+    /// Insert from a matching parent in one statement. A missing parent yields no row.
+    pub fn insert_by_key(self, parent: Id) -> Result<Insert<C>, BuildError> {
+        self.0.insert_by_key(parent)
+    }
+
+    /// Update this parent's current child. Add a child ID filter to guard against replacement.
+    pub fn update(self, parent: &P) -> Result<Update<C>, BuildError> {
+        let key = (self.0.parent_key)(parent);
+        self.update_by_key(key)
+    }
+
+    /// Scope the update to the unique foreign key and protect it from reassignment.
+    pub fn update_by_key(self, parent: Id) -> Result<Update<C>, BuildError> {
+        let owner = self.0.foreign_column;
+        let name = owner.name;
+        Ok(Update::new(C::table()?, owner, &parent)?.protect_keys(name, None))
+    }
+
+    /// Delete this parent's current child. Add a child ID filter to guard against replacement.
+    pub fn delete(self, parent: &P) -> Result<Delete<C>, BuildError> {
+        let key = (self.0.parent_key)(parent);
+        self.delete_by_key(key)
+    }
+
+    /// Delete the child identified by the unique foreign key. No match yields no row.
+    pub fn delete_by_key(self, parent: Id) -> Result<Delete<C>, BuildError> {
+        Delete::new(C::table()?, self.0.foreign_column, &parent)
+    }
+}
 
 impl<P: Model, C: Model, K: ForeignKey> HasOne<P, C, K> {
     pub fn new(
@@ -211,7 +358,30 @@ impl<P: Model, C: Model, K: ForeignKey> HasOne<P, C, K> {
         }
         // At most 15 distinct parents. A 16th row proves a duplicate.
         query.with_limit(PageLimit::new((parents.len() + 1) as u16).unwrap());
-        let groups = self.0.preload_many(parents, query, execute)?;
+        Self::single(self.0.preload_many(parents, query, execute)?)
+    }
+
+    pub(super) fn preload_page<E, F>(
+        &self,
+        parents: &[P],
+        query: Select<C>,
+        execute: F,
+    ) -> Result<Vec<Option<C>>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        if query.dialect() != Dialect::Postgres {
+            return self.preload_many(parents, query, execute);
+        }
+        Self::single(self.0.preload_keys(
+            parents.iter().map(self.0.parent_key),
+            query,
+            ParentFilter::Singular,
+            execute,
+        )?)
+    }
+
+    fn single<E>(groups: Vec<Loaded<C>>) -> Result<Vec<Option<C>>, PreloadError<E>> {
         let mut results = Vec::with_capacity(groups.len());
         for (parent, mut group) in groups.into_iter().enumerate() {
             if group.rows.len() > 1 {
@@ -259,12 +429,38 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
     pub fn preload_many<E, F>(
         &self,
         children: &[C],
-        mut query: Select<P>,
+        query: Select<P>,
         execute: F,
     ) -> Result<LoadedParents<P, K::Link>, PreloadError<E>>
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.load(children, query, false, execute)
+    }
+
+    pub(super) fn preload_page<E, F>(
+        &self,
+        children: &[C],
+        query: Select<P>,
+        execute: F,
+    ) -> Result<LoadedParents<P, K::Link>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.load(children, query, true, execute)
+    }
+
+    fn load<E, F>(
+        &self,
+        children: &[C],
+        mut query: Select<P>,
+        nested: bool,
+        execute: F,
+    ) -> Result<LoadedParents<P, K::Link>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let array = nested && query.dialect() == Dialect::Postgres;
         if children.is_empty() {
             return Ok(LoadedParents {
                 parents: Vec::new(),
@@ -285,7 +481,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
             let slot = if let Some(existing) = verified::parent_index(&keys, id.get()) {
                 existing
             } else {
-                if keys.len() == MAX_FILTER_BINDINGS {
+                if !array && keys.len() == MAX_FILTER_BINDINGS {
                     return Err(PreloadError::TooManyParents {
                         max: MAX_FILTER_BINDINGS,
                     });
@@ -297,7 +493,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
             };
             child_slots.push(Some(slot));
         }
-        if !verified::within_page(ids.len(), query.max_rows()) {
+        if !nested && !verified::within_page(ids.len(), query.max_rows()) {
             return Err(PreloadError::ParentLimitTooSmall {
                 required: ids.len(),
                 limit: query.max_rows(),
@@ -306,10 +502,18 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
         let parents = if ids.is_empty() {
             Vec::new()
         } else {
-            query
-                .where_in(&self.parent_column, &ids)
-                .map_err(PreloadError::Build)?;
-            query.fetch(execute).map_err(PreloadError::Fetch)?
+            if array {
+                query.filter(self.parent_column.any_id(&ids))
+            } else {
+                query.where_in(&self.parent_column, &ids)
+            }
+            .map_err(PreloadError::Build)?;
+            if nested {
+                query.fetch_singular(&self.parent_column, ids.len(), execute)
+            } else {
+                query.fetch(execute)
+            }
+            .map_err(PreloadError::Fetch)?
         };
         let mut parent_slots = vec![None; keys.len()];
         for (row, parent) in parents.iter().enumerate() {
@@ -336,7 +540,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
     }
 }
 
-/// A many-to-many read through an explicit model with two required keys.
+/// A many-to-many relationship through an explicit model with two required keys.
 pub struct Through<P: Model, J: Model, T: Model> {
     links: HasMany<P, J>,
     targets: BelongsTo<J, T>,
@@ -349,6 +553,62 @@ impl<P: Model, J: Model> HasMany<P, J> {
             links: self,
             targets,
         }
+    }
+}
+
+impl<P: Model, J: Entity, T: Model> Through<P, J, T> {
+    /// The two columns of the join table's unique key, in traversal order.
+    pub fn link_key(&self) -> Result<Conflict<J>, BuildError> {
+        Conflict::on(self.links.foreign_column).and(self.targets.foreign_column)
+    }
+
+    /// Build an insert for the link alone. Additional join fields can be set.
+    pub fn attach(&self, parent: &P, target: &T) -> Result<Insert<J>, BuildError> {
+        self.attach_by_keys(
+            (self.links.parent_key)(parent),
+            (self.targets.parent_key)(target),
+        )
+    }
+
+    /// Bind both IDs directly. Use foreign keys to reject absent endpoints.
+    pub fn attach_by_keys(&self, parent: Id, target: Id) -> Result<Insert<J>, BuildError> {
+        let left = self.links.foreign_column;
+        let right = self.targets.foreign_column;
+        Ok(Insert::new(J::table()?)
+            .set(left, &parent)?
+            .set(right, &target)?
+            .protect_keys(left.name, Some(right.name)))
+    }
+
+    /// Edit the join record without reassigning either endpoint.
+    pub fn update_link(&self, parent: &P, target: &T) -> Result<Update<J>, BuildError> {
+        self.update_link_by_keys(
+            (self.links.parent_key)(parent),
+            (self.targets.parent_key)(target),
+        )
+    }
+
+    /// Require both endpoint keys. No matching link yields no row.
+    pub fn update_link_by_keys(&self, parent: Id, target: Id) -> Result<Update<J>, BuildError> {
+        let left = self.links.foreign_column;
+        let right = self.targets.foreign_column;
+        Ok(Update::new(J::table()?, left, &parent)?
+            .filter(right, &target)?
+            .protect_keys(left.name, Some(right.name)))
+    }
+
+    /// Remove only the link between these records.
+    pub fn detach(&self, parent: &P, target: &T) -> Result<Delete<J>, BuildError> {
+        self.detach_by_keys(
+            (self.links.parent_key)(parent),
+            (self.targets.parent_key)(target),
+        )
+    }
+
+    /// Delete from the join table by both keys. Neither endpoint is deleted.
+    pub fn detach_by_keys(&self, parent: Id, target: Id) -> Result<Delete<J>, BuildError> {
+        Delete::new(J::table()?, self.links.foreign_column, &parent)?
+            .filter(self.targets.foreign_column, &target)
     }
 }
 

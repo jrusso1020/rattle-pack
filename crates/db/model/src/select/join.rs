@@ -1,39 +1,14 @@
 //! One association per query. Both sides use their complete model projection.
 use super::super::{fetch_decoded, JoinKeys};
 use super::{
-    quoted, verified, BuildError, Column, Dialect, FetchError, FieldCode, Model, Order, Param,
-    PhantomData, Predicate, RawRows, Row, RowError, Select, Table, MAX_COLUMNS, MAX_ORDERINGS,
+    quoted, sealed, verified, BuildError, Column, Dialect, FetchError, FieldCode, Model, Order,
+    Param, PhantomData, Predicate, RawRows, ReadQuery, Row, RowError, Select, Table, MAX_COLUMNS,
+    MAX_ORDERINGS,
 };
 
 /// A model with a declared table, supplied automatically by model!.
 pub trait Entity: Model {
     fn table() -> Result<Table<Self>, BuildError>;
-}
-
-mod sealed {
-    pub trait Sealed {}
-}
-
-/// A bounded selection accepted by Database::all and Session::all.
-pub trait ReadQuery: sealed::Sealed {
-    type Output;
-
-    /// Execute through a driver with separate SQL, parameters and row bound.
-    fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
-    where
-        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>;
-}
-
-impl<M: Model> sealed::Sealed for Select<M> {}
-impl<M: Model> ReadQuery for Select<M> {
-    type Output = M;
-    fn run<E, F>(mut self, dialect: Dialect, execute: F) -> Result<Vec<M>, FetchError<E>>
-    where
-        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
-    {
-        self.with_dialect(dialect);
-        self.fetch(execute)
-    }
 }
 
 /// Both records must be present.
@@ -237,7 +212,7 @@ impl<L: Model, R: Entity> ReadQuery for Join<L, R, Left> {
     type Output = (L, Option<R>);
     fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
     where
-        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         let (sql, values) = self.statement(true, dialect);
         fetch_decoded(&sql, values, self.source.max_rows(), execute, |raw| {
@@ -249,7 +224,7 @@ impl<L: Model, R: Entity> ReadQuery for Join<L, R, Inner> {
     type Output = (L, R);
     fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
     where
-        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         let (sql, values) = self.statement(false, dialect);
         fetch_decoded(&sql, values, self.source.max_rows(), execute, |raw| {

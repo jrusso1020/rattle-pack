@@ -111,7 +111,7 @@ fn self_join_supports_an_optional_foreign_key() -> Result<(), BuildError> {
         .run(Dialect::Postgres, |sql, _, _| {
             assert!(sql.contains(from));
             Ok::<_, ()>(vec![
-                [student, ada()].concat(),
+                [student.clone(), ada()].concat(),
                 [ada(), vec![None; 3]].concat(),
             ])
         })
@@ -133,7 +133,7 @@ fn malformed_join_rows_fail_closed() -> Result<(), BuildError> {
         let rows = Author::select(two())?
             .left_join(Author::books()?)?
             .run(Dialect::Postgres, |_, _, _| {
-                Ok::<_, ()>(vec![[ada(), book()].concat(), fields])
+                Ok::<_, ()>(vec![[ada(), book()].concat(), fields.clone()])
             });
         assert!(matches!(rows, Err(FetchError::Decode { row: 1, .. })));
     }

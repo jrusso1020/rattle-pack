@@ -30,7 +30,8 @@ pub use association::{
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
     Decimal, Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, Left, LikePattern,
-    OptionalColumn, Order, Pluck, Predicate, Projection, ReadQuery, Select, Table,
+    OptionalColumn, Order, Pluck, Predicate, Preload, PreloadMany, Projection, ReadQuery, Select,
+    Siblings, Table, WithChild, WithChildren, WithParent, WithRelations,
 };
 
 use std::marker::PhantomData;
@@ -215,6 +216,17 @@ pub type RawRows = Vec<RawRow>;
 /// Failure while executing and decoding a typed query.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FetchError<E> {
+    /// A sibling failed. The index is zero-based within its association level.
+    PreloadBranch {
+        depth: usize,
+        index: usize,
+        error: Box<FetchError<E>>,
+    },
+    /// A related selection failed. The first association is at depth one.
+    Preload {
+        depth: usize,
+        error: Box<PreloadError<E>>,
+    },
     Build(BuildError),
     /// A first or last lookup requires an explicit ordering.
     MissingOrder,
@@ -234,6 +246,12 @@ pub enum FetchError<E> {
         row: usize,
         error: RowError,
     },
+}
+
+impl<E> From<BuildError> for FetchError<E> {
+    fn from(error: BuildError) -> Self {
+        Self::Build(error)
+    }
 }
 
 /// A maximum result count between one and 64 rows inclusive.
