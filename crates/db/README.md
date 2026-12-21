@@ -15,27 +15,40 @@ For Rattle, [configure the workspace](../../README.md#use-a-package) and depend 
 
 ## Try a schema
 
-This program prints the exact migration body without opening a connection.
+The migration describes how to install a table. The model describes the fields this application reads. This program checks the generated query and prints the migration without opening a connection.
 
 ```rust
-use pack_db::schema::{Change, Kind, Table, Text};
-use pack_db::{Migration, PostgresSchema};
+use pack_db::schema::{self, Change, Kind, Table};
+use pack_db::{model, Id, Migration, PageLimit, PostgresSchema, Text};
+
+model! {
+    pub struct Book("books") {
+        pub id: Id,
+        pub title: Text(128),
+    }
+}
 
 fn main() {
+    let mut query = Book::select(PageLimit::new(10).unwrap()).unwrap();
+    query.eq(&Book::id().unwrap(), &Id::new(7).unwrap()).unwrap();
+    assert_eq!(query.bind_values(), [b"7".to_vec(), b"10".to_vec()]);
+
     let books = Table::new("books")
         .add("id", Kind::Identity)
-        .add("title", Text::new().printable(128));
+        .add("title", schema::Text::new().printable(128));
     let changes = [Change::CreateTable(books)];
     let create = Migration::schema(1, "create_books", PostgresSchema, &changes).unwrap();
     print!("{}", create.sql());
 }
 ```
 
+Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key and an optional subtitle. See the [model guide](../../docs/database.md#typed-models) for field types and row validation.
+
 Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
 
 | I want to | Start with | Example |
 | --- | --- | --- |
-| Validate and decode a record | `Id`, `Text`, `Model`, `Row` | [Notes](../../examples/notes/src/model.rs) |
+| Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Load related records | `Select`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |

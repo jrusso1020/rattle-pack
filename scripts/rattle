@@ -112,6 +112,7 @@ case "${1:-all}" in
     run_example fragments crates/frame/examples/fragments.rs frame
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example server_dispatch crates/http_server/examples/server_dispatch.rs http http_server
+    run_example models crates/db/examples/models.rs db
     run_example typed_query crates/db/model/examples/typed_query.rs model
     run_example associations crates/db/model/examples/associations.rs model
     ;;

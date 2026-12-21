@@ -4,6 +4,8 @@
 mod verified;
 
 mod association;
+mod declaration;
+pub use crate::declare_model as model;
 pub mod database;
 pub mod migration;
 pub mod schema;

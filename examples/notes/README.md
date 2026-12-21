@@ -18,6 +18,8 @@ The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--m
 
 Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
 
+The [Note declaration](src/model.rs) generates its typed ID filter and row decoder. It reads two columns and leaves the timestamp to PostgreSQL. See [typed models](../../docs/database.md#typed-models).
+
 ## Trace a single write
 
 1. [serve](src/main.rs) reads loopback TCP on port 8080. [pack_http](../../crates/http) returns one request and the number of bytes consumed. Remaining bytes may begin the next request.

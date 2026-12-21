@@ -12,7 +12,7 @@ Run `scripts/showcase` from the root to exercise all three with Rattle. Use `scr
 
 ## Try just one library
 
-Each row points to a complete consumer with one library dependency. The first six commands use stable Rust offline. The last one builds the parameter example with Rattle and runs it against the disposable database as part of the full check.
+Each row points to a complete consumer with one library dependency. The first seven commands use stable Rust offline. The last one builds the parameter example with Rattle and runs it against the disposable database as part of the full check.
 
 | Source | Command | Expected result |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ Each row points to a complete consumer with one library dependency. The first si
 | [short_io.rs](../crates/iotest/examples/short_io.rs) | `cargo run --offline --example short_io` | Interrupted reads and writes complete successfully |
 | [fragments.rs](../crates/frame/examples/fragments.rs) | `cargo run --offline --example fragments` | One message arrives in three fragments |
 | [pipeline.rs](../crates/http/examples/pipeline.rs) | `cargo run --offline --example pipeline` | A split body ends exactly where the next request begins |
+| [models.rs](../crates/db/examples/models.rs) | `cargo run --offline --example models` | A typed book query filtered by the mapped author ID |
 | [typed_query.rs](../crates/db/model/examples/typed_query.rs) | `cargo run --offline --example typed_query` | Typed bindings and a decoded ticket with an in-memory adapter |
 | [associations.rs](../crates/db/model/examples/associations.rs) | `cargo run --offline --example associations` | Two filtered tickets and one shared project |
 | [parameter.rs](../crates/db/pg_wire/examples/parameter.rs) | `scripts/showcase ci` | PostgreSQL echoes a bound value without using a table |

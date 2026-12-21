@@ -117,3 +117,30 @@ fn ticket_filters_are_closed_and_scoped() {
     }
     assert!(input::filters(Some(b"status=open"), false).is_none());
 }
+
+#[test]
+fn ticket_projection_keeps_source_names_and_domain_errors() {
+    use pack_db::{FieldCode, RowError};
+    assert_eq!(
+        store::Ticket::COLUMNS,
+        &["id", "project_id", "title", "priority", "status", "version"]
+    );
+    assert_eq!(
+        store::Activity::COLUMNS,
+        &["ticket_id", "version", "status"]
+    );
+    let mut fields = ["7", "3", "Hello", "high", "open", "2"].map(|s| Some(s.as_bytes().to_vec()));
+    let ticket = store::Ticket::from_row(&fields).unwrap();
+    assert_eq!(ticket.project.get(), 3);
+    assert_eq!(ticket.version.get(), 2);
+    for (column, bad) in [(4, "lost"), (3, "low")] {
+        fields[column] = Some(bad.as_bytes().to_vec());
+        assert_eq!(
+            store::Ticket::from_row(&fields).err(),
+            Some(RowError::Invalid {
+                column,
+                code: FieldCode::InvalidValue
+            })
+        );
+    }
+}
