@@ -1,0 +1,109 @@
+# pack_http_server
+
+Small HTTP/1.1 app primitives over `pack_http`: handlers, named routes, explicit
+middleware, fixed typed response helpers and bounded sequential loopback serving.
+The parser and wire encoding stay in `pack_http`. There are no framework dependencies.
+
+Start with the [native quickstart](../../examples/http-server/README.md) and its
+[complete source](../../examples/http-server/src/main.rs). It registers health and
+parameterized routes, function middleware, typed recovery and cooperative stop. The
+guide builds a fresh native consumer and tests the actual executable over loopback.
+
+## Routes and handlers
+
+`Handler<C, E>` borrows `Request`, raw `&[Param]` and mutable app context.
+`HandlerFn(function)` adapts ordinary functions. `Ok(Some(response))` handles,
+`Ok(None)` declines, and `Err(error)` stops. No handler is automatically retried.
+
+Use `Dispatcher::http()` for app routing, then
+`routes.route(b"GET", b"/hello/:name", HandlerFn(hello))`.
+Patterns are full paths with literal or `:name` segments; named captures are one
+nonempty raw segment. Registration returns false for malformed patterns/methods.
+Duplicate routes are allowed for explicit fallthrough. Route order is registration
+order, with these HTTP-aware rules:
+
+- Ignore the raw query suffix for path matching; do not decode or normalize bytes.
+- GET includes HEAD when no explicit HEAD path is registered. An explicit HEAD path
+  takes priority regardless of registration order; if it declines, GET is not retried.
+- An unmatched path returns None, which the serving seam renders as empty 404.
+- A known path with no matching method returns 405 and deduplicated `Allow` in first
+  registration order. GET adds HEAD. A matched method that declines remains a 404.
+- Trailing/extra slashes matter. There are no redirects, regexes, catchalls or implicit
+  static-over-parameter precedence. Register more specific paths first when needed.
+
+`Dispatcher::new()` preserves the earlier raw-target, insertion-order and decline
+behavior, including method mismatch falling through. Notes keeps that legacy profile.
+`request_path` / `request_query` are raw slice views; Some(empty) preserves a trailing
+question mark. `param_text` and `body_text` validate UTF-8 views only. They do not
+percent-decode, parse JSON or normalize repeated query fields.
+
+## Middleware, errors and responses
+
+`Chain::new(MiddlewareFn(audit), handler)` runs the outer layer first and last.
+Middleware receives explicit `next: &dyn Handler<C, E>` and may call it once, return
+a response or decline. Arbitrary middleware can call next repeatedly; adapters do not
+enforce a once-only call. Use one call for ordinary request flow. Existing `Middleware` implementations and public Chain fields
+remain supported. Wrapping a dispatcher supplies no captures yet; wrap an individual
+route handler when middleware needs its captures. A dispatcher has one handler type;
+HandlerFn supports multiple functions with the same context/error types.
+
+`Recover::new(chain, map_error)` maps typed app/middleware errors into a chosen bounded
+response. Placing recovery inside a wrapper does not catch errors emitted outside it.
+None remains None. This is not panic catching or I/O recovery. Without an explicit
+Recover policy, handler errors propagate and stop the loopback server.
+
+`Response::new(status, bytes)` retains binary encoding. `Response::text(status, str)`
+sets text/plain UTF-8. `Response::json(status, bytes)` labels caller-provided JSON;
+it neither validates nor serializes JSON. Use constructors: fixed content type/Allow
+metadata is private, while status/body access remains available. Native cross-crate
+consumers use `into_parts()` to consume a response for a legacy binary adapter; it
+discards typed fields, so prefer `encode` when those fields are needed. This is the one
+intentional struct-literal source-shape change in this local experimental API.
+
+`Response::encode(close, head_only)` delegates typed fields to `pack_http` and retains
+metadata. Keep the full representation for HEAD until encoding omits its bytes.
+The legacy wire serializers remain byte-compatible; 405/Allow requires the new typed
+fields encoder. There is no arbitrary response-header API. Invalid fields return an
+explicit error before writing a response; no free-form error message is serialized.
+
+## Serving, limits and shutdown
+
+`serve_connection(&mut io, &handler, &mut context, limits, &shutdown)` works with a
+`Read + Write` seam. It handles short/Interrupted transfers, flushes each response,
+preserves valid pipelines and reports EOF, request budget, requested close, rejection
+or shutdown. Parser rejection uses existing mapped statuses and closes. Discard the
+transport after return, especially after errors or partial writes. There is no retry
+or second response after failed I/O. Oversize app responses fail before that response
+is written, though earlier responses may already have been sent.
+
+`LoopbackServer::bind(port)` owns a listener restricted to 127.0.0.1; port 0 is disposable.
+Successful bind is readiness; `local_addr` returns it. `serve` consumes the listener,
+serves one timed connection at a time, and releases sockets on return/error/drop.
+`Shutdown::request()` is one-way and shared through clones. Idle accept polling needs
+no wakeup request. The server checks stop before reads/dispatch and after handlers/I/O;
+an active response finishes, then future buffered requests are not dispatched. Blocking
+reads notice stop after their configured timeout. Arbitrary handlers/custom I/O must
+terminate themselves. This is cooperative shutdown, not a hard drain guarantee.
+
+Defaults: head 8192 bytes, request/response bodies 256 bytes, 16 requests/connection,
+16 accepted connections, five-second read/write timeouts, ten-millisecond accept poll.
+Head/request/connection budgets and timeouts must be positive; zero body caps are valid.
+HEAD full representations must fit the response cap. App allocation is caller-owned.
+Timeouts are per operation: no overall deadline or slow-trickle guarantee is provided.
+
+## Evidence and scope
+
+`scripts/check` runs the Rust tests and both actual loopback examples.
+`scripts/http-serving quickstart` runs the native quickstart in disposable loopback.
+Explicit Bazel targets are `//crates/http:http_test`,
+`//crates/http_server:http_server_test` and `//examples/http-server:quickstart`;
+`scripts/bazel-check` also builds/tests a fresh consumer using the guide's source/files.
+The small-app checkpoint passed 95 Cargo tests, 10 native wire cases, 16 native
+companion cases, native loopback and the fresh native consumer. See the
+[recorded evidence](../../docs/plans/2026-12-20-http-app.md) for exact commits and limits.
+These are regression/compiler-verdict checks, not new functional postconditions for
+routing, middleware, encoding or sockets. Parser contracts are unchanged.
+
+Next concrete slice after the quickstart: specify mounted-router prefix/param rules
+and opt-in overall deadlines before implementing either. Production transport,
+concurrency/backpressure, TLS, upgrades, streaming and deployment remain out of scope.

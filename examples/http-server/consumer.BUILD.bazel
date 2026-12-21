@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "quickstart",
+    crate_edition = "2021",
+    deps = ["@rattle_pack//crates/http:pack_http", "@rattle_pack//crates/http_server:pack_http_server", "@rattle//library/std"],
+)

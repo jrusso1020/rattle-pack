@@ -52,3 +52,7 @@ The application sends `INSERT INTO public.notes (body) VALUES ($1) RETURNING id,
 Start with the [application manifest](Cargo.toml). Keep your schema and validation in the application. Replace the note model, migration and routes together. The [data layer guide](../../docs/database.md) explains how to use the shared model API as the application grows.
 
 The example serves one connection at a time, with an 8192-byte head limit, a 256-byte body limit, five-second socket operation timeouts and up to 16 requests per connection. These are application choices. Use only the disposable environment. Trust authentication, plain TCP and the absence of access controls make this unsuitable for real data or public traffic.
+
+GET/HEAD `/notes/:id` now runs through [`pack_http_server`](../../crates/http_server).
+The model validates the raw captured ID. Missing, malformed and unmatched reads retain
+the existing 404 fallback. POST and the sequential socket loop remain app-owned.

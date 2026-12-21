@@ -146,6 +146,18 @@ def check_healthy():
         call(b"POST", b"/notes", 400, invalid)
     call(b"PUT", b"/notes/1", 404)
     call(b"GET", b"/missing", 404)
+    for path in (b"/notes", b"/notes/", b"/notes/1/", b"/notes/1/more",
+                 b"/notes/1?x=1", b"/notes/%31"):
+        call(b"GET", path, 404)
+    # HEAD fallthrough must emit no bytes before the following GET response.
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", b"/notes/999")
+                     + request(b"HEAD", b"/missing")
+                     + request(b"GET", b"/notes/1", close=True))
+        assert response(reader, 404, head_only=True)[0][b"content-length"] == b"0"
+        assert response(reader, 404, head_only=True)[0][b"content-length"] == b"0"
+        assert response(reader, 200)[1] == FIRST_NOTE
+        expect_closed(reader)
 
     reject(
         b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 257\r\n\r\n",

@@ -7,6 +7,7 @@ rattle_binary(
         "//adapters/postgres:pack_postgres",
         "//crates/model:pack_model",
         "//crates/http:pack_http",
+        "//crates/http_server:pack_http_server",
         "//crates/repo:pack_repo",
         "@rattle//library/std",
     ],

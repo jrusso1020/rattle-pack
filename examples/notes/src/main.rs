@@ -4,6 +4,7 @@ mod schema;
 
 use model::{parse_id, Changeset, Note};
 use pack_http::{encode_response, Request, RequestParser, Status};
+use pack_http_server::{param, Dispatcher, Handler, HandlerFn, Param, Response};
 use pack_repo::{Error, LocalRepo};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -19,14 +20,26 @@ fn route(repo: &LocalRepo<'_>, request: Request) -> Result<(Status, Vec<u8>), Er
         let saved = Note::create(repo, change)?;
         return Ok((Status::Created, saved.id.to_string().into_bytes()));
     }
-    if (method == b"GET" || method == b"HEAD") && path.starts_with(b"/notes/") {
-        if let Some(id) = parse_id(&path[7..]) {
-            if let Some(note) = Note::find(repo, id)? {
-                return Ok((Status::Ok, note.body));
-            }
-        }
+    let mut reads = Dispatcher::new();
+    assert!(reads.route(b"GET", b"/notes/:id", HandlerFn(read_note)));
+    let mut context = repo;
+    if let Some(response) = reads.handle(&request, &[], &mut context)? {
+        return Ok(response.into_parts());
     }
     Ok((Status::NotFound, Vec::new()))
+}
+
+fn read_note(
+    _request: &Request,
+    params: &[Param],
+    repo: &mut &LocalRepo<'_>,
+) -> Result<Option<Response>, Error> {
+    if let Some(id) = param(params, b"id").and_then(parse_id) {
+        if let Some(note) = Note::find(repo, id)? {
+            return Ok(Some(Response::new(Status::Ok, note.body)));
+        }
+    }
+    Ok(None)
 }
 
 fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {

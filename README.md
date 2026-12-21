@@ -118,3 +118,15 @@ Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for th
 [Report a bug or propose an API](https://github.com/jrusso1020/rattle-pack/issues/new/choose), read the [contribution guide](CONTRIBUTING.md), or [report a vulnerability privately](SECURITY.md).
 
 [MIT license](LICENSE) · [Code of conduct](CODE_OF_CONDUCT.md) · [Roadmap](docs/roadmap.md) · [Data layer design](docs/database.md)
+
+## Small-app HTTP server
+
+[`pack_http_server`](crates/http_server) adds opt-in HTTP routing with named params,
+404/405 and Allow, function middleware, explicit typed-error recovery, text/JSON
+representation helpers and bounded loopback serving. `pack_http` remains the wire layer.
+Follow the [native quickstart](examples/http-server/README.md) to register health and
+parameterized routes in a fresh consumer, run the automated loopback flow and stop it.
+Notes retains its existing routing profile and TCP loop.
+
+The [current milestone plan](docs/plans/2026-12-20-http-app.md) records exact coverage,
+compatibility choices and limitations. These checks add no new proof/security guarantee.

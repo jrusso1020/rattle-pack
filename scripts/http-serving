@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Native DB-free serving acceptance using an existing pinned compiler, no published ports.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RATTLE_TOOLS:?Set RATTLE_TOOLS to the existing pinned rattle-x86_64-linux folder}"
+case "${1:-serving}" in
+  serving) mode=serving; harness=test-http-serving.py ;;
+  quickstart) mode=quickstart; harness=test-http-quickstart.py ;;
+  *) echo 'Usage: scripts/http-serving [serving|quickstart]' >&2; exit 2 ;;
+esac
+tools=$(cd "$RATTLE_TOOLS" && pwd)
+[[ $(cat "$tools/UPSTREAM_COMMIT") == 3237c1496bb7566637d2bacf51c67d8c984d4e56 ]]
+tmp=$(mktemp -d "${RATTLE_TMP:-$PWD}/.http-serving.XXXXXXXX")
+builder= client=
+cleanup() {
+  for id in "$client" "$builder"; do
+    if [[ -n $id ]]; then docker rm -fv "$id" >/dev/null || true; fi
+  done
+  rm -r -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+mkdir "$tmp/src"
+cp -R scripts crates "$tmp/src/"
+if [[ $mode == quickstart ]]; then
+  mkdir "$tmp/src/examples"
+  cp -R examples/http-server "$tmp/src/examples/"
+fi
+isolate=(--platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 -e HOME=/tmp)
+builder=$(docker create "${isolate[@]}" -v "$tools:/tools:ro" -v "$tmp/src:/src:ro" -w /src   debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c   bash -ec 'export PATH=/tools/bin:$PATH; scripts/rattle "$1" /tmp/server-loopback' bash "$mode")
+echo 'Building the bounded loopback example with pinned native Rattle.'
+docker start -a "$builder"
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
+docker cp "$builder:/tmp/server-loopback" "$tmp/server-loopback"
+client=$(docker create "${isolate[@]}"   python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2   python /tmp/test.py /tmp/server-loopback)
+docker cp "$tmp/server-loopback" "$client:/tmp/server-loopback"
+docker cp "scripts/$harness" "$client:/tmp/test.py"
+docker cp scripts/test-http-serving.py "$client:/tmp/test-http-serving.py"
+echo 'Running synthetic loopback acceptance without a database or published ports.'
+docker start -a "$client"
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$client") == 0 ]]
