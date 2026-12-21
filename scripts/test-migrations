@@ -115,3 +115,10 @@ ORDER BY s.library_id, s.number;
 SQL
 ) == $'1|1|8\n1|2|\n2|1|7' ]]
 echo 'Independent window ranks matched the resumed shelf page.'
+[[ $(sql -At <<'SQL'
+SELECT DISTINCT ON (library_id, shelf_no) library_id, shelf_no, number
+FROM public.volumes WHERE title IN ('Original', 'Next')
+ORDER BY library_id, shelf_no, priority DESC, number;
+SQL
+) == $'1|1|7\n2|1|8' ]]
+echo 'Independent DISTINCT ON matched the correlated shortlist.'

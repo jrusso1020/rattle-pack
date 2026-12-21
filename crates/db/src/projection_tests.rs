@@ -61,6 +61,334 @@ fn val(s: &str) -> Option<Vec<u8>> {
     Some(s.as_bytes().to_vec())
 }
 
+model! {
+    struct Offer("catalog", "offers") {
+        code: Text(12),
+        last: Option<Id>,
+    }
+}
+
+#[test]
+fn shared_ctes_render_once_before_dependent_filters_and_final_order() -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let id = Quote::id()?;
+    let cost = Quote::price()?;
+    let quotes = page().project((id, cost))?.cte("quotes")?;
+    let mut priced = quotes.project((id, cost), one)?;
+    priced.filter(cost.gt(&5))?;
+    let high = priced.cte("high")?;
+    let mut first = high.project(id, one)?;
+    first.filter(cost.lt(&10))?;
+    let mut second = quotes.project(id, one)?;
+    second.filter(cost.eq(&2))?;
+    let mut both = first.union_all(second, PageLimit::new(2).unwrap())?;
+    both.order_by(&id, Order::Desc)?;
+    let mut r = reader(vec![vec![val("9")], vec![val("4")]]);
+    assert_eq!(
+        r.all(both).unwrap(),
+        [Id::new(9).unwrap(), Id::new(4).unwrap()]
+    );
+    assert_eq!(
+        r.sql,
+        concat!(
+            r#"SELECT * FROM (WITH "quotes" AS (SELECT "id", "price" FROM "public"."quotes" WHERE "sku" = $1 ORDER BY "id" DESC LIMIT $2), "#,
+            r#""high" AS (SELECT "id", "price" FROM "quotes" WHERE "price" > $3 LIMIT $4) "#,
+            r#"SELECT * FROM ((SELECT "id" FROM "high" WHERE "price" < $5 LIMIT $6) UNION ALL "#,
+            r#"(SELECT "id" FROM "quotes" WHERE "price" = $7 LIMIT $8)) AS combined) AS result ORDER BY "id" DESC LIMIT $9"#
+        )
+    );
+    let actual: Vec<_> = r.bindings.iter().map(Vec::as_slice).collect();
+    assert_eq!(
+        actual,
+        [
+            b"x'$1".as_slice(),
+            b"2",
+            b"5",
+            b"1",
+            b"10",
+            b"1",
+            b"2",
+            b"1",
+            b"2"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn cte_references_validate_scope_and_definition_identity() -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let id = Quote::id()?;
+    assert_eq!(
+        page().project(id)?.cte("bad name").err(),
+        Some(BuildError::InvalidIdentifier)
+    );
+    let defined = page().project(id)?.cte("recent")?;
+    let other = page().project(id)?.cte("recent")?;
+    assert_eq!(
+        defined.project(Quote::price()?, one).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    let mut ids = defined.project(id, one)?;
+    assert_eq!(
+        ids.filter(Quote::price()?.lt(&3)).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    // An inner query can use its own price, but the outer page exports only id.
+    let price = Quote::price()?;
+    assert_eq!(
+        ids.filter(price.eq_outer(price).exists()?).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    ids.filter(id.eq_outer(id).and(price.gt(&0))?.exists()?)?;
+    assert_eq!(
+        ids.union(other.project(id, one)?, one).err(),
+        Some(BuildError::DuplicateCte)
+    );
+    assert_eq!(
+        defined.project(id, one)?.cte("recent").err(),
+        Some(BuildError::DuplicateCte)
+    );
+    Ok(())
+}
+
+#[test]
+fn reused_cte_charges_its_bindings_once() -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let id = Quote::id()?;
+    let mut query = Quote::select(one)?;
+    query.where_in(&id, &[Id::new(1).unwrap(); 12])?;
+    let prices = query.project(id)?.cte("prices")?;
+    let mut right = prices.project(id, one)?;
+    right.filter(id.is_in(&[Id::new(2).unwrap()])?)?;
+    assert_eq!(
+        prices.project(id, one)?.union_all(right, one).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut r = reader(vec![]);
+    r.all(
+        prices
+            .project(id, one)?
+            .union(prices.project(id, one)?, one)?,
+    )
+    .unwrap();
+    assert_eq!(r.bindings.len(), 16);
+    assert!(r.sql.ends_with("LIMIT $16"));
+    Ok(())
+}
+
+#[test]
+fn compound_pages_keep_local_order_and_number_limits_left_to_right() -> Result<(), BuildError> {
+    let limit = PageLimit::new(3).unwrap();
+    let mut right = Offer::select(limit)?;
+    right.filter(Offer::last()?.is_null())?;
+    let mut combined = page()
+        .project((Quote::label()?, Quote::retired()?.optional()))?
+        .union_all(
+            right.project((Offer::code()?, Offer::last()?.optional()))?,
+            limit,
+        )?;
+    assert_eq!(
+        combined.order_by(&Quote::price()?, Order::Asc).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    combined.order_by(&Quote::label()?, Order::Desc)?;
+    let mut r = reader(vec![vec![val("longer"), None], vec![val("bolt"), val("3")]]);
+    let rows = r.all(combined).unwrap();
+    assert_eq!(rows[0].0.as_bytes(), b"longer");
+    assert_eq!(rows[0].1, None);
+    assert_eq!(rows[1].1, Id::new(3));
+    assert_eq!(
+        r.sql,
+        concat!(
+            r#"SELECT * FROM ((SELECT "sku", "retired_in" FROM "public"."quotes" WHERE "sku" = $1 ORDER BY "id" DESC LIMIT $2) "#,
+            r#"UNION ALL (SELECT "code", "last" FROM "catalog"."offers" WHERE "last" IS NULL LIMIT $3)) AS combined "#,
+            r#"ORDER BY "sku" DESC LIMIT $4"#
+        )
+    );
+    assert_eq!(
+        r.bindings,
+        [
+            b"x'$1".to_vec(),
+            b"2".to_vec(),
+            b"3".to_vec(),
+            b"3".to_vec()
+        ]
+    );
+    assert_eq!(r.cap, 3);
+    Ok(())
+}
+
+#[test]
+fn set_queries_validate_whole_rows_and_reject_invalid_pages() -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let make = || {
+        let left = page().project((Quote::label()?, Quote::retired()?.optional()))?;
+        let last = Offer::last()?.validate_with(|id| {
+            if id.get() > 5 {
+                Ok(())
+            } else {
+                Err(FieldCode::InvalidValue)
+            }
+        });
+        let right = Offer::select(one)?.project((Offer::code()?, last.optional()))?;
+        left.union(right, one)
+    };
+    // Only Offer accepts the label. Only Quote accepts the ID.
+    let mut r = reader(vec![vec![val("longer"), val("3")]]);
+    assert!(matches!(
+        r.all(make()?),
+        Err(FetchError::Decode { row: 0, .. })
+    ));
+    r.reply = Ok(vec![vec![], vec![]]);
+    assert_eq!(
+        r.all(make()?),
+        Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: 2
+        })
+    );
+    let mut other = reader(vec![]);
+    other.dialect = Dialect::Sqlite;
+    assert_eq!(
+        other.all(make()?),
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    );
+    assert!(other.sql.is_empty());
+    assert_eq!(
+        page().project(Quote::retired()?).err(),
+        Some(BuildError::ProjectionNullability {
+            column: "retired_in"
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn set_queries_budget_filters_and_limits_across_the_tree() -> Result<(), BuildError> {
+    let one = PageLimit::new(1).unwrap();
+    let mut r = reader(vec![]);
+    let mut filled = Quote::select(one)?;
+    for _ in 0..64 {
+        filled.filter(Quote::retired()?.is_null())?;
+    }
+    let pair = filled
+        .project(Quote::id()?)?
+        .except(Quote::select(one)?.project(Quote::id()?)?, one)?;
+    assert_eq!(
+        pair.union(page().project(Quote::id()?)?, one).err(),
+        Some(BuildError::TooManyFilters)
+    );
+    let full = |count: usize| {
+        let mut q = Quote::select(one)?;
+        q.where_in(&Quote::id()?, &vec![Id::new(1).unwrap(); count])?;
+        q.project(Quote::id()?)
+    };
+    assert_eq!(
+        full(13)?.union(full(1)?, one).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    r.all(full(12)?.union(full(1)?, one)?).unwrap();
+    assert!(r.sql.ends_with("LIMIT $15)) AS combined LIMIT $16"));
+    assert_eq!(r.bindings.len(), 16);
+    Ok(())
+}
+
+#[test]
+fn windows_bind_frame_offsets_before_filters_and_decode_absolute_positions(
+) -> Result<(), BuildError> {
+    use FrameBound::*;
+    let ranks = Window::new()
+        .partition_by(Quote::retired()?)?
+        .order_by(Quote::price()?, Order::Desc)?;
+    let frame = Window::new().order_by(Quote::id()?, Order::Asc)?.frame(
+        FrameMode::Rows,
+        Preceding(3),
+        Following(1),
+    )?;
+    let make = || {
+        page().window(
+            Quote::id()?,
+            (ranks.rank(), frame.over(Quote::price()?.sum())),
+        )
+    };
+    let mut r = reader(vec![vec![val("1"), val("17"), None]]);
+    assert_eq!(
+        r.all(make()?).unwrap(),
+        [(Id::new(1).unwrap(), (17_u64, None::<i128>))]
+    );
+    assert_eq!(
+        r.sql,
+        concat!(
+            r#"SELECT "id", RANK() OVER (PARTITION BY "retired_in" ORDER BY "price" DESC) AS "pack.window.2", "#,
+            r#"SUM("price") OVER (ORDER BY "id" ASC ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS "pack.window.3" "#,
+            r#"FROM "public"."quotes" WHERE "sku" = $3 ORDER BY "id" DESC LIMIT $4"#
+        )
+    );
+    assert_eq!(
+        r.bindings,
+        [
+            b"3".to_vec(),
+            b"1".to_vec(),
+            b"x'$1".to_vec(),
+            b"2".to_vec()
+        ]
+    );
+    for (rank, sum, invalid) in [("0", "10", 1), ("1", "broken", 2)] {
+        r.reply = Ok(vec![vec![val("1"), val(rank), val(sum)]]);
+        assert!(
+            matches!(r.all(make()?), Err(FetchError::Decode { row: 0, error: RowError::Invalid {column, ..} }) if column == invalid)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_validate_frame_scopes_and_share_the_filter_budget() -> Result<(), BuildError> {
+    use FrameBound::*;
+    let window = || Window::<Quote>::new();
+    for (a, b) in [
+        (Following(1), CurrentRow),
+        (UnboundedFollowing, UnboundedFollowing),
+        (UnboundedPreceding, UnboundedPreceding),
+    ] {
+        assert_eq!(
+            window().frame(FrameMode::Rows, a, b).err(),
+            Some(BuildError::WindowFrame)
+        );
+    }
+    assert_eq!(
+        window()
+            .frame(FrameMode::Range, Preceding(2), CurrentRow)
+            .err(),
+        Some(BuildError::WindowFrame)
+    );
+    let groups = window().frame(FrameMode::Groups, Preceding(1), CurrentRow)?;
+    assert_eq!(
+        page().window(Quote::id()?, groups.over(count_rows())).err(),
+        Some(BuildError::WindowFrame)
+    );
+    let hidden = window().partition_by(Column::<Quote, Id>::new("hidden")?)?;
+    assert_eq!(
+        page().window(Quote::id()?, hidden.rank()).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!(
+        page()
+            .window(Quote::id()?, window().over(Quote::id()?.count_distinct()))
+            .err(),
+        Some(BuildError::WindowDistinct)
+    );
+    let mut full = Quote::select(PageLimit::new(2).unwrap())?;
+    full.where_in(&Quote::id()?, &[Id::new(1).unwrap(); 15])?;
+    let bounded = window().frame(FrameMode::Rows, Preceding(1), CurrentRow)?;
+    assert_eq!(
+        full.window(Quote::id()?, bounded.over(count_rows())).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    Ok(())
+}
+
 #[test]
 fn mapped_nullable_fields_preserve_order_and_bindings() -> Result<(), BuildError> {
     let mut r = reader(vec![vec![val("nut"), None], vec![val("bolt"), val("3")]]);

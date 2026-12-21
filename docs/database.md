@@ -964,6 +964,53 @@ The first supplier contributes three prices even with a two-group limit. To repo
 
 For per-parent calculations across an association, see [grouping joined rows](#grouping-joined-rows).
 
+## Window reports
+
+Use `window` to keep every matching row and calculate values across related rows. This report shows each active price, its rank within its supplier, and the sum of that price and the previous one. The [price model](#projections-and-aggregates) stores cents as signed integers.
+
+```rust
+pub type RankedPrice = ((pack_db::Id, i64), (u64, Option<i128>));
+
+pub fn price_report(suppliers: &[pack_db::Id])
+    -> Result<impl pack_db::ReadQuery<Output = RankedPrice>, pack_db::BuildError>
+{
+    use pack_db::{FrameBound, FrameMode, Order, PageLimit, Window};
+    use report::Price;
+
+    let supplier = Price::supplier()?;
+    let cents = Price::cents()?;
+    let id = Price::id()?;
+    let ranked = Window::new()
+        .partition_by(supplier)?
+        .order_by(cents, Order::Asc)?;
+    let moving = ranked.clone()
+        .order_by(id, Order::Asc)?
+        .frame(FrameMode::Rows, FrameBound::Preceding(1), FrameBound::CurrentRow)?;
+
+    let mut prices = Price::select(PageLimit::new(20).unwrap())?;
+    prices.where_in(&supplier, suppliers)?
+        .is_null(&Price::retired()?)?
+        .order_by(&supplier, Order::Asc)?
+        .order_by(&cents, Order::Asc)?
+        .order_by(&id, Order::Asc)?;
+    prices.window((supplier, cents), (ranked.rank(), moving.over(cents.sum())))
+}
+```
+
+Run `db.all(price_report(&suppliers)?)?` or use the same query with `tx.all`. Supply the IDs the caller may read. The returned query owns its window definitions. Each result pairs the requested fields with the calculated values. Filters run before window calculations. The final ordering and page limit run afterward, so a frame can include rows beyond the displayed page.
+
+For prices 50, 50 and 125, ordering only by cents gives ranks 1, 1 and 3. `dense_rank()` gives 1, 1 and 2. `row_number()` gives each row a separate position. Add the ID tie breaker for a stable row order but leave it out when equal prices should share a rank.
+
+| Frame mode | Meaning of the current position |
+| --- | --- |
+| `Rows` | One row in window order |
+| `Groups` | All peers with equal ordering values. Requires an order |
+| `Range` | The current peer group for a current-row boundary. Only current and unbounded endpoints are supported |
+
+Bounds are inclusive. Use `UnboundedPreceding`, `Preceding(n)`, `CurrentRow`, `Following(n)` or `UnboundedFollowing`. PostgreSQL's [default frame](https://www.postgresql.org/docs/16/functions-window.html) extends through the current row's last peer, or the entire partition without ordering. Use `over(count_rows())` for a count including NULLs. An empty frame returns zero for counts and `None` for sums. PostgreSQL does not support `count_distinct()` over a window.
+
+Window values share the 64-column result limit with the ordinary fields. Each numeric frame offset takes one of the 15 filter bindings every time the expression occurs. Run `scripts/showcase upserts` for [the example with ties, empty frames and a partition change](../crates/db/examples/upserts.rs).
+
 ## Distinct values and first matches
 
 Use `distinct` to return each projected value or tuple once. To choose a particular row per key, use [PostgreSQL DISTINCT ON](https://www.postgresql.org/docs/16/sql-select.html#SQL-DISTINCT). Apply either modifier after setting filters and ordering. Pass the resulting `Pluck` to `db.pluck` or `tx.pluck`. The query limit applies after deduplication.
@@ -1524,6 +1571,152 @@ Pass the selection to `db.all`, `db.pluck` or `db.count_all`. Use `db.exists(que
 Combine child conditions inside one `exists_where` to require the same child to satisfy both. Two separate existence tests may match two different children. Nested conditions refer to the immediately enclosing record. Each direct relationship uses one of the 64 filter terms. A [through relationship](#many-to-many-reads) requires both a link and a visible target, using two terms. All levels share the 15 filter bindings, plus the outer limit. The PostgreSQL adapter's 8192-byte statement limit still applies. Keep nested conditions shallow and index the foreign keys used to match related records.
 
 Run `scripts/showcase notes` to see [notes with edits or missing revisions](../examples/notes/README.md). Run `scripts/showcase dispatch` for [projects with focus tickets or past completions](../examples/dispatch/README.md).
+
+## Correlated subqueries
+
+To find the highest volume number on each populated shelf, keep a volume only if no higher number exists on that shelf. The [library models](#named-and-composite-keys) use the same table on both sides. `number.gt_outer(number)` compares the candidate inside the subquery with the current volume outside it.
+
+```rust
+pub fn highest_numbers<D: pack_db::Database>(db: &D, library_id: pack_db::Id)
+    -> Result<Vec<(pack_db::Id, pack_db::Id)>, pack_db::FetchError<D::Error>>
+{
+    use library::Volume;
+    use pack_db::{Order, PageLimit};
+
+    let library = Volume::library()?;
+    let shelf = Volume::shelf()?;
+    let number = Volume::number()?;
+    let higher = library.eq_outer(library)
+        .and(shelf.eq_outer(shelf))?
+        .and(number.gt_outer(number))?
+        .exists()?;
+
+    let mut volumes = Volume::select(PageLimit::new(20).unwrap())?;
+    volumes.eq(&library, &library_id)?
+        .filter(higher.negate())?
+        .order_by(&shelf, Order::Asc)?;
+    db.pluck(volumes, (shelf, number))
+}
+```
+
+The result contains up to twenty pairs of shelf and volume numbers. Pass an authorized library ID and include the library in the comparison too. Without that comparison, a higher number in another library could hide a local result.
+
+- Write `inner.eq_outer(outer)`, `inner.gt_outer(outer)` or `inner.lt_outer(outer)`. Both columns must have the same Rust value type. Comparisons with NULL produce SQL unknown. Use an explicit null test when missing values should match.
+- Combine comparisons and ordinary inner predicates with `and` or `or`. Each comparison and each `exists()` costs one filter term. Only bound values use parameter slots. All conditions share the [filter limits](#association-filters).
+- Call `exists()` to obtain a predicate on the immediately enclosing model. Negate it to require no match. Negating a condition *before* calling `exists()` asks for a row satisfying the opposite condition.
+- The [shortlist example](../crates/db/examples/migrations.rs) applies eligibility to both the candidate and its competitors, then breaks a priority tie by volume number. Run `scripts/showcase migrations` to compare it with PostgreSQL `DISTINCT ON`.
+
+### Comparing against a selected column
+
+Use `in_query` to compare a value with a page of results. The [request models](#nested-preloads) record a book's current borrower and each reader's pinned titles. This query finds loans among the two lowest numbered pinned titles **for that borrower**.
+
+```rust
+pub fn pinned_loans<D: pack_db::Database>(db: &D)
+    -> Result<Vec<pack_db::Id>, pack_db::FetchError<D::Error>>
+{
+    use pack_db::{Order, PageLimit};
+    use requests::{Book, Reading};
+
+    let mut pins = Reading::select(PageLimit::new(2).unwrap())?;
+    pins.eq(&Reading::pinned()?, &true)?
+        .order_by(&Reading::book_id()?, Order::Asc)?;
+    let borrower = Reading::member_id()?.eq_outer(Book::holder()?);
+    let selected = Book::id()?.in_query(pins.correlate(borrower)?, Reading::book_id()?)?;
+
+    let mut books = Book::select(PageLimit::new(20).unwrap())?;
+    books.filter(selected)?.order_by(&Book::id()?, Order::Asc)?;
+    db.pluck(books, Book::id()?)
+}
+```
+
+Pass a plain selection when every outer row should see the same page. Use `correlate` to apply an outer comparison before the inner ordering and limit. The projected column must belong to the inner model and have the same value type as the outer column. Each inner limit uses one binding.
+
+For the single lowest numbered pin, change the inner limit to one and use `eq_query`. Scalar comparisons (`eq_query`, `lt_query`, `gt_query`) return `BuildError::ScalarLimit` for larger pages. Choose a deterministic ordering when more than one candidate could match.
+
+An empty scalar subquery yields NULL. An empty membership query yields false. When no value matches and the projected page contains NULL, membership is unknown and stays unknown under negation. Use [NOT EXISTS](#correlated-subqueries) for absence checks when the projected column can be NULL. The [inventory example](../crates/db/examples/bulk.rs) exercises these cases with two depots in `scripts/showcase bulk`.
+
+## Combining query results
+
+Use a [PostgreSQL set operation](https://www.postgresql.org/docs/16/queries-union.html) when two queries return the same kind of value. Here a reader's loans and pinned books can overlap. Select up to five book IDs from each list, then keep the three lowest distinct IDs across those pages. Both branches use the [request models](#nested-preloads) and the same reader.
+
+```rust
+pub fn reader_picks<D: pack_db::Database>(db: &D, reader: pack_db::Id)
+    -> Result<Vec<pack_db::Id>, pack_db::FetchError<D::Error>>
+{
+    use pack_db::{Order, PageLimit};
+    use requests::{Book, Reading};
+
+    let five = PageLimit::new(5).unwrap();
+    let mut loans = Book::select(five)?;
+    loans.eq(&Book::holder()?, &reader)?
+        .order_by(&Book::id()?, Order::Asc)?;
+    let mut pins = Reading::select(five)?;
+    pins.eq(&Reading::member_id()?, &reader)?
+        .eq(&Reading::pinned()?, &true)?
+        .order_by(&Reading::book_id()?, Order::Asc)?;
+
+    let borrowed = loans.project(Book::id()?)?;
+    let saved = pins.project(Reading::book_id()?)?;
+    let mut picks = borrowed.union(saved, PageLimit::new(3).unwrap())?;
+    picks.order_by(&Book::id()?, Order::Asc)?;
+    db.all(picks)
+}
+```
+
+Each method takes the other projected query and a result limit. All branches run in one statement through `db.all` or `tx.all`. The order of method calls controls grouping, so `a.union(b, page)?.intersect(c, page)?` intersects the combined page with `c`.
+
+| Operation | Distinct rows | Keeping duplicates |
+| --- | --- | --- |
+| Either page | `union` | `union_all` adds occurrences |
+| Both pages | `intersect` | `intersect_all` takes the smaller count |
+| Left page minus right | `except` | `except_all` subtracts occurrences down to zero |
+
+- Match the Rust types and order of projected fields, including `optional()` for nullable columns. A tuple matches as a whole. Check the meaning of same-type fields yourself. Each field name can appear once per projection.
+- Order each input before projecting to choose which rows reach the operation. Combined results have their own order. Use projected columns from the leftmost input and include a tie breaker when paging. A limit on either input can exclude matches.
+- A union accepts a row if one complete projection can decode it. An intersection checks both projections. A difference checks the left one. PostgreSQL returns no source tag.
+- The statement shares 64 filter terms and 16 parameter slots. Each input and each combination uses one slot for its limit. The adapter's 8192-byte statement limit still applies.
+
+Run `scripts/showcase lending` for [a comparison of all six operations](../crates/db/examples/lending.rs). One book is on loan and two readers request the only available copy of another. Subtracting available books with `except` identifies the one unavailable title. Using `except_all` leaves two unfilled requests.
+
+## Common table expressions
+
+Use a [PostgreSQL common table expression](https://www.postgresql.org/docs/16/queries-with.html) to reuse a page in one statement. For example, find the cheapest and most expensive offers among a supplier's five newest active prices. The [price model](#projections-and-aggregates) uses increasing IDs for arrival order. Apply the supplier and archive filters before taking five rows so that other offers cannot crowd out eligible prices.
+
+```rust
+pub fn price_bounds<D: pack_db::Database>(db: &D, supplier: pack_db::Id)
+    -> Result<Vec<(pack_db::Id, i64)>, pack_db::FetchError<D::Error>>
+{
+    use pack_db::{Order, PageLimit};
+    use report::Price;
+
+    let id = Price::id()?;
+    let cents = Price::cents()?;
+    let mut active = Price::select(PageLimit::new(5).unwrap())?;
+    active.eq(&Price::supplier()?, &supplier)?
+        .is_null(&Price::retired()?)?
+        .order_by(&id, Order::Desc)?;
+    let recent = active.project((id, cents))?.cte("recent_prices")?;
+
+    let one = PageLimit::new(1).unwrap();
+    let mut low = recent.project((id, cents), one)?;
+    low.order_by(&cents, Order::Asc)?.order_by(&id, Order::Asc)?;
+    let mut high = recent.project((id, cents), one)?;
+    high.order_by(&cents, Order::Desc)?.order_by(&id, Order::Asc)?;
+
+    let mut bounds = low.union(high, PageLimit::new(2).unwrap())?;
+    bounds.order_by(&cents, Order::Asc)?.order_by(&id, Order::Asc)?;
+    db.all(bounds)
+}
+```
+
+Both branches break ties by lowest ID. When they pick the same offer, `union` returns it once. Use `union_all` to keep both occurrences. The outer order controls how the caller sees the results.
+
+- Reuse the same handle to emit one definition and bind its parameters once. Give a dependent page its own name with `.cte("...")`. Independent definitions with the same name return `BuildError::DuplicateCte`.
+- Each reference can select and filter only fields exported by the definition. For example, `low.filter(cents.lt(&100))?` restricts the low branch to offers below a dollar **within** the five most recent prices. Order by fields selected on that branch.
+- A named set operation takes its column names and model from the leftmost input. When reading it, the new projection's field validators apply to all returned rows. Choose compatible field constraints across inputs.
+- Definitions are read-only and nonrecursive. PostgreSQL decides whether to inline or materialize them. Each distinct definition, reference and combination has its own limit. The entire statement shares the [set operation budgets](#combining-query-results).
+
+Run `scripts/showcase bulk` for an [inventory example](../crates/db/examples/bulk.rs) that selects two aisle groups from a single page of four arrivals in one database read.
 
 ## Association joins
 

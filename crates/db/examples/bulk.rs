@@ -4,7 +4,7 @@ use pack_db::validate::inclusion;
 use pack_db::{
     model, BatchCursor, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode,
     FieldError, Id, Insert, Isolation, Migration, Order, PageLimit, Postgres, PostgresSchema,
-    ReturningSession, RowError, Select, Session, Text, Timestamp, TransactionError,
+    ReadQuery, ReturningSession, RowError, Select, Session, Text, Timestamp, TransactionError,
     TransactionIsolation, Uuid, WriteError, WriteSession,
 };
 
@@ -288,6 +288,98 @@ fn inventory(depot: Id) -> Result<Select<Stock>, BuildError> {
     Ok(query)
 }
 
+fn depot_shortlists(db: &Postgres<'_>, north: Id, south: Id) -> Result<(), BuildError> {
+    let depot = Stock::depot()?;
+    let sku = Stock::sku()?;
+    let aisle = Stock::aisle()?;
+    let one = PageLimit::new(1).unwrap();
+    let page = PageLimit::new(8).unwrap();
+
+    // Apply the inner limit independently to each depot, then order the result.
+    let mut first_two = Stock::select(PageLimit::new(2).unwrap())?;
+    first_two.order_by(&sku, Order::Asc)?;
+    let mut picks = Stock::select(page)?;
+    picks
+        .filter(sku.in_query(first_two.correlate(depot.eq_outer(depot))?, sku)?)?
+        .order_by(&depot, Order::Asc)?
+        .order_by(&sku, Order::Asc)?;
+    let rows = db.pluck(picks, sku).unwrap();
+    let names: Vec<_> = rows.iter().map(|name| name.as_bytes()).collect();
+    assert_eq!(names, [b"extra".as_slice(), b"part-1", b"south"]);
+
+    let mut last = Stock::select(one)?;
+    last.order_by(&sku, Order::Desc)?;
+    let mut picks = Stock::select(page)?;
+    picks
+        .filter(sku.eq_query(last.correlate(depot.eq_outer(depot))?, sku)?)?
+        .order_by(&depot, Order::Asc)?;
+    let rows = db.pluck(picks, sku).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].as_bytes(), b"part-9");
+    assert_eq!(rows[1].as_bytes(), b"south");
+
+    // B NOT IN (NULL) is unknown. B NOT IN an empty set is true.
+    let missing = Id::new(3).unwrap();
+    for source in [north, missing] {
+        let mut empty_bins = Stock::select(one)?;
+        empty_bins.eq(&depot, &source)?.filter(aisle.is_null())?;
+        let mut outside = inventory(south)?;
+        outside.filter(aisle.in_query(empty_bins, aisle)?.negate())?;
+        assert_eq!(db.exists(outside).unwrap(), source == missing);
+    }
+    // An empty scalar selection acts like NULL even under negation.
+    let mut empty = Stock::select(one)?;
+    empty.eq(&depot, &missing)?;
+    let mut different = inventory(south)?;
+    different.filter(sku.eq_query(empty, sku)?.negate())?;
+    assert!(!db.exists(different).unwrap());
+    println!("Per-depot membership, scalar winners and SQL NULL semantics passed.");
+    Ok(())
+}
+
+// Select the oldest unassigned item and a shelved item from the same
+// four newest arrivals. A shipment from the other depot falls between them.
+fn arrival_sample(db: &Postgres<'_>, north: Id) -> Result<(), BuildError> {
+    let id = Stock::id()?;
+    let sku = Stock::sku()?;
+    let aisle = Stock::aisle()?;
+    let one = PageLimit::new(1).unwrap();
+    let mut incoming = Stock::select(PageLimit::new(4).unwrap())?;
+    incoming
+        .eq(&Stock::depot()?, &north)?
+        .order_by(&id, Order::Desc)?;
+    let recent = incoming
+        .project((id, sku, aisle.optional()))?
+        .cte("recent")?;
+
+    let mut unassigned = recent.project((id, sku), one)?;
+    unassigned
+        .filter(aisle.is_null())?
+        .order_by(&id, Order::Asc)?;
+    let mut shelved = recent.project((id, sku), one)?;
+    shelved
+        .filter(aisle.eq(&Text::parse(b"A", 8).unwrap()))?
+        .order_by(&id, Order::Asc)?;
+    let mut sample = unassigned.union_all(shelved, PageLimit::new(2).unwrap())?;
+    sample.order_by(&id, Order::Asc)?;
+
+    let mut tx = db.begin().unwrap();
+    let mut reads = 0;
+    let rows = sample
+        .run(tx.dialect(), |sql, params, cap| {
+            reads += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1.as_bytes(), b"part-68");
+    assert_eq!(rows[1].1.as_bytes(), b"extra");
+    tx.rollback().unwrap();
+    println!("One SELECT sampled two aisle groups from the same four northern arrivals.");
+    Ok(())
+}
+
 fn stock_batches(
     depot: Id,
     direction: Order,
@@ -463,6 +555,8 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
 
     audit(db, north)?;
     depot_runs(db)?;
+    depot_shortlists(db, north, south)?;
+    arrival_sample(db, north)?;
     assert_eq!(db.count(inventory(north)?).unwrap(), 10);
     assert_eq!(db.count_all(inventory(north)?).unwrap(), 71);
     assert_eq!(db.count_all(inventory(south)?).unwrap(), 1);

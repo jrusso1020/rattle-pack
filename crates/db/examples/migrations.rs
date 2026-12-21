@@ -724,6 +724,26 @@ fn page_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(rows[2].record, (two, one));
     assert_eq!(rows[2].children, [seven]);
     println!("Resumed one shelf across a tie. The other library and empty shelf stayed put.");
+
+    // Among shortlisted titles, pick the highest priority, then the lowest
+    // number. Only the first library has a shortlisted number 7.
+    let library = RankedVolume::library()?;
+    let shelf = RankedVolume::shelf()?;
+    let number = RankedVolume::number()?;
+    let priority = RankedVolume::priority()?;
+    let eligible = RankedVolume::title()?.is_in(&[Text::parse(b"Original", 64).unwrap(), title])?;
+    let same_shelf = library.eq_outer(library).and(shelf.eq_outer(shelf))?;
+    let wins_tie = priority.eq_outer(priority).and(number.lt_outer(number))?;
+    let ahead = priority.gt_outer(priority).or(wins_tie)?;
+    let better = same_shelf.and(ahead)?.and(eligible.clone())?.exists()?;
+    let mut picks = RankedVolume::select(PageLimit::new(8).unwrap())?;
+    picks
+        .filter(eligible)?
+        .filter(better.negate())?
+        .order_by(&library, Order::Asc)?;
+    let winners = db.pluck(picks, (library, shelf, number)).unwrap();
+    assert_eq!(winners, [(one, one, seven), (two, one, eight)]);
+    println!("Correlated shortlist kept each library's own winner across a priority tie.");
     Ok(())
 }
 

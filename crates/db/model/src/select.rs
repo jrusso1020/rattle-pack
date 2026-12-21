@@ -42,8 +42,9 @@ impl<M: Model> ReadQuery for Select<M> {
 
 mod projection;
 pub use projection::{
-    count_rows, Aggregate, Aggregates, Fields, GroupBy, GroupedRows, Having, OptionalColumn, Pluck,
-    Projection,
+    count_rows, Aggregate, Aggregates, Cte, CtePage, FieldPage, Fields, FrameBound, FrameMode,
+    GroupBy, GroupedRows, Having, OptionalColumn, Over, Pluck, Projected, Projection, Ranking,
+    SetPair, Window, WindowQuery,
 };
 
 pub(super) const MAX_COLUMNS: usize = 64;
@@ -60,6 +61,8 @@ pub enum BuildError {
     },
     ColumnCount,
     DuplicateColumn,
+    /// Independent common table expressions cannot share a name in one query.
+    DuplicateCte,
     DuplicatePredicate,
     DuplicateConflictKey {
         row: usize,
@@ -72,6 +75,8 @@ pub enum BuildError {
         column: &'static str,
     },
     EmptyFilter,
+    /// Scalar subqueries must explicitly select at most one row.
+    ScalarLimit,
     TooManyBindings,
     /// A SELECT accepts at most 64 filter terms, including NULL checks.
     TooManyFilters,
@@ -101,6 +106,10 @@ pub enum BuildError {
     MissingReader,
     NullableCursor,
     CursorOrder,
+    /// Invalid window frame or unsupported RANGE offset.
+    WindowFrame,
+    /// PostgreSQL disallows DISTINCT inside window aggregates.
+    WindowDistinct,
     UngroupedOrder,
     DistinctOrder,
     PreloadOrder,
@@ -331,7 +340,7 @@ impl LikePattern<'_> {
 mod batch;
 pub use batch::{BatchCursor, CursorKey};
 mod predicate;
-pub use predicate::Predicate;
+pub use predicate::{Correlation, Predicate, Subquery};
 
 /// Typed filters joined with AND, optional ordering, and a required page limit.
 ///
@@ -343,6 +352,26 @@ pub struct Select<M: Model> {
     orderings: Vec<(&'static str, Order)>,
     limit: PageLimit,
     dialect: Dialect,
+}
+
+fn render_orderings(sql: &mut Vec<u8>, orderings: &[(&str, Order)]) {
+    if !orderings.is_empty() {
+        sql.extend_from_slice(b" ORDER BY ");
+        render_order_terms(sql, orderings);
+    }
+}
+
+fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Order)]) {
+    for (index, &(column, order)) in orderings.iter().enumerate() {
+        if index != 0 {
+            sql.extend_from_slice(b", ");
+        }
+        quoted(sql, column);
+        match order {
+            Order::Asc => sql.extend_from_slice(b" ASC"),
+            Order::Desc => sql.extend_from_slice(b" DESC"),
+        }
+    }
 }
 
 impl<M: Model> Select<M> {
@@ -499,18 +528,7 @@ impl<M: Model> Select<M> {
     }
 
     fn render_order(&self, sql: &mut Vec<u8>) {
-        for (index, &(column, order)) in self.orderings.iter().enumerate() {
-            if index == 0 {
-                sql.extend_from_slice(b" ORDER BY ");
-            } else {
-                sql.extend_from_slice(b", ");
-            }
-            quoted(sql, column);
-            match order {
-                Order::Asc => sql.extend_from_slice(b" ASC"),
-                Order::Desc => sql.extend_from_slice(b" DESC"),
-            }
-        }
+        render_orderings(sql, &self.orderings);
     }
 
     fn render_page(&self, sql: &mut Vec<u8>) {
@@ -523,12 +541,15 @@ impl<M: Model> Select<M> {
     // All projections share the same scoped FROM and WHERE. Return the
     // next free placeholder so only projections with a LIMIT bind it.
     fn render_source(&self, sql: &mut Vec<u8>) -> u8 {
+        self.render_source_from(sql, 1)
+    }
+
+    fn render_source_from(&self, sql: &mut Vec<u8>, mut number: u8) -> u8 {
         sql.extend_from_slice(b" FROM ");
         quoted(sql, self.table.schema);
         sql.push(b'.');
         quoted(sql, self.table.name);
 
-        let mut number = 1u8;
         let sqlite = self.dialect == Dialect::Sqlite;
         for (index, filter) in self.filters.iter().enumerate() {
             if index == 0 {

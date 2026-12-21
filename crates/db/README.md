@@ -116,6 +116,10 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Load a member’s card and loans together | `preload`, `WithRelations` | [Sibling associations](../../docs/database.md#loading-sibling-associations) |
 | Resume one collection in a page of parents | `join_per_parent`, `after` | [Resuming one shelf](../../docs/database.md#resuming-one-shelf) |
 | Keep the top matches for each parent | `preload_per_parent` | [Per-parent limits](../../docs/database.md#per-parent-limits) |
+| Compare an inner row with its outer row | `eq_outer`, `gt_outer`, `lt_outer`, `exists` | [Correlated subqueries](../../docs/database.md#correlated-subqueries) |
+| Filter by a page or a scalar value | `in_query`, `eq_query`, `correlate` | [Projected subqueries](../../docs/database.md#comparing-against-a-selected-column) |
+| Combine typed result pages | `project`, `union`, `intersect`, `except` and their `_all` variants | [Set operations](../../docs/database.md#combining-query-results) |
+| Reuse a page in one statement | `project`, `cte`, `filter` | [Common table expressions](../../docs/database.md#common-table-expressions) |
 | Filter parents without repeating them | `exists`, `exists_where`, `missing` | [Association filters](../../docs/database.md#association-filters) |
 | Read pairs in one statement | `inner_join`, `left_join`, `on` | [Association joins](../../docs/database.md#association-joins) |
 | Read selected fields from each model | `join.select(left, right)`, `db.all` | [Selecting joined fields](../../docs/database.md#selecting-joined-fields) |
@@ -155,6 +159,7 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `db.pluck(select, fields)`, `db.pick(select, fields)` | [Select specific fields](../../docs/database.md#projections-and-aggregates) for a page or its first ordered row |
 | `db.pluck_one(select, fields)` | Read an optional projection and reject duplicates |
 | `db.aggregate(select, expressions)`, `db.aggregate_all(select, expressions)` | Calculate counts, extrema, sums or averages for the page or filtered scope |
+| `db.all(select.window(fields, values)?)` | [Window reports](../../docs/database.md#window-reports) with ranks and moving aggregates |
 | `db.grouped(select.group_by(keys)?, measures)` | [Per-key calculations](../../docs/database.md#grouped-reports) with bound HAVING conditions |
 | `db.pluck(select.distinct(), fields)`, `db.pluck(select.distinct_on(keys)?, fields)` | [Unique values or the first ordered row per key](../../docs/database.md#distinct-values-and-first-matches) |
 | `db.count(select)`, `db.count_all(select)` | Count the page or every matching row |

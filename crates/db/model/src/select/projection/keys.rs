@@ -48,7 +48,7 @@ impl<M: Model> Pluck<M> {
                 let mut sql = b"SELECT DISTINCT ON (".to_vec();
                 render_names(&mut sql, &names);
                 sql.extend_from_slice(b") ");
-                query.project(sql, fields, execute)
+                query.fetch_projected(sql, fields, execute)
             }
         }
     }

@@ -494,6 +494,68 @@ fn archive_totals(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn price_windows(db: &Postgres<'_>) -> Result<(), BuildError> {
+    use pack_db::{FrameBound::*, FrameMode, Window};
+
+    let first = Id::new(1).unwrap();
+    let second = Id::new(2).unwrap();
+    let mut tx = db.begin().unwrap();
+    tx.insert(price(first, "tie", "tie", 50)?).unwrap().unwrap();
+    tx.insert(price(second, "next", "next", 175)?)
+        .unwrap()
+        .unwrap();
+
+    let supplier = Price::supplier()?;
+    let cents = Price::cents()?;
+    let id = Price::id()?;
+    let peers = Window::new()
+        .partition_by(supplier)?
+        .order_by(cents, Order::Asc)?;
+    let group = peers
+        .clone()
+        .frame(FrameMode::Groups, CurrentRow, CurrentRow)?;
+    let sequence = peers.clone().order_by(id, Order::Asc)?;
+    let pair = sequence
+        .clone()
+        .frame(FrameMode::Rows, CurrentRow, Following(1))?;
+    let previous = sequence.frame(FrameMode::Rows, Preceding(1), Preceding(1))?;
+
+    let mut active = Price::select(PageLimit::new(4).unwrap())?;
+    active
+        .where_in(&supplier, &[first, second])?
+        .is_null(&Price::retired()?)?
+        .order_by(&supplier, Order::Asc)?
+        .order_by(&cents, Order::Asc)?
+        .order_by(&id, Order::Asc)?;
+    let report = active.window(
+        (supplier, cents),
+        (
+            pair.row_number(),
+            peers.rank(),
+            peers.dense_rank(),
+            group.over(cents.sum()),
+            pair.over(cents.sum()),
+            previous.over(cents.sum()),
+        ),
+    )?;
+    let rows = tx.all(report).unwrap();
+    // The fifth price contributes to the fourth frame before LIMIT applies.
+    assert_eq!(
+        rows,
+        [
+            ((first, 50), (1, 1, 1, Some(100), Some(100), None)),
+            ((first, 50), (2, 1, 1, Some(100), Some(175), Some(50))),
+            ((first, 125), (3, 3, 2, Some(125), Some(125), Some(50))),
+            ((second, 150), (1, 1, 1, Some(150), Some(325), None)),
+        ]
+    );
+    tx.rollback().unwrap();
+    println!(
+        "Tied prices shared rank. Moving sums crossed the page boundary and reset per supplier."
+    );
+    Ok(())
+}
+
 fn tied_totals(db: &Postgres<'_>) -> Result<(), BuildError> {
     let first = Id::new(1).unwrap();
     let second = Id::new(2).unwrap();
@@ -806,6 +868,7 @@ fn main() {
     top_suppliers(&db).unwrap();
     archive_totals(&db).unwrap();
     tied_totals(&db).unwrap();
+    price_windows(&db).unwrap();
     repeated_quotes(&db).unwrap();
     cheapest_quotes(&db).unwrap();
     cheapest_by_archive(&db).unwrap();
