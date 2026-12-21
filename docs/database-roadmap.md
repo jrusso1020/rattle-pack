@@ -8,9 +8,9 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] Typed record declarations, mapped columns, bounded text, optional fields, booleans and signed integers. [Model example](../crates/db/examples/models.rs)
 - [x] Bounded association loads and batched parent lookups. [Association example](../crates/db/model/examples/associations.rs)
 - [x] Declare both ends of one-to-many relationships. [Notes revisions](../examples/notes/src/model.rs) and [Dispatch projects and tickets](../examples/dispatch/src/store.rs) use the generated relationships. [Both directions tested](../crates/db/src/write_tests.rs).
-- [ ] One-to-one associations with a missing child and explicit rejection of multiple matches.
-- [ ] Nullable foreign keys with no lookup for missing references and stable batch ordering.
-- [ ] Join models, many-to-many and through relationships with explicit ownership and deduplication.
+- [x] One-to-one associations with a missing child and explicit rejection of multiple matches. [Card example](../crates/db/examples/lending.rs) and [cardinality tests](../crates/db/src/association_tests.rs).
+- [x] Nullable foreign keys with no lookup for absent keys and stable batch ordering. [Borrower tests](../crates/db/src/association_tests.rs).
+- [x] Many-to-many reads through an explicit join model with required keys, shared targets and deduplication. One HasMany followed by one BelongsTo. [Reading lists](../crates/db/examples/lending.rs) and [independent link checks](../scripts/test-lending).
 - [ ] Nested and filtered eager loads with query-count checks, inverse identity and association replacement policies.
 - [ ] Composite and alternate keys, schema prefixes, generated fields, timestamps, virtual and embedded records.
 - [ ] PostgreSQL codecs for decimal, date/time, UUID, arrays, JSONB, binary data, enums, ranges and custom types. Verify round trips and precision.
@@ -18,9 +18,11 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 ### Writes and validation
 - [x] Typed single-row inserts and scoped updates with bound values, NULL, defaults and model-ordered RETURNING. [Standalone consumer](../crates/db/examples/migrations.rs) and [independent SQL checks](../scripts/test-migrations).
 - [x] Compare-and-increment optimistic locking, stale detection, unique conflict skipping and multi-record rollback. [Notes acceptance](../scripts/test-server.py) and [Dispatch acceptance](../examples/dispatch/acceptance.py).
-- [ ] Changeset casting, dirty tracking, required/format/range/inclusion validation, writable fields and localized error metadata.
-- [ ] Named unique, foreign-key, exclusion and check constraint errors mapped to fields with no data leakage.
-- [ ] Scoped single-row deletes with RETURNING, stale version guards and foreign-key rejection.
+- [x] Explicit writable fields, required values, optional inputs and ordered casting errors. [Dispatch forms](../examples/dispatch/src/input.rs), [Notes body](../examples/notes/src/model.rs) and [casting tests](../crates/db/src/model_tests.rs).
+- [x] Dirty tracking with no-op edits, reverted changes and nullable fields. [Tracked book edit](../crates/db/examples/migrations.rs) and [snapshot tests](../crates/db/src/write_tests.rs).
+- [x] Named text formats, inclusive integer ranges and text membership with translation keys and safe interpolation data. [Loan form](../crates/db/examples/models.rs), [Dispatch rules](../examples/dispatch/src/store.rs) and [boundary tests](../crates/db/src/model_tests.rs).
+- [x] Named unique, foreign-key, exclusion and check constraint errors mapped to fields. [Booking consumer](../crates/db/examples/constraints.rs), [redaction tests](../crates/db/pg_wire/src/lib.rs) and [HTTP conflict response](../examples/dispatch/acceptance.py).
+- [x] Scoped single-row deletes with RETURNING, stale version guards and foreign-key rejection. [Builder tests](../crates/db/src/write_tests.rs) and [live rollback checks](../crates/db/examples/lending.rs).
 - [ ] Bulk inserts, updates and deletes with affected counts, binding limits and rollback.
 - [ ] Upserts with conflict updates, composite keys and partial-index targets.
 - [ ] Nested changesets, association writes, deletion policies, transaction plans and after-commit behavior.

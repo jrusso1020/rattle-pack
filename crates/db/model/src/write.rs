@@ -1,6 +1,9 @@
 //! Typed, single-row data changes. Values are always bound separately.
 use super::database::Session;
-use super::{BindValue, BuildError, Column, Id, Model, RawRows, RowError, Table};
+use super::{
+    verified, BindValue, BuildError, Column, ConstraintKind, FieldCode, FieldError, Id, Model,
+    RawRows, RowError, Table,
+};
 
 type Name = &'static str;
 type Binding = Option<Vec<u8>>;
@@ -25,12 +28,21 @@ pub struct Existing {
     lock: Option<Name>,
 }
 
+struct Rule {
+    schema: Name,
+    table: Name,
+    name: Name,
+    kind: ConstraintKind,
+    field: Name,
+}
+
 /// A change set for exactly one model, consumed when submitted.
 #[must_use]
 pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
     action: Action,
+    rules: Vec<Rule>,
 }
 
 /// Insert one row. Omitted fields use database defaults.
@@ -38,10 +50,144 @@ pub type Insert<M> = Write<M, New>;
 /// Update a single scoped row. No unfiltered constructor is exposed.
 pub type Update<M> = Write<M, Existing>;
 
+/// A single scoped deletion. Only predicates can be added to the scope.
+#[must_use]
+pub struct Delete<M: Model> {
+    scope: Update<M>,
+}
+
+impl<M: Model> Delete<M> {
+    /// Require at least one equality. Use a unique key whenever possible.
+    pub fn new<T: BindValue>(
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+    ) -> Result<Self, BuildError> {
+        Ok(Self {
+            scope: Update::new(table, key, value)?,
+        })
+    }
+
+    /// Additional equalities, including ownership filters, are joined with AND.
+    pub fn filter<T: BindValue>(
+        mut self,
+        column: Column<M, T>,
+        value: &T,
+    ) -> Result<Self, BuildError> {
+        self.scope = self.scope.filter(column, value)?;
+        Ok(self)
+    }
+
+    /// Compare the expected version atomically. The returned row retains its version.
+    pub fn optimistic_lock(
+        mut self,
+        column: Column<M, Id>,
+        expected: Id,
+    ) -> Result<Self, BuildError> {
+        self.scope = self.scope.optimistic_lock(column, expected)?;
+        Ok(self)
+    }
+
+    /// Return the deleted model in declaration order.
+    pub fn statement(mut self) -> Result<WriteStatement, BuildError> {
+        let sql = format!("DELETE FROM {}", self.scope.target());
+        let conditions = std::mem::take(&mut self.scope.action.conditions);
+        self.scope.finish(sql, conditions)
+    }
+}
+
+/// Compare assignments with a loaded record. No I/O occurs until the caller
+/// submits the resulting [Update]. Choose a unique key for the initial scope.
+#[must_use]
+pub struct Edit<'a, M: Model> {
+    original: &'a M,
+    key: Name,
+    update: Update<M>,
+}
+
+impl<'a, M: Model> Edit<'a, M> {
+    pub fn new<T: BindValue>(
+        original: &'a M,
+        table: Table<M>,
+        key: Column<M, T>,
+    ) -> Result<Self, BuildError> {
+        let value = key.original(original)?.ok_or(BuildError::NullKey)?;
+        Ok(Self {
+            original,
+            key: key.name,
+            update: Update::new(table, key, value)?,
+        })
+    }
+
+    /// Compare and increment the original version only for a nonempty edit.
+    pub fn optimistic_lock(mut self, version: Column<M, Id>) -> Result<Self, BuildError> {
+        if self.changed(&version) {
+            return Err(BuildError::ProtectedColumn);
+        }
+        let expected = *version
+            .original(self.original)?
+            .ok_or(BuildError::NullKey)?;
+        self.update = self.update.optimistic_lock(version, expected)?;
+        Ok(self)
+    }
+
+    /// A second assignment replaces the first. Restoring the original value
+    /// removes this field from the eventual SET list.
+    pub fn set<T: BindValue + PartialEq>(
+        mut self,
+        column: Column<M, T>,
+        value: &T,
+    ) -> Result<Self, BuildError> {
+        self.reset(column.name)?;
+        if column.original(self.original)? != Some(value) {
+            self.update = self.update.set(column, value)?;
+        }
+        Ok(self)
+    }
+
+    /// Clear a nullable field. An originally absent value becomes unchanged.
+    pub fn set_null<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.reset(column.name)?;
+        if !column.nullable {
+            return Err(BuildError::NotNullable);
+        }
+        if column.original(self.original)?.is_some() {
+            self.update = self.update.set_null(column)?;
+        }
+        Ok(self)
+    }
+
+    fn reset(&mut self, name: Name) -> Result<(), BuildError> {
+        self.update.check(name)?;
+        if name == self.key || Some(name) == self.update.action.lock {
+            return Err(BuildError::ProtectedColumn);
+        }
+        self.update.fields.retain(|(field, _)| *field != name);
+        Ok(())
+    }
+
+    pub fn changed<T>(&self, column: &Column<M, T>) -> bool {
+        self.update
+            .fields
+            .iter()
+            .any(|(name, _)| *name == column.name)
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.update.fields.is_empty()
+    }
+
+    /// None means no write is required. It says nothing about current DB state.
+    pub fn into_update(self) -> Option<Update<M>> {
+        self.has_changes().then_some(self.update)
+    }
+}
+
 /// A validated statement passed to a driver. No public raw SQL constructor.
 pub struct WriteStatement {
     sql: String,
     bindings: Vec<Binding>,
+    rules: Vec<Rule>,
 }
 
 impl WriteStatement {
@@ -58,6 +204,7 @@ impl WriteStatement {
 pub enum WriteError<E> {
     Build(BuildError),
     Adapter(E),
+    Field(FieldError),
     Decode(RowError),
     TooManyRows,
 }
@@ -77,6 +224,34 @@ impl<M: Model, Action> Write<M, Action> {
             return Err(BuildError::UnknownColumn);
         }
         Ok(())
+    }
+
+    /// Report a specific immediate database rejection against a model field.
+    /// This never changes SQL or issues a separate validation query.
+    pub fn constraint<T>(
+        mut self,
+        kind: ConstraintKind,
+        column: Column<M, T>,
+        name: &'static str,
+    ) -> Result<Self, BuildError> {
+        self.check(column.name)?;
+        if !verified::valid_identifier(name.as_bytes()) {
+            return Err(BuildError::InvalidIdentifier);
+        }
+        if self.rules.iter().any(|r| r.name == name) {
+            return Err(BuildError::DuplicateConstraint);
+        }
+        if self.rules.len() >= 64 {
+            return Err(BuildError::TooManyConstraints);
+        }
+        self.rules.push(Rule {
+            schema: self.table.schema,
+            table: self.table.name,
+            kind,
+            name,
+            field: column.field,
+        });
+        Ok(self)
     }
 
     fn assign(mut self, name: Name, value: Binding) -> Result<Self, BuildError> {
@@ -135,7 +310,11 @@ impl<M: Model, Action> Write<M, Action> {
             }
             sql.push_str(&format!("\"{name}\""));
         }
-        Ok(WriteStatement { sql, bindings })
+        Ok(WriteStatement {
+            sql,
+            bindings,
+            rules: self.rules,
+        })
     }
 }
 
@@ -144,6 +323,7 @@ impl<M: Model> Insert<M> {
         Self {
             table,
             fields: Vec::new(),
+            rules: Vec::new(),
             action: New {
                 conflict: None,
                 source: None,
@@ -228,6 +408,7 @@ impl<M: Model> Update<M> {
         Self {
             table,
             fields: Vec::new(),
+            rules: Vec::new(),
             action: Existing {
                 conditions: Vec::new(),
                 lock: None,
@@ -297,6 +478,25 @@ impl<M: Model> Update<M> {
 pub trait WriteSession: Session {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Self::Error>;
 
+    /// Match only verified server metadata. Drivers without it keep adapter errors.
+    fn matches_constraint(
+        _error: &Self::Error,
+        _kind: ConstraintKind,
+        _schema: &str,
+        _table: &str,
+        _name: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Delete a scoped record on the current transaction. No match returns None.
+    fn delete<M: Model>(
+        &mut self,
+        delete: Delete<M>,
+    ) -> Result<Option<M>, WriteError<Self::Error>> {
+        run(self, delete.statement())
+    }
+
     fn insert<M: Model>(
         &mut self,
         insert: Insert<M>,
@@ -317,7 +517,17 @@ fn run<M: Model, S: WriteSession>(
     statement: Result<WriteStatement, BuildError>,
 ) -> Result<Option<M>, WriteError<S::Error>> {
     let statement = statement.map_err(WriteError::Build)?;
-    let rows = tx.execute_write(&statement).map_err(WriteError::Adapter)?;
+    let rows = tx.execute_write(&statement).map_err(|error| {
+        for rule in &statement.rules {
+            if S::matches_constraint(&error, rule.kind, rule.schema, rule.table, rule.name) {
+                return WriteError::Field(FieldError {
+                    field: rule.field,
+                    code: FieldCode::Constraint(rule.kind),
+                });
+            }
+        }
+        WriteError::Adapter(error)
+    })?;
     match rows.len() {
         0 => Ok(None),
         1 => M::from_row(&rows[0]).map(Some).map_err(WriteError::Decode),

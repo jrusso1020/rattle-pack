@@ -4,6 +4,9 @@
 mod verified;
 
 mod association;
+mod changeset;
+pub use crate::cast_fields as cast;
+pub use changeset::{CastValue, Params};
 mod declaration;
 pub use crate::declare_model as model;
 pub mod database;
@@ -11,11 +14,17 @@ pub mod migration;
 pub mod schema;
 pub use migration::Migration;
 mod select;
+pub mod validate;
 pub mod write;
 pub use crate::declare_associations as associations;
-pub use write::{Insert, Update, WriteError, WriteResult, WriteSession, WriteStatement};
+pub use write::{
+    Delete, Edit, Insert, Update, WriteError, WriteResult, WriteSession, WriteStatement,
+};
 
-pub use association::{BelongsTo, HasMany, Loaded, LoadedParents, PreloadError};
+pub use association::{
+    BelongsTo, ForeignKey, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, PreloadError,
+    Through,
+};
 pub use select::{BindValue, BuildError, Column, Dialect, Order, Select, Table};
 
 use std::marker::PhantomData;
@@ -43,6 +52,15 @@ impl Id {
     }
 }
 
+/// A named database rule that can be associated with a typed field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintKind {
+    Unique,
+    ForeignKey,
+    Check,
+    Exclusion,
+}
+
 /// A stable validation reason suitable for reporting without field contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldCode {
@@ -52,7 +70,33 @@ pub enum FieldCode {
     Blank,
     InvalidId,
     InvalidValue,
+    NotIncluded,
+    OutOfRange { min: i64, max: i64 },
+    InvalidFormat { rule: &'static str },
     Conflict,
+    Constraint(ConstraintKind),
+}
+
+impl FieldCode {
+    /// Stable translation key. Combine with the model and field in your application.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::TooLong => "too_long",
+            Self::InvalidText => "invalid_text",
+            Self::Blank => "blank",
+            Self::InvalidId => "invalid_id",
+            Self::InvalidValue => "invalid_value",
+            Self::NotIncluded => "not_included",
+            Self::OutOfRange { .. } => "out_of_range",
+            Self::InvalidFormat { .. } => "invalid_format",
+            Self::Conflict => "conflict",
+            Self::Constraint(ConstraintKind::Unique) => "unique",
+            Self::Constraint(ConstraintKind::ForeignKey) => "foreign_key",
+            Self::Constraint(ConstraintKind::Check) => "check",
+            Self::Constraint(ConstraintKind::Exclusion) => "exclusion",
+        }
+    }
 }
 
 /// A validation error against an application-chosen field name.

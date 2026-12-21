@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The example owns the schema, writes and errors. Check rollback independently.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase constraints; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/constraints"
+docker exec "$client" /tmp/constraints
+[[ $(sql -Atc 'SELECT reference, room_id, slot FROM public.bookings') == 'original|1|1' ]]
+echo 'Independent SQL confirmed the original booking and no partial writes.'

@@ -1,5 +1,6 @@
 //! Small form decoder. Field names are literal, only values are escaped.
-use pack_db::{Changeset, FieldCode, FieldError, Id, Text};
+use crate::store::{Project, Ticket};
+use pack_db::{cast, Changeset, FieldCode, FieldError, Id, Params, Text};
 
 pub struct NewTicket {
     pub title: Text,
@@ -38,94 +39,36 @@ fn decode(value: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn invalid(field: &'static str, code: FieldCode) -> FieldError {
-    FieldError { field, code }
-}
+type Fields<'a> = Vec<(&'a [u8], Vec<u8>)>;
 
-type Fields = Vec<(&'static str, Vec<u8>)>;
-
-fn fields(body: &[u8], allowed: &[&'static str]) -> Changeset<Fields> {
-    let mut result: Fields = Vec::new();
-    if body.is_empty() {
-        return Ok(result);
-    }
-    for pair in body.split(|b| *b == b'&') {
-        let mut parts = pair.splitn(2, |b| *b == b'=');
-        let name = parts.next().unwrap_or_default();
-        let bad = || vec![invalid("form", FieldCode::InvalidValue)];
-        let field = allowed
-            .iter()
-            .find(|key| key.as_bytes() == name)
-            .ok_or_else(bad)?;
-        if result.iter().any(|(key, _)| key == field) {
-            return Err(vec![invalid(field, FieldCode::InvalidValue)]);
+fn fields(body: &[u8]) -> Changeset<Fields<'_>> {
+    let mut result = Vec::new();
+    if !body.is_empty() {
+        for pair in body.split(|b| *b == b'&') {
+            let mut parts = pair.splitn(2, |b| *b == b'=');
+            let name = parts.next().unwrap_or_default();
+            let value = parts.next().and_then(decode).ok_or_else(|| {
+                vec![FieldError {
+                    field: "form",
+                    code: FieldCode::InvalidValue,
+                }]
+            })?;
+            result.push((name, value));
         }
-        let value = parts.next().and_then(decode).ok_or_else(bad)?;
-        result.push((field, value));
     }
     Ok(result)
 }
 
-fn value<'a>(form: &'a Fields, field: &'static str) -> Result<&'a [u8], FieldError> {
-    for (key, bytes) in form {
-        if *key == field {
-            return Ok(bytes);
-        }
-    }
-    Err(invalid(field, FieldCode::Required))
-}
-
-fn text(form: &Fields, field: &'static str, max: u16) -> Result<Text, FieldError> {
-    Text::parse(value(form, field)?, max).map_err(|code| invalid(field, code))
-}
-
 pub fn project(body: &[u8]) -> Changeset<Text> {
-    let form = fields(body, &["name"])?;
-    text(&form, "name", 64).map_err(|e| vec![e])
-}
-
-fn combine<A, B>(a: Result<A, FieldError>, b: Result<B, FieldError>) -> Changeset<(A, B)> {
-    match (a, b) {
-        (Ok(left), Ok(right)) => Ok((left, right)),
-        (Err(left), Err(right)) => Err(vec![left, right]),
-        (Err(error), _) | (_, Err(error)) => Err(vec![error]),
-    }
-}
-
-pub fn valid_priority(p: &Text) -> bool {
-    matches!(p.as_bytes(), b"normal" | b"high")
-}
-
-pub fn valid_status(s: &Text) -> bool {
-    matches!(s.as_bytes(), b"open" | b"doing" | b"done")
+    cast!(Project { name }, &fields(body)? => name)
 }
 
 pub fn ticket(body: &[u8]) -> Changeset<NewTicket> {
-    let form = fields(body, &["title", "priority"])?;
-    let priority = text(&form, "priority", 6).and_then(|p| {
-        if valid_priority(&p) {
-            Ok(p)
-        } else {
-            Err(invalid("priority", FieldCode::InvalidValue))
-        }
-    });
-    let (title, priority) = combine(text(&form, "title", 128), priority)?;
-    Ok(NewTicket { title, priority })
+    cast!(Ticket { title, priority }, &fields(body)? => NewTicket { title, priority })
 }
 
 pub fn movement(body: &[u8]) -> Changeset<Move> {
-    let form = fields(body, &["version", "status"])?;
-    let version = value(&form, "version")
-        .and_then(|v| Id::parse(v).ok_or_else(|| invalid("version", FieldCode::InvalidId)));
-    let status = text(&form, "status", 5).and_then(|s| {
-        if valid_status(&s) {
-            Ok(s)
-        } else {
-            Err(invalid("status", FieldCode::InvalidValue))
-        }
-    });
-    let (version, status) = combine(version, status)?;
-    Ok(Move { version, status })
+    cast!(Ticket { version, status }, &fields(body)? => Move { version, status })
 }
 
 #[derive(Default)]
@@ -136,23 +79,26 @@ pub struct Filters {
 }
 
 pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
-    let mut result = Filters::default();
-    if let Some(bytes) = query {
-        if bytes.is_empty() {
-            return None;
-        }
-        for (key, raw) in fields(bytes, &["after", "status", "priority"]).ok()? {
-            match key {
-                "after" => result.after = Some(Id::parse(&raw)?),
-                "status" if tickets => {
-                    result.status = Some(Text::parse(&raw, 5).ok().filter(valid_status)?)
-                }
-                "priority" if tickets => {
-                    result.priority = Some(Text::parse(&raw, 6).ok().filter(valid_priority)?)
-                }
-                _ => return None,
-            }
-        }
+    let Some(bytes) = query else {
+        return Some(Filters::default());
+    };
+    if bytes.is_empty() {
+        return None;
     }
-    Some(result)
+    let allowed: &[&str] = if tickets {
+        &["after", "status", "priority"]
+    } else {
+        &["after"]
+    };
+    let pairs = fields(bytes).ok()?;
+    let params = Params::new(&pairs, allowed).ok()?;
+    let after = match params.get("after") {
+        Some(raw) => Some(Id::parse(raw)?),
+        None => None,
+    };
+    Some(Filters {
+        after,
+        status: params.optional(Ticket::status().ok()?).ok()?,
+        priority: params.optional(Ticket::priority().ok()?).ok()?,
+    })
 }

@@ -33,13 +33,28 @@ fn exercise_writes(db: &Postgres<'_>, title: &Text) {
         .unwrap()
         .set_null(Book::author().unwrap())
         .unwrap();
-    assert!(db.insert(insert).unwrap().unwrap().author.is_none());
+    let saved = db.insert(insert).unwrap().unwrap();
+    assert!(saved.author.is_none());
+    let unchanged = saved
+        .edit(Book::id().unwrap())
+        .unwrap()
+        .set(Book::title().unwrap(), title)
+        .unwrap()
+        .set_null(Book::author().unwrap())
+        .unwrap();
+    assert!(unchanged.into_update().is_none());
 
     let author = Text::parse(b"Ada's name; $2", 64).unwrap();
-    let update = Book::update(Book::id().unwrap(), &second)
+    let edit = saved
+        .edit(Book::id().unwrap())
+        .unwrap()
+        .set(Book::title().unwrap(), title)
         .unwrap()
         .set(Book::author().unwrap(), &author)
         .unwrap();
+    assert!(!edit.changed(&Book::title().unwrap()));
+    assert!(edit.changed(&Book::author().unwrap()));
+    let update = edit.into_update().unwrap();
     assert_eq!(db.update(update).unwrap().unwrap().author, Some(author));
 
     // The scope is deliberately non-unique. Neither edit may survive.

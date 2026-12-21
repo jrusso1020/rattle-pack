@@ -1,10 +1,10 @@
 //! Driver contract shared by typed queries and explicit transactions.
 //! A session must close or roll back an uncommitted transaction on drop.
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
-use super::write::{Insert, Update, WriteResult, WriteSession};
+use super::write::{Delete, Insert, Update, WriteResult, WriteSession};
 use super::{
-    BelongsTo, Dialect, FetchError, HasMany, Loaded, LoadedParents, Model, PageLimit, PreloadError,
-    Query, RawRows, Select,
+    BelongsTo, Dialect, FetchError, ForeignKey, HasMany, HasOne, Loaded, LoadedParents,
+    LoadedThrough, Model, PageLimit, PreloadError, Query, RawRows, Select, Through,
 };
 
 /// One open transaction. Statement text is supplied by trusted application code.
@@ -60,6 +60,14 @@ pub trait Database {
         self.transaction(|tx| tx.update(change))
     }
 
+    /// Delete one record in its own transaction and decode the removed row.
+    fn delete<M: Model>(&self, change: Delete<M>) -> WriteResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        self.transaction(|tx| tx.delete(change))
+    }
+
     /// Validate the manifest against recorded history without applying DDL.
     fn migration_status(&self, changes: &[Migration]) -> MigrationResult<Self::Error>
     where
@@ -106,9 +114,35 @@ pub trait Database {
         Ok(rows.pop())
     }
 
-    fn children<P: Model, C: Model>(
+    /// Fetch at most one matching child and reject duplicate matches.
+    fn child<P: Model, C: Model, K: ForeignKey>(
         &self,
-        relationship: &HasMany<P, C>,
+        relationship: &HasOne<P, C, K>,
+        parent: &P,
+        mut query: Select<C>,
+    ) -> Result<Option<C>, PreloadError<Self::Error>> {
+        query.with_dialect(self.dialect());
+        relationship.preload(parent, query, |sql, params, max| {
+            self.select(sql, params, max)
+        })
+    }
+
+    /// Load one optional child per parent in a single query.
+    fn child_per_parent<P: Model, C: Model, K: ForeignKey>(
+        &self,
+        relationship: &HasOne<P, C, K>,
+        parents: &[P],
+        mut query: Select<C>,
+    ) -> Result<Vec<Option<C>>, PreloadError<Self::Error>> {
+        query.with_dialect(self.dialect());
+        relationship.preload_many(parents, query, |sql, params, max| {
+            self.select(sql, params, max)
+        })
+    }
+
+    fn children<P: Model, C: Model, K: ForeignKey>(
+        &self,
+        relationship: &HasMany<P, C, K>,
         parent: &P,
         mut query: Select<C>,
     ) -> Result<Vec<C>, PreloadError<Self::Error>> {
@@ -119,9 +153,9 @@ pub trait Database {
     }
 
     /// Fetch one shared page of children grouped in input parent order.
-    fn children_many<P: Model, C: Model>(
+    fn children_many<P: Model, C: Model, K: ForeignKey>(
         &self,
-        relationship: &HasMany<P, C>,
+        relationship: &HasMany<P, C, K>,
         parents: &[P],
         mut query: Select<C>,
     ) -> Result<Vec<Loaded<C>>, PreloadError<Self::Error>> {
@@ -131,14 +165,29 @@ pub trait Database {
         })
     }
 
-    fn parents<C: Model, P: Model>(
+    fn parents<C: Model, P: Model, K: ForeignKey>(
         &self,
-        relationship: &BelongsTo<C, P>,
+        relationship: &BelongsTo<C, P, K>,
         children: &[C],
         mut query: Select<P>,
-    ) -> Result<LoadedParents<P>, PreloadError<Self::Error>> {
+    ) -> Result<LoadedParents<P, K::Link>, PreloadError<Self::Error>> {
         query.with_dialect(self.dialect());
         relationship.preload_many(children, query, |sql, params, max| {
+            self.select(sql, params, max)
+        })
+    }
+
+    /// Follow a typed join model in two bounded reads. Each is a separate SELECT.
+    fn through<P: Model, J: Model, T: Model>(
+        &self,
+        relationship: &Through<P, J, T>,
+        parents: &[P],
+        mut links: Select<J>,
+        mut targets: Select<T>,
+    ) -> Result<LoadedThrough<T>, PreloadError<Self::Error>> {
+        links.with_dialect(self.dialect());
+        targets.with_dialect(self.dialect());
+        relationship.preload_many(parents, links, targets, |sql, params, max| {
             self.select(sql, params, max)
         })
     }

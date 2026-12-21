@@ -5,6 +5,8 @@
 /// Declare the table name or a pair of schema and table names.
 /// Each field is an Id, bounded Text, i64 or bool. A literal after `=>`
 /// overrides its column name. Text accepts an optional domain predicate.
+/// Apply `#[validate(rule)]` to a field for each additional rule. A rule
+/// accepts a reference to the present value and returns `Result<(), FieldCode>`.
 /// Use `Option<Id>` or `Option<Text>(64)` for nullable values. Queries bind
 /// the underlying non-null type. SQL NULL remains distinct from invalid data.
 /// Field visibility applies to the value and the matching query column.
@@ -15,6 +17,7 @@ macro_rules! declare_model {
         $(#[$attr:meta])*
         $vis:vis struct $record:ident ($first:literal $(, $second:literal)?) {
             $(
+                $(#[validate($rule:expr)])*
                 $access:vis $field:ident : $kind:ident $(<$inner:ident>)?
                 $(($limit:expr $(, $check:path)?))?
                 $(=> $source:literal)?
@@ -49,6 +52,20 @@ macro_rules! declare_model {
                 $crate::Update::new(Self::table()?, key, value)
             }
 
+            /// Start a delete with a required equality predicate.
+            $vis fn delete<T: $crate::BindValue>(
+                key: $crate::Column<Self, T>, value: &T,
+            ) -> ::std::result::Result<$crate::Delete<Self>, $crate::BuildError> {
+                $crate::Delete::new(Self::table()?, key, value)
+            }
+
+            /// Track changes relative to this record, scoped by a unique key.
+            $vis fn edit<T: $crate::BindValue>(
+                &self, key: $crate::Column<Self, T>,
+            ) -> ::std::result::Result<$crate::Edit<'_, Self>, $crate::BuildError> {
+                $crate::Edit::new(self, Self::table()?, key)
+            }
+
             /// Start a bounded, typed query over this model's fields.
             $vis fn select(
                 limit: $crate::PageLimit,
@@ -61,20 +78,12 @@ macro_rules! declare_model {
                     $crate::Column<Self, $crate::model!(@binding $kind $(<$inner>)?)>,
                     $crate::BuildError,
                 > {
-                    let column = $crate::Column::new($crate::model!(@name $field $(, $source)?))?;
-                    $(
-                        let column = column.validate_with(|value: &$crate::Text| {
-                            let max: u16 = $limit;
-                            if value.as_bytes().len() > max as usize {
-                                return Err($crate::FieldCode::TooLong);
-                            }
-                            $(if !$check(value) {
-                                return Err($crate::FieldCode::InvalidValue);
-                            })?
-                            Ok(())
-                        });
-                    )?
-                    Ok($crate::model!(@column column, $kind $(<$inner>)?))
+                    let column = $crate::Column::mapped(
+                        stringify!($field), $crate::model!(@name $field $(, $source)?),
+                    )?;
+                    let column = $crate::model!(@rules column, $kind $(<$inner>)?,
+                        $(($limit $(, $check)?))? [$($rule),*]);
+                    Ok($crate::model!(@column column, $field, $kind $(<$inner>)?))
                 }
             )+
         }
@@ -91,7 +100,7 @@ macro_rules! declare_model {
                         $field: {
                             let at = index;
                             index += 1;
-                            $crate::model!(@read row, at, $kind $(<$inner>)? $(($limit $(, $check)?))?)?
+                            $crate::model!(@read row, at, $kind $(<$inner>)? $(($limit $(, $check)?))? [$($rule),*])?
                         },
                     )+
                 };
@@ -108,8 +117,12 @@ macro_rules! declare_model {
     (@table $record:ty, $schema:literal, $table:literal) => {
         $crate::Table::<$record>::new($schema, $table, <$record>::COLUMNS)
     };
-    (@column $column:ident, Option<$kind:ident>) => { $column.nullable() };
-    (@column $column:ident, $kind:ident) => { $column };
+    (@column $column:ident, $field:ident, Option<$kind:ident>) => {
+        $column.nullable().read_with(|record: &Self| record.$field.as_ref())
+    };
+    (@column $column:ident, $field:ident, $kind:ident) => {
+        $column.read_with(|record: &Self| ::std::option::Option::Some(&record.$field))
+    };
     (@binding Option<$kind:ident>) => { $kind };
     (@binding $kind:ident) => { $kind };
     (@read $row:ident, $index:ident, Option<$kind:ident> $($args:tt)*) => {{
@@ -118,47 +131,77 @@ macro_rules! declare_model {
             Some(_) => $crate::model!(@read $row, $index, $kind $($args)*).map(Some),
         }
     }};
-    (@read $row:ident, $index:ident, Id) => { $row.id($index) };
-    (@read $row:ident, $index:ident, i64) => { $row.i64($index) };
-    (@read $row:ident, $index:ident, bool) => { $row.boolean($index) };
-    (@read $row:ident, $index:ident, Text($max:expr)) => { $row.text($index, $max) };
-    (@read $row:ident, $index:ident, Text($max:expr, $check:path)) => {{
-        $row.text($index, $max).and_then(|value| {
-            if $check(&value) {
-                Ok(value)
-            } else {
-                Err($crate::RowError::Invalid { column: $index, code: $crate::FieldCode::InvalidValue })
-            }
+    (@rules $column:ident, $kind:ident $(<$inner:ident>)?, []) => { $column };
+    (@rules $column:ident, $kind:ident $(<$inner:ident>)?,
+        $(($limit:expr $(, $check:path)?))? [$($rule:expr),*]) => {
+        $column.validate_with(|value: &$crate::model!(@binding $kind $(<$inner>)?)| {
+            $(
+                let max: u16 = $limit;
+                if value.as_bytes().len() > max as usize {
+                    return Err($crate::FieldCode::TooLong);
+                }
+                $(if !$check(value) {
+                    return Err($crate::FieldCode::InvalidValue);
+                })?
+            )?
+            $(($rule)(value)?;)*
+            Ok(())
         })
+    };
+    (@read $row:ident, $index:ident, $kind:ident $(($max:expr $(, $check:path)?))? [$($rule:expr),*]) => {{
+        let value = $crate::model!(@parse $row, $index, $kind $(($max))?)?;
+        $($(if !$check(&value) {
+            return Err($crate::RowError::Invalid { column: $index, code: $crate::FieldCode::InvalidValue });
+        })?)?
+        $(($rule)(&value).map_err(|code| $crate::RowError::Invalid { column: $index, code })?;)*
+        ::std::result::Result::<_, $crate::RowError>::Ok(value)
     }};
-    (@read $row:ident, $index:ident, $($other:tt)*) => {
+    (@parse $row:ident, $index:ident, Id) => { $row.id($index) };
+    (@parse $row:ident, $index:ident, i64) => { $row.i64($index) };
+    (@parse $row:ident, $index:ident, bool) => { $row.boolean($index) };
+    (@parse $row:ident, $index:ident, Text($max:expr)) => { $row.text($index, $max) };
+    (@parse $row:ident, $index:ident, $($other:tt)*) => {
         compile_error!("expected Id, Text(max), Text(max, predicate), i64 or bool")
     };
 }
 
-/// Declare each one-to-many relationship once, with accessors in both directions.
-/// The keys name required Id fields on the records. Column aliases are preserved.
+/// Declare both directions of a has_many or has_one relationship.
+/// Use a trailing `?` on the foreign field for `Option<Id>`. Aliases are preserved.
 #[macro_export]
 macro_rules! declare_associations {
     ($(
-        $vis:vis has_many $parent:ident :: $many:ident ($pk:ident)
-            => $child:ident :: $owner:ident ($fk:ident);
+        $vis:vis $kind:ident $parent:ident :: $name:ident ($pk:ident)
+            => $child:ident :: $owner:ident ($fk:ident $($optional:tt)?);
     )+) => {
         $(
             impl $parent {
-                $vis fn $many() -> ::std::result::Result<$crate::HasMany<Self, $child>, $crate::BuildError> {
-                    Ok($crate::HasMany::new(
+                $vis fn $name() -> ::std::result::Result<
+                    $crate::associations!(@relation $kind, Self, $child, $($optional)?),
+                    $crate::BuildError,
+                > {
+                    Ok(<$crate::associations!(@relation $kind, Self, $child, $($optional)?)>::new(
                         |parent: &Self| parent.$pk, |child: &$child| child.$fk, $child::$fk()?,
                     ))
                 }
             }
             impl $child {
-                $vis fn $owner() -> ::std::result::Result<$crate::BelongsTo<Self, $parent>, $crate::BuildError> {
+                $vis fn $owner() -> ::std::result::Result<
+                    $crate::BelongsTo<Self, $parent, $crate::associations!(@key $($optional)?)>,
+                    $crate::BuildError,
+                > {
                     Ok($crate::BelongsTo::new(
                         |child: &Self| child.$fk, |parent: &$parent| parent.$pk, $parent::$pk()?,
                     ))
                 }
             }
         )+
+    };
+    (@key) => { $crate::Id };
+    (@key ?) => { ::std::option::Option<$crate::Id> };
+    (@relation has_many, $p:ty, $c:ty, $($optional:tt)?) => {
+        $crate::HasMany<$p, $c, $crate::associations!(@key $($optional)?)>
+    };
+    (@relation has_one, $p:ty, $c:ty, $($optional:tt)?) => {
+        $crate::HasOne<$p, $c, $crate::associations!(@key $($optional)?)>
     };
 }

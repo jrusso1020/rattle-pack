@@ -1,9 +1,10 @@
 //! The application joins typed models to a particular storage adapter.
-use crate::input::{valid_priority, valid_status, Filters, Move, NewTicket};
+use crate::input::{Filters, Move, NewTicket};
 use pack_db::postgres::{Error, PgTransaction};
+use pack_db::validate::inclusion;
 use pack_db::{
-    associations, model, BuildError, Column, Database, Id, Model, Order, PageLimit, Postgres,
-    Select, Session, Text, TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Column, ConstraintKind, Database, FieldError, Id, Model,
+    Order, PageLimit, Postgres, Select, Session, Text, TransactionError, WriteError, WriteSession,
 };
 
 model! {
@@ -14,13 +15,17 @@ model! {
     }
 }
 
+const STATUSES: &[&str] = &["open", "doing", "done"];
+
 model! {
     pub struct Ticket("tickets") {
         pub id: Id,
         pub project: Id => "project_id",
         pub title: Text(128),
-        pub priority: Text(6, valid_priority),
-        pub status: Text(5, valid_status),
+        #[validate(inclusion(&["normal", "high"]))]
+        pub priority: Text(6),
+        #[validate(inclusion(STATUSES))]
+        pub status: Text(5),
         pub version: Id,
     }
 }
@@ -29,7 +34,8 @@ model! {
     pub struct Activity("activity") {
         pub ticket: Id => "ticket_id",
         pub version: Id,
-        pub status: Text(5, valid_status),
+        #[validate(inclusion(STATUSES))]
+        pub status: Text(5),
     }
 }
 
@@ -42,6 +48,7 @@ associations! {
 pub enum Problem {
     Missing,
     Conflict,
+    Field(FieldError),
     Storage,
 }
 
@@ -54,8 +61,11 @@ impl From<BuildError> for Problem {
 type ResultOf<T> = Result<T, Problem>;
 
 impl From<WriteError<Error>> for Problem {
-    fn from(_: WriteError<Error>) -> Self {
-        Self::Storage
+    fn from(error: WriteError<Error>) -> Self {
+        match error {
+            WriteError::Field(field) => Self::Field(field),
+            _ => Self::Storage,
+        }
     }
 }
 
@@ -110,8 +120,12 @@ pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
     atomic(repo, |tx| {
         let insert = Project::insert()?
             .set(Project::name()?, &name)?
-            .on_conflict_do_nothing(Project::name()?)?;
-        let project = tx.insert(insert)?.ok_or(Problem::Conflict)?;
+            .constraint(
+                ConstraintKind::Unique,
+                Project::name()?,
+                "projects_name_key",
+            )?;
+        let project = tx.insert(insert)?.ok_or(Problem::Storage)?;
         if project.name != name {
             return Err(Problem::Storage);
         }

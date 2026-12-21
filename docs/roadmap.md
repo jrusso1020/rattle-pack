@@ -18,13 +18,13 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 Notes and Dispatch use one database dependency for typed models, [associations and writes](database.md#typed-writes-and-associations), [schema definitions and versioned migrations](database.md#schema-migrations).
 
-The [database checklist](database-roadmap.md) tracks the PostgreSQL milestones and release gates. SQLite follows the PostgreSQL release, then MySQL.
+The [loan form](../crates/db/examples/models.rs) demonstrates [field rules](database.md#field-rules) and translation. The [lending example](../crates/db/examples/lending.rs) covers one-to-one, nullable and many-to-many associations and scoped deletion. The [booking example](../crates/db/examples/constraints.rs) maps four kinds of named database constraint errors to model fields. The [database checklist](database-roadmap.md) tracks the PostgreSQL milestones and release gates. SQLite follows the PostgreSQL release, then MySQL.
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and verify the field errors against a live database. |
+| P1 | Extend [the data layer](database.md) | Insert a typed batch with explicit binding limits, verify the affected count and roll back the whole batch when a later row fails. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

@@ -31,7 +31,7 @@ pub struct NewNote(Text);
 
 impl NewNote {
     pub fn cast(bytes: &[u8]) -> Option<Self> {
-        Text::parse(bytes, BODY_LIMIT).ok().map(Self)
+        Note::body().ok()?.cast(bytes).ok().map(Self)
     }
 }
 

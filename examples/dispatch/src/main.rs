@@ -108,6 +108,12 @@ fn fail(failure: Failure) -> Response {
                 format!("{{\"errors\":{}}}", list(&fields)),
             )
         }
+        Failure::Store(Problem::Field(error)) => {
+            return Response::Json(
+                Status::Conflict,
+                format!("{{\"errors\":{}}}", list(&[error])),
+            )
+        }
         Failure::Store(Problem::Missing) => (Status::NotFound, "not_found"),
         Failure::Store(Problem::Conflict) => (Status::Conflict, "conflict"),
         Failure::Store(Problem::Storage) => (Status::InternalServerError, "storage_failure"),

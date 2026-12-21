@@ -40,9 +40,7 @@ fn main() {
         db.transaction(|tx| tx.query("INSERT INTO public.notes (body) VALUES ($1)", &[b""], 0));
     assert!(matches!(
         failed,
-        Err(TransactionError::Operation(Error::Constraint(
-            Constraint::Check
-        )))
+        Err(TransactionError::Operation(Error::Constraint(error))) if error.kind == Constraint::Check && error.matches("public", "notes", "notes_body_check")
     ));
     println!("A typed read saw its own write. A second session saw no uncommitted data. Rollback and CHECK rejection confirmed.");
 }

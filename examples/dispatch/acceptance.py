@@ -76,7 +76,8 @@ def tour():
     reject(400, BOARD, {"title": "line\nbreak", "priority": "high"})
     reject(400, BOARD + "?after=01")
     reject(400, FIRST + "/move", {"status": "open", "version": 0})
-    reject(409, PROJECTS, {"name": "Observatory"})
+    duplicate = reject(409, PROJECTS, {"name": "Observatory"})
+    assert duplicate == {"errors": [{"field": "name", "code": "taken"}]}
     reject(404, "/projects/999/tickets", {"title": "orphan", "priority": "normal"})
     other = request(PROJECTS, {"name": "Archive"})["id"]
     other_path = f"/projects/{other}/tickets"

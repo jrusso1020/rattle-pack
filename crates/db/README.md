@@ -19,7 +19,7 @@ The migration describes how to install a table. The model describes the fields t
 
 ```rust
 use pack_db::schema::{self, Change, Kind, Table};
-use pack_db::{model, Id, Migration, PageLimit, PostgresSchema, Text};
+use pack_db::{cast, model, Id, Migration, PageLimit, PostgresSchema, Text};
 
 model! {
     pub struct Book("books") {
@@ -33,7 +33,8 @@ fn main() {
     query.eq(&Book::id().unwrap(), &Id::new(7).unwrap()).unwrap();
     assert_eq!(query.bind_values(), [b"7".to_vec(), b"10".to_vec()]);
 
-    let title = Text::parse(b"Ada's book", 128).unwrap();
+    let input = [("title", "Ada's book")];
+    let title = cast!(Book { title }, &input => title).unwrap();
     let insert = Book::insert().unwrap()
         .set(Book::title().unwrap(), &title).unwrap()
         .statement().unwrap();
@@ -54,13 +55,23 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 
 | I want to | Start with | Example |
 | --- | --- | --- |
+| Cast writable inputs | `cast!`, `Params`, `Column::cast` | [Dispatch input](../../examples/dispatch/src/input.rs) |
+| Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
+| Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
+| Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
+| Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
+| Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
 | Load related records | `associations!`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
+
+Run `scripts/showcase lending` to follow [both directions of a reading list](examples/lending.rs). It exercises the same `pack_db` API that Notes and Dispatch use. Earlier preview declarations like `pub Note::revisions(id)` now start with `pub has_many Note::revisions(id)`. The explicit keyword distinguishes a page of children from a single optional child.
+
+Run `scripts/showcase constraints` to see an overlapping booking rejected on a fresh PostgreSQL database. Read [casting and database errors](../../docs/database.md#casting-and-database-errors) for the two validation stages.
 
 ## Start with a transaction
 
@@ -77,9 +88,11 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | --- | --- |
 | `db.all(select)` | A bounded page on a new read-only connection |
 | `db.optional(select)` | Zero or one result, overriding the query limit to detect a second match |
+| `db.child`, `db.child_per_parent` | Zero or one child per parent, rejecting duplicates |
+| `db.through` | A shared page of join records followed by one query for distinct targets |
 | `db.children`, `db.children_many`, `db.parents` | Explicit association reads with key validation, one shared page per query |
-| `db.insert(change)`, `db.update(change)` | One automatic transaction returning an optional decoded record |
-| `tx.insert(change)`, `tx.update(change)` | Same operations inside a transaction with `WriteSession` in scope |
+| `db.insert(change)`, `db.update(change)`, `db.delete(change)` | One automatic transaction returning an optional decoded record |
+| `tx.insert(change)`, `tx.update(change)`, `tx.delete(change)` | Same operations inside a transaction with `WriteSession` in scope |
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 

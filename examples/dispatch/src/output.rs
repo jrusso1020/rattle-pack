@@ -1,6 +1,6 @@
 //! Responses are built from validated printable ASCII, fixed labels and numbers.
 use crate::store::{Activity, Entry, Project, Ticket};
-use pack_db::{FieldCode, FieldError, Text};
+use pack_db::{ConstraintKind, FieldCode, FieldError, Text};
 use pack_frame::encode;
 
 fn quote(text: &Text) -> String {
@@ -50,13 +50,12 @@ impl Json for Activity {
 impl Json for FieldError {
     fn json(&self) -> String {
         let code = match self.code {
-            FieldCode::Required => "required",
-            FieldCode::TooLong => "too_long",
-            FieldCode::Blank => "blank",
-            FieldCode::InvalidText => "invalid_text",
-            FieldCode::InvalidId => "invalid_id",
-            FieldCode::InvalidValue => "invalid_value",
-            FieldCode::Conflict => "conflict",
+            FieldCode::NotIncluded => "invalid_value",
+            FieldCode::Constraint(ConstraintKind::Unique) => "taken",
+            FieldCode::Constraint(ConstraintKind::ForeignKey) => "missing_reference",
+            FieldCode::Constraint(ConstraintKind::Exclusion) => "conflict",
+            FieldCode::Constraint(ConstraintKind::Check) => "invalid_value",
+            other => other.key(),
         };
         format!("{{\"field\":\"{}\",\"code\":\"{}\"}}", self.field, code)
     }

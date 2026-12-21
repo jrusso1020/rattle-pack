@@ -4,8 +4,10 @@ mod schema;
 pub use schema::PostgresSchema;
 
 use pack_model::database::{Database, Session};
-use pack_model::{Dialect, FetchError, Model, RawRows, Select, WriteSession, WriteStatement};
-pub use pack_pg_wire::{Constraint, Error};
+use pack_model::{
+    ConstraintKind, Dialect, FetchError, Model, RawRows, Select, WriteSession, WriteStatement,
+};
+pub use pack_pg_wire::{Constraint, Error, Violation};
 use pack_pg_wire::{LocalRepo, Transaction};
 
 /// Private IPv4 loopback, trust authentication only. No connections are pooled.
@@ -52,6 +54,25 @@ impl Session for PgTransaction {
 }
 
 impl WriteSession for PgTransaction {
+    fn matches_constraint(
+        error: &Error,
+        kind: ConstraintKind,
+        schema: &str,
+        table: &str,
+        name: &str,
+    ) -> bool {
+        let Error::Constraint(violation) = error else {
+            return false;
+        };
+        let expected = match kind {
+            ConstraintKind::Unique => Constraint::Unique,
+            ConstraintKind::ForeignKey => Constraint::ForeignKey,
+            ConstraintKind::Check => Constraint::Check,
+            ConstraintKind::Exclusion => Constraint::Exclusion,
+        };
+        violation.kind == expected && violation.matches(schema, table, name)
+    }
+
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
         let params: Vec<Option<&[u8]>> =
             statement.bindings().iter().map(|v| v.as_deref()).collect();

@@ -111,7 +111,7 @@ impl Transaction {
         self.run(&request, max_rows)
     }
 
-    /// Execute one trusted generated insert or scoped update with RETURNING.
+    /// Execute one trusted generated insert, scoped update or scoped delete with RETURNING.
     /// Only the renderer supplies SQL. Values travel in separate Bind fields.
     /// A second returned row closes the session and aborts its transaction.
     pub fn write_returning(
@@ -123,8 +123,9 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let insert = sql.starts_with("INSERT INTO ");
-        let update = sql.starts_with("UPDATE ") && sql.contains(" WHERE ");
-        if !(insert || update) || sql.contains(';') || !sql.contains(" RETURNING ") {
+        let scoped = (sql.starts_with("UPDATE ") || sql.starts_with("DELETE FROM "))
+            && sql.contains(" WHERE ");
+        if !(insert || scoped) || sql.contains(';') || !sql.contains(" RETURNING ") {
             return Err(Error::InvalidInput);
         }
         self.run(&super::prepare_nullable(sql, params)?, 1)
@@ -306,11 +307,29 @@ mod tests {
         let query_error = b"E\0\0\0\x0cC23505\0\0Z\0\0\0\x05E";
         assert!(
             super::super::receive(&mut query_error.as_slice(), QUERY, 1)
-                == Err(Error::Constraint(super::super::Constraint::Unique))
+                == Err(Error::Constraint(super::super::Violation::new(
+                    super::super::Constraint::Unique
+                )))
         );
         assert!(
             super::super::receive(&mut query_error.as_slice(), COMMIT, 0) == Err(Error::Protocol)
         );
+    }
+
+    #[test]
+    fn generated_deletes_require_scope_and_returning_before_io() {
+        let mut tx = Transaction {
+            stream: None,
+            failed: false,
+        };
+        for sql in [
+            "DELETE FROM items RETURNING id",
+            "DELETE FROM items WHERE id = $1",
+            "DELETE FROM items WHERE id = $1 RETURNING id;",
+        ] {
+            assert_eq!(tx.write_returning(sql, &[]), Err(Error::InvalidInput));
+        }
+        assert!(!tx.failed);
     }
 
     #[test]
