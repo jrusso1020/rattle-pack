@@ -8,5 +8,7 @@ if (( $# == 0 )); then exec scripts/showcase constraints; fi
 start_database
 docker cp "$1" "$client:/tmp/constraints"
 docker exec "$client" /tmp/constraints
-[[ $(sql -Atc 'SELECT reference, room_id, slot FROM public.bookings') == 'original|1|1' ]]
-echo 'Independent SQL confirmed the original booking and no partial writes.'
+actual=$(sql -Atc 'SELECT reference, room_id, slot FROM public.bookings ORDER BY slot')
+expected=$'original|1|1\nsetup|1|2\nbackup|1|4\nconfirmed|1|6'
+[[ $actual == "$expected" ]] || { echo 'Unexpected bookings after nested rollback.' >&2; exit 1; }
+echo 'Independent SQL confirmed the original, setup, backup and confirmed bookings only.'

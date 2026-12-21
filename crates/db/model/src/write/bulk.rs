@@ -78,11 +78,7 @@ impl<M: Model> Insert<M> {
                 }
                 sql.push('(');
                 for (index, (_, value)) in row.fields.into_iter().enumerate() {
-                    if let Some(bytes) = &value {
-                        if bytes.len() > 8192 || bytes.contains(&0) {
-                            return Err(BuildError::InvalidBinding);
-                        }
-                    }
+                    super::check_binding(&value)?;
                     if index > 0 {
                         sql.push_str(", ");
                     }

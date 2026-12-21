@@ -76,21 +76,25 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
 | Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
+| Reuse a row or create it by unique key | `find_or_create`, `create_or_find`, `Creation` | [Concurrent writers](../../docs/database.md#find-or-create) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
 | Load related records | `associations!`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
+| Recover a rejected group inside a transaction | `tx.savepoint`, `SavepointSession`, `SavepointError` | [Booking fallback](../../docs/database.md#savepoints) |
+| Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
+| Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
 
-Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts). Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
+Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts) and two writers competing for the same price. Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
 
 Run `scripts/showcase bulk` for [typed bulk writes](../../docs/database.md#bulk-writes) on disposable PostgreSQL. Choose affected counts or a bounded vector of returned records.
 
 Run `scripts/showcase lending` to follow [both directions of a reading list](examples/lending.rs). It exercises the same `pack_db` API that Notes and Dispatch use. Earlier preview declarations like `pub Note::revisions(id)` now start with `pub has_many Note::revisions(id)`. The explicit keyword distinguishes a page of children from a single optional child.
 
-Run `scripts/showcase constraints` to see an overlapping booking rejected on a fresh PostgreSQL database. Read [casting and database errors](../../docs/database.md#casting-and-database-errors) for the two validation stages.
+Run `scripts/showcase constraints` to keep a setup booking, undo a rejected pair and choose a backup on the same connection. Read [casting and database errors](../../docs/database.md#casting-and-database-errors) for the two validation stages.
 
 ## Start with a transaction
 
@@ -113,8 +117,11 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `db.child`, `db.child_per_parent` | Zero or one child per parent, rejecting duplicates |
 | `db.through` | A shared page of join records followed by one query for distinct targets |
 | `db.children`, `db.children_many`, `db.parents` | Explicit association reads with key validation, one shared page per query |
+| `db.find_or_create(change, key)`, `db.create_or_find(change, key)` | Return the existing or newly created model with [Creation](../../docs/database.md#find-or-create) |
 | `db.insert(change)`, `db.update(change)`, `db.delete(change)` | One automatic transaction returning an optional decoded record |
 | `tx.insert(change)`, `tx.update(change)`, `tx.delete(change)` | Same operations inside a transaction with `WriteSession` in scope |
+| `tx.lock(select, mode)`, `tx.lock_first(select, mode)` | [Lock rows](../../docs/database.md#row-locks) through commit or rollback |
+| `db.transaction_at(level, op)`, `db.begin_at(level)` | Choose [isolation](../../docs/database.md#transaction-isolation) for a callback or a manually completed transaction |
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 

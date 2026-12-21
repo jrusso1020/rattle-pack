@@ -27,8 +27,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check linked Rattle proofs, reject mutations, and run all three showcases
-        run: scripts/showcase ci
+      - name: Check linked Rattle proofs, reject mutations and run examples
+        run: scripts/showcase ci-proofs
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [apps, schema, writes, sessions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build native consumers and verify PostgreSQL state
+        run: scripts/showcase ci-${{ matrix.group }}
 
   packages:
     runs-on: ubuntu-24.04

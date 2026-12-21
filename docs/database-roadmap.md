@@ -31,15 +31,17 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 
 ### Query and transaction semantics
 - [x] Bound equality, greater-than and IN filters, ordered keyset pages and optional single-row reads. [Query example](../crates/db/model/examples/typed_query.rs)
-- [x] Explicit transactions, isolation, rollback and uncertain commit handling. [Transaction example](../crates/db/examples/transaction.rs)
+- [x] Explicit transactions, isolation of uncommitted writes, rollback and uncertain commit handling. [Transaction example](../crates/db/examples/transaction.rs)
 - [x] NULL and non-NULL predicates with stable [association bindings](../crates/db/model/src/select_tests.rs) and [live reads](../crates/db/examples/migrations.rs).
 - [x] Pattern matching with LIKE, ILIKE and explicit wildcard escaping. [Builder tests](../crates/db/model/src/select_tests.rs), [books](../crates/db/examples/migrations.rs) and [Dispatch search](../examples/dispatch/acceptance.py).
 - [x] Composable typed read predicates with OR, negation, reusable scopes and dynamic grouping. [Builder tests](../crates/db/model/src/select_tests.rs), [Notes lookup](../examples/notes/src/model.rs), [Dispatch focus](../examples/dispatch/acceptance.py) and [independent SQL](../scripts/dispatch).
 - [ ] Joins, projections, aggregates, GROUP BY/HAVING, DISTINCT, set operations, subqueries, CTEs and windows.
 - [x] Bounded and total counts, existence checks and ordered first and last reads on a database or transaction. [Inventory example](../crates/db/examples/bulk.rs), [adapter tests](../crates/db/model/src/database.rs), [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs).
-- [ ] Find-or-create under contention, streaming, batching and explain.
-- [ ] Savepoints, nested transactions and recovery after statement errors.
-- [ ] Isolation choices, pessimistic locks, lock timeouts and repeatable concurrent writer tests.
+- [x] Lookup-first and insert-first find-or-create under contention at Read Committed. [Supplier catalog](../crates/db/examples/upserts.rs), [statement tests](../crates/db/src/creation_tests.rs) and [independent SQL](../scripts/test-upserts).
+- [ ] Streaming, batching and explain.
+- [x] Savepoints, nested transactions and recovery after ordinary statement errors. [Booking fallback](../crates/db/examples/constraints.rs), [control tests](../crates/db/src/savepoint.rs) and [independent SQL](../scripts/test-constraints).
+- [x] Explicit Read Committed, Repeatable Read and Serializable transactions. The [on-call roster](../crates/db/examples/isolation.rs) demonstrates concurrent commits, stale writes and conflicting decisions on separate rows. [Wire tests](../crates/db/pg_wire/src/transaction.rs) and [independent SQL](../scripts/test-isolation).
+- [x] Typed pessimistic locks, NOWAIT, SKIP LOCKED and transaction-local lock timeouts. [Work queue](../crates/db/examples/locks.rs), [SQL and decoding tests](../crates/db/src/postgres/locking.rs) and [independent SQL](../scripts/test-locks).
 
 ### Schema and operations
 - [x] Forward migration history, status, targets, locking, drift detection, typed creation, add-column and indexes. [Migration example](../crates/db/examples/migrations.rs)

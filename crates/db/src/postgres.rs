@@ -1,14 +1,19 @@
 //! PostgreSQL sessions, migration rendering and errors for local development.
+mod locking;
 mod migration;
 mod schema;
+pub use locking::RowLock;
 pub use schema::PostgresSchema;
 
-use pack_model::database::{Database, Session};
+use super::savepoint;
+use pack_model::database::{
+    Database, SavepointError, SavepointSession, Session, TransactionIsolation,
+};
 use pack_model::{
     BulkSession, BulkStatement, ConstraintKind, Dialect, RawRows, ReturningSession, WriteSession,
     WriteStatement,
 };
-pub use pack_pg_wire::{Constraint, Error, Violation};
+pub use pack_pg_wire::{Constraint, Error, Isolation, Violation};
 use pack_pg_wire::{LocalRepo, Transaction};
 
 /// Private IPv4 loopback, trust authentication only. No connections are pooled.
@@ -23,6 +28,14 @@ impl<'a> Postgres<'a> {
 /// A single PostgreSQL transaction. Closing the socket discards pending work.
 pub struct PgTransaction(Transaction);
 
+impl PgTransaction {
+    /// Set a transaction-local timeout for each attempted lock acquisition.
+    /// Accepts whole milliseconds from 1 to 2999, below the driver's I/O timeout.
+    pub fn set_lock_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {
+        self.0.set_lock_timeout(timeout)
+    }
+}
+
 impl Database for Postgres<'_> {
     type Error = Error;
     type Tx = PgTransaction;
@@ -34,6 +47,14 @@ impl Database for Postgres<'_> {
     }
     fn begin(&self) -> Result<PgTransaction, Error> {
         Ok(PgTransaction(self.0.begin()?))
+    }
+}
+
+impl TransactionIsolation for Postgres<'_> {
+    type Level = Isolation;
+
+    fn begin_at(&self, level: Isolation) -> Result<PgTransaction, Error> {
+        Ok(PgTransaction(self.0.begin_at(level)?))
     }
 }
 
@@ -53,6 +74,31 @@ impl Session for PgTransaction {
     }
     fn rollback(self) -> Result<(), Error> {
         self.0.rollback()
+    }
+}
+
+impl savepoint::Control for PgTransaction {
+    type Error = Error;
+    fn begin(&mut self) -> Result<(), Error> {
+        self.0.begin_savepoint()
+    }
+    fn rewind(&mut self) -> Result<(), Error> {
+        self.0.rollback_to_savepoint()
+    }
+    fn release(&mut self) -> Result<(), Error> {
+        self.0.release_savepoint()
+    }
+    fn require_rollback(&mut self) {
+        self.0.require_rollback();
+    }
+}
+
+impl SavepointSession for PgTransaction {
+    fn savepoint<T, E, F>(&mut self, op: F) -> Result<T, SavepointError<E, Error>>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>,
+    {
+        savepoint::run(self, op)
     }
 }
 

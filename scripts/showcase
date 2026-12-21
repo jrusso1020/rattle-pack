@@ -9,9 +9,27 @@ cleanup() {
   rm -r -- "$tmp"
 }
 trap cleanup EXIT
-case "${1:-all}" in
-  all|both|lab|notes|migrations|constraints|lending|bulk|upserts|dispatch|console|ci) mode=${1:-all} ;;
-  *) echo 'Usage: scripts/showcase [all|lab|notes|migrations|constraints|lending|bulk|upserts|dispatch|console|both|ci]' >&2; exit 2 ;;
+# Use the same example list for the native builder and the SQL checks.
+schema=(constraints migrations)
+writes=(bulk upserts)
+sessions=(lending isolation locks)
+examples=("${schema[@]}" "${writes[@]}" "${sessions[@]}")
+mode=${1:-all}
+case "$mode" in
+  ci) set -- "${examples[@]}" ;;
+  ci-schema) set -- "${schema[@]}" ;;
+  ci-writes) set -- "${writes[@]}" ;;
+  ci-sessions) set -- "${sessions[@]}" ;;
+  all|both|lab|notes|dispatch|console|ci-proofs|ci-apps) set -- ;;
+  *)
+    set --
+    for example in "${examples[@]}"; do
+      if [[ $mode == "$example" ]]; then set -- "$example"; break; fi
+    done
+    if (( $# == 0 )); then
+      echo "Usage: scripts/showcase [all|both|lab|notes|dispatch|console|ci] or one of: ${examples[*]}" >&2
+      exit 2
+    fi ;;
 esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
@@ -38,21 +56,22 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
   debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
   bash -ec '
     export PATH=/tools/bin:$PATH
-    if [[ $1 == ci ]]; then
+    if [[ $1 == ci || $1 == ci-proofs ]]; then
       scripts/rattle
+    fi
+    if [[ $1 == ci || $1 == ci-apps ]]; then
       scripts/stage /tmp/parameter-example crates/db/pg_wire/examples/parameter.rs pg_wire
       rattle-run --proved --threads 3 --build-only -o /tmp/parameter /tmp/parameter-example >/dev/null
     elif [[ $1 == lab || $1 == both || $1 == all ]]; then
       scripts/rattle demo
     fi
-    for example in constraints migrations lending bulk upserts; do
-      if [[ $1 == "$example" || $1 == ci ]]; then
-        scripts/stage "/tmp/$example-example" "crates/db/examples/$example.rs" db
-        rattle-run --proved --threads 3 --build-only -o "/tmp/$example" "/tmp/$example-example" >/dev/null
-      fi
+    for example in "${@:2}"; do
+      echo "Building $example"
+      scripts/stage "/tmp/$example-example" "crates/db/examples/$example.rs" db
+      rattle-run --proved --threads 3 --build-only -o "/tmp/$example" "/tmp/$example-example" >/dev/null
     done
     case "$1" in
-      notes|both|all|ci)
+      notes|both|all|ci|ci-apps)
         scripts/stage /tmp/server-dispatch crates/http_server/examples/server_dispatch.rs http http_server
         rattle-run --proved --threads 3 /tmp/server-dispatch
         scripts/rattle server /tmp/notes
@@ -60,23 +79,21 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
         rattle-run --proved --threads 3 --build-only -o /tmp/transaction /tmp/tx-example >/dev/null ;;
     esac
     case "$1" in
-      dispatch|console|all|ci) scripts/rattle dispatch /tmp/dispatch ;;
+      dispatch|console|all|ci|ci-apps) scripts/rattle dispatch /tmp/dispatch ;;
     esac
-  ' bash "$mode")
+  ' bash "$mode" "$@")
 docker start -a "$builder"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
-for example in constraints migrations lending bulk upserts; do
-  if [[ $mode == "$example" || $mode == ci ]]; then
-    docker cp "$builder:/tmp/$example" "$tmp/$example"
-    "scripts/test-$example" "$tmp/$example"
-  fi
+for example in "$@"; do
+  docker cp "$builder:/tmp/$example" "$tmp/$example"
+  "scripts/test-$example" "$tmp/$example"
 done
-if [[ $mode == notes || $mode == both || $mode == all || $mode == ci ]]; then
+if [[ $mode == notes || $mode == both || $mode == all || $mode == ci || $mode == ci-apps ]]; then
   echo 'Running the server and SQL checks on private loopback.'
   docker cp "$builder:/tmp/notes" "$tmp/notes"
   docker cp "$builder:/tmp/transaction" "$tmp/transaction"
   export PACK_TRANSACTION_EXAMPLE="$tmp/transaction"
-  if [[ $mode == ci ]]; then
+  if [[ $mode == ci || $mode == ci-apps ]]; then
     docker cp "$builder:/tmp/parameter" "$tmp/parameter"
     scripts/notes "$tmp/notes" "$tmp/parameter"
   else
@@ -84,7 +101,7 @@ if [[ $mode == notes || $mode == both || $mode == all || $mode == ci ]]; then
   fi
 fi
 
-if [[ $mode == dispatch || $mode == console || $mode == all || $mode == ci ]]; then
+if [[ $mode == dispatch || $mode == console || $mode == all || $mode == ci || $mode == ci-apps ]]; then
   echo 'Starting Dispatch with a disposable database.'
   docker cp "$builder:/tmp/dispatch" "$tmp/dispatch"
   if [[ $mode == console ]]; then

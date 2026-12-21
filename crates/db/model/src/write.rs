@@ -7,16 +7,28 @@ use super::{
 
 mod bulk;
 mod conflict;
+mod lookup;
 mod returning;
 pub(super) use bulk::run_batch;
 pub use bulk::{BulkResult, BulkSession, BulkStatement};
 pub use conflict::Conflict;
+pub(super) use lookup::Lookup;
+pub use lookup::{Creation, CreationResult};
 pub(super) use returning::run_returning;
 pub use returning::{ReturningResult, ReturningSession};
 
 type Name = &'static str;
 type Binding = Option<Vec<u8>>;
 const MAX_BINDINGS: usize = 16;
+
+fn check_binding(value: &Binding) -> Result<(), BuildError> {
+    if let Some(bytes) = value {
+        if bytes.len() > 8192 || bytes.contains(&0) {
+            return Err(BuildError::InvalidBinding);
+        }
+    }
+    Ok(())
+}
 
 /// Insert-specific options.
 pub struct New {
@@ -229,6 +241,9 @@ pub enum WriteError<E> {
     },
     TooManyRows,
     CountOverflow,
+    Lookup(super::FetchError<E>),
+    /// The insert was skipped and a fresh scoped read found no winner.
+    ConflictNotFound,
 }
 
 impl<E> From<BuildError> for WriteError<E> {
@@ -325,6 +340,7 @@ impl<M: Model, Action> Write<M, Action> {
             bindings.push(Some(value));
             sql.push_str(&format!("\"{name}\" = ${}", bindings.len()));
         }
+        bindings.iter().try_for_each(check_binding)?;
         Ok(BulkStatement(WriteStatement {
             sql,
             bindings,
@@ -514,6 +530,24 @@ pub trait WriteSession: Session {
         delete: Delete<M>,
     ) -> Result<Option<M>, WriteError<Self::Error>> {
         run(self, delete.statement())
+    }
+
+    /// Read by unique key first. If absent, try insertion and resolve a racing winner.
+    fn find_or_create<M: Model>(
+        &mut self,
+        insert: Insert<M>,
+        key: Conflict<M>,
+    ) -> Result<Creation<M>, WriteError<Self::Error>> {
+        Lookup::new(insert, key)?.resolve(self, true)
+    }
+
+    /// Try insertion first. Read by unique key only if the insert was skipped.
+    fn create_or_find<M: Model>(
+        &mut self,
+        insert: Insert<M>,
+        key: Conflict<M>,
+    ) -> Result<Creation<M>, WriteError<Self::Error>> {
+        Lookup::new(insert, key)?.resolve(self, false)
     }
 
     fn insert<M: Model>(

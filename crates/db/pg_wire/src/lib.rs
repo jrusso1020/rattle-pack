@@ -6,7 +6,7 @@ mod verified;
 
 mod transaction;
 
-pub use transaction::Transaction;
+pub use transaction::{Isolation, Transaction};
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -62,6 +62,8 @@ pub enum Error {
     Constraint(Violation),
     SerializationFailure,
     Deadlock,
+    /// SQLSTATE 55P03, including NOWAIT conflicts and lock timeouts.
+    LockNotAvailable,
     Protocol,
     TooManyRows,
     /// The transaction cannot continue. A failed session can only be rolled back or dropped.
@@ -75,6 +77,10 @@ pub type Row = Vec<Option<Vec<u8>>>;
 
 /// Maximum number of rows retained for one query.
 pub const MAX_ROWS: usize = 64;
+
+fn io_timeout() -> Duration {
+    Duration::from_secs(3)
+}
 
 /// Connection settings. Standalone queries and transactions start fresh sessions.
 pub struct LocalRepo<'a> {
@@ -146,12 +152,17 @@ impl<'a> LocalRepo<'a> {
 
     /// Open a private session and begin one explicit transaction.
     pub fn begin(&self) -> Result<Transaction, Error> {
-        Transaction::begin(self.connect()?)
+        Transaction::begin(self.connect()?, None)
+    }
+
+    /// Start a private transaction with an explicit isolation level.
+    pub fn begin_at(&self, level: Isolation) -> Result<Transaction, Error> {
+        Transaction::begin(self.connect()?, Some(level))
     }
 
     fn connect(&self) -> Result<TcpStream, Error> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
-        let timeout = Duration::from_secs(3);
+        let timeout = io_timeout();
         let mut stream =
             TcpStream::connect_timeout(&addr, timeout).map_err(|_| Error::Unavailable)?;
         stream
@@ -194,6 +205,7 @@ fn synchronized<T>(result: &Result<T, Error>) -> bool {
             | Err(Error::Rejected
                 | Error::Constraint(_)
                 | Error::SerializationFailure
+                | Error::LockNotAvailable
                 | Error::Deadlock
                 | Error::TransactionAborted)
     )
@@ -464,6 +476,7 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
                 b"23P01" => Error::Constraint(Violation::new(Constraint::Exclusion)),
                 b"40001" => Error::SerializationFailure,
                 b"40P01" => Error::Deadlock,
+                b"55P03" => Error::LockNotAvailable,
                 _ => Error::Rejected,
             });
         }

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Check both workers and the untouched queue independently of the library.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase locks; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/locks"
+docker exec "$client" /tmp/locks
+rows=$(sql -Atc 'SELECT id, queue_id, worker_id FROM jobs ORDER BY id')
+[[ $rows == $'1|9|\n2|1|10\n3|1|20' ]]
+echo 'Independent SQL confirmed two distinct claims and the untouched neighboring queue.'

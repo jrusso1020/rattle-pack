@@ -18,8 +18,7 @@ const EXECUTOR: &str = "CREATE FUNCTION pg_temp.pack_apply(script text)
 
 impl MigrationSession for PgTransaction {
     fn lock_migrations(&mut self) -> Result<(), Error> {
-        self.0
-            .query_one("SELECT set_config('lock_timeout', '2s', true)", &[])?;
+        self.set_lock_timeout(std::time::Duration::from_secs(2))?;
         self.0
             .query_one("SELECT pg_advisory_xact_lock(724001, 1)", &[])?;
         Ok(())

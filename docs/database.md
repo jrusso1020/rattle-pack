@@ -193,6 +193,31 @@ PostgreSQL inserts a new row or replaces just the current price in one statement
 
 For `insert_all`, use the same policy on each row and one proposal per target. Insertions and updates both count. Before splitting a replacement batch into statements, the library rejects repeated non-NULL key tuples with identical bound bytes. `DuplicateConflictKey { row }` gives the zero-based index of the repeat. Explicitly out-of-scope proposals are excluded from this check. Omitted predicate values are conservatively included because the database supplies defaults. Database-specific equivalences from collations, triggers or custom types can differ from byte equality. PostgreSQL can reject collisions within a statement or apply them sequentially across statements. Normalize inputs accordingly.
 
+## Find or create
+
+Use `find_or_create` when the row usually exists. Use `create_or_find` when most calls insert. Both return the stored model and leave existing fields unchanged. Import `Creation`, `Conflict` and `Database` from `pack_db`. The [supplier example](../crates/db/examples/upserts.rs) defines `price` above its two-writer test.
+
+```text
+let proposal = price(supplier, "bolt", "new-source", 500)?
+    .set_null(Price::retired()?)?;
+let key = Conflict::on(Price::supplier()?)
+    .and(Price::sku()?)?
+    .where_null(Price::retired()?)?;
+
+match db.find_or_create(proposal, key)? {
+    Creation::Created(row) => println!("Added price {}", row.cents),
+    Creation::Found(row) => println!("Kept price {}", row.cents),
+}
+```
+
+An existing 125-cent quote keeps its price and source. Only the supplier, SKU and active condition determine the match. Use `.into_record()` if you only need the row. Inside a transaction, import `WriteSession` and call the same methods on `tx`. The outer transaction determines whether a creation persists.
+
+- Back the key with a unique index. Supply every ownership column in the key. A lookup hit can bypass the insert, so it cannot verify that the index exists.
+- Assign each key a non-NULL value. For a partial index explicitly set the predicate field to match `where_null` or `where_not_null`. The builder rejects missing assignments, replacement policies, `set_from` and a second conflict target before opening a connection.
+- The lookup-first path reads once before attempting an insert. Both paths use a targeted `ON CONFLICT DO NOTHING RETURNING`. An insert attempt can consume a sequence value even if it skips a row. Other constraint failures still propagate.
+- At [PostgreSQL Read Committed](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED), a concurrent insert can block the write. If the winner commits, a fresh statement reads the row in the same scope. If the winner rolls back, the waiting insert can succeed. Neither operation locks an existing row against later edits or deletion.
+- A skipped insert followed by an empty read returns `WriteError::ConflictNotFound`. This can happen after a delete, when a row is hidden or when a broader unique index matches. Two matches return `WriteError::TooManyRows`. Read failures use `WriteError::Lookup`. Database calls wrap these in `TransactionError::Operation` when rollback succeeds. No write is automatically retried.
+
 ## One-to-one and optional relationships
 
 The [lending example](../crates/db/examples/lending.rs) is a standalone program. Run `scripts/showcase lending` from the repository root. Its members can have one library card and borrow many books. An available book has no holder.
@@ -290,6 +315,100 @@ let project = tx.insert(create)?;
 A matching immediate rejection becomes `WriteError::Field` with the model field and `FieldCode::Constraint(kind)`. Propagate the error to roll back. With the automatic transaction, look for `TransactionError::Operation(WriteError::Field(error))`. [Dispatch](../examples/dispatch/src/store.rs) returns a 409 for a taken name. A foreign key, check or exclusion rule uses the same API. Run `scripts/showcase constraints` for a [standalone consumer](../crates/db/examples/constraints.rs) with all four cases.
 
 The adapter matches the SQLSTATE category, schema, table and exact constraint name. Use the same lowercase identifier grammar as the model, with up to 64 distinct named rules per write. Unknown, mismatched and missing metadata stays an adapter failure. Deferred failures at commit stay commit errors. Handle rollback and commit errors separately. `on_conflict_do_nothing` suppresses a targeted rejection, so a skipped insert still returns None. Keep server text, object names and submitted values out of public responses.
+
+## Row locks
+
+Run `scripts/showcase locks` to watch two workers claim jobs in the [queue example](../crates/db/examples/locks.rs). Use `LockingSession` when a decision depends on a row that must stay available until you update it. For edits made across HTTP requests, use the [version checks in Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs). Holding a database transaction open while someone edits a record would block other writers.
+
+```text
+let claimed = db.transaction(|tx| {
+    let jobs = pending(queue)?;
+    let next = tx.lock_first(jobs, RowLock::for_update().skip_locked())
+        .map_err(WriteError::Lookup)?;
+    match next {
+        Some(job) => assign(tx, job, worker),
+        None => Ok(None),
+    }
+})?;
+```
+
+Import `Database`, `LockingSession`, `RowLock` and `WriteError` from `pack_db`. Here `pending` filters by queue and missing worker, then orders by ID. `assign` updates the selected ID in the same queue on the same session. Process the job only after commit succeeds. A durable queue also needs recovery for workers that stop after committing a claim.
+
+- `tx.lock_first(query, mode)` requires an explicit order and caps the read at one record. Include a unique tie breaker. `tx.lock(query, mode)` returns a bounded page. Both preserve the original conditions, parameter order and model decoder.
+- Locks survive until commit or rollback. Rolling back to a savepoint releases row locks acquired after that mark. Ordinary reads can still see the last committed version.
+- Waiting is the default. `.nowait()` fails immediately on a conflicting row lock. `.skip_locked()` omits locked rows. A worker that finds no available job may still have pending jobs in its queue. Neither option bypasses table locks.
+
+| PostgreSQL mode | Concurrent row locks allowed from other transactions |
+| --- | --- |
+| `RowLock::for_update()` | None |
+| `RowLock::for_no_key_update()` | Key share |
+| `RowLock::for_share()` | Share and key share |
+| `RowLock::for_key_share()` | Key share, share and no key update |
+
+Use `tx.set_lock_timeout(Duration::from_millis(100))` to bound each lock acquisition in this transaction, including writes. The loopback driver accepts whole milliseconds from 1 to 2999. A zero or fractional value is rejected locally. Multiple waits can still exceed the three-second socket timeout. Keep transactions short and acquire locks in a consistent order.
+
+[PostgreSQL](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS) can reject either a timed-out lock or a NOWAIT request with SQLSTATE 55P03. Match `FetchError::Adapter(postgres::Error::LockNotAvailable)` for a locked read or `WriteError::Adapter(postgres::Error::LockNotAvailable)` for a write. Exhaustive matches on the driver error need the new variant. Propagate it for a full rollback or wrap an expected conflict in a [savepoint](#savepoints) before trying another job. A deadlock requires rolling back the whole transaction.
+
+## Transaction isolation
+
+Run `scripts/showcase isolation` to try the [on-call roster](../crates/db/examples/isolation.rs). Two responders each see a colleague available. If both go off duty, nobody remains on call. Updating different rows means a version check on each row alone cannot protect the roster.
+
+Import `TransactionIsolation` and `Isolation` from `pack_db`. Choose the level once for the entire callback. Read and write through `tx` so the decision and the change use the same connection.
+
+```text
+let outcome = db.transaction_at(Isolation::Serializable, |tx| {
+    let count = tx.count_all(on_call).map_err(WriteError::Lookup)?;
+    if count < 2 {
+        return Ok(None);
+    }
+    tx.update(step_down)
+});
+```
+
+Here `on_call` selects all active responders and `step_down` targets the current responder. Use `Session` for reads and `WriteSession` for writes. Every writer making the same decision must participate in the isolation policy. Act on the result only after a successful commit.
+
+| Level | What happens in the roster |
+| --- | --- |
+| `ReadCommitted` | The second count sees a colleague's newly committed change. |
+| `RepeatableRead` | The second count sees the original snapshot. Updating a row changed since that snapshot fails. Different rows can still change independently. |
+| `Serializable` | Two responders try to sign off from the same shift. PostgreSQL rejects one of the conflicting transactions. |
+
+Plain `db.transaction` and `db.begin` keep the server default. Use `db.begin_at(level)` for explicit ownership and consume the session with `commit` or `rollback`. Savepoints inherit the outer level. Calling a method on `db` from inside a callback opens a separate connection.
+
+A serialization failure can surface during a statement or at commit. The example checks both. The callback runs at most once. If your application can safely retry a confirmed serialization failure, [repeat the entire transaction](https://www.postgresql.org/docs/16/mvcc-serialization-failure-handling.html), including all decision-making reads. Keep external actions outside the callback. Reconcile an unknown commit outcome against durable state before deciding what to do.
+
+## Savepoints
+
+A savepoint lets a transaction try a group of writes and undo just that group. Import `SavepointSession` alongside `Database` and `WriteSession`. Run `scripts/showcase constraints` for the [booking example](../crates/db/examples/constraints.rs). It keeps the setup slot, tries two preferred slots together and takes a backup when the second slot is occupied.
+
+```text
+let preferred = tx.savepoint(|group| {
+    group.insert(booking("preferred", 1, 3)?)?;
+    group.insert(booking("preferred-extra", 1, 1)?)
+});
+match preferred {
+    Err(SavepointError::Operation(WriteError::Field(FieldError {
+        field: "slot",
+        code: FieldCode::Constraint(ConstraintKind::Exclusion),
+    }))) => tx.savepoint(|group| group.insert(booking("backup", 1, 4)?)),
+    other => other,
+}
+```
+
+A successful callback releases its savepoint. The outer transaction still owns the commit. A parent cancellation undoes every child write, even if that child succeeded. Call `tx.savepoint` on the borrowed session. Calling `db.transaction` again would open another connection.
+
+Return errors with `?` so the library can undo all changes in the group. Only `SavepointError::Operation` confirms the group was rolled back and the mark released. Handle expected failures specifically. Propagate unexpected failures to the transaction owner.
+
+| Error | Outcome |
+| --- | --- |
+| `Begin` | The group could not start. Its callback never ran. |
+| `Operation` | The callback failed and cleanup succeeded. The parent can continue. |
+| `Rollback` | Recovery failed. Both the callback and driver errors are preserved. |
+| `Release` | Release failed. The error includes the callback error if there was one. |
+
+An incomplete scope prevents commit. PostgreSQL deadlocks and serialization failures require a full rollback here. A broken connection cannot recover. The library never retries a callback. Keep external effects outside the transaction. Sequence values can still be consumed.
+
+Use ordinary transactions when all writes must succeed together. The ticket and its history in [Dispatch](../examples/dispatch/src/store.rs) and note revisions in [Notes](../examples/notes/src/model.rs) stay atomic.
 
 ## Tracking edits to a loaded record
 
@@ -398,8 +517,9 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 2. Choose numbered placeholders with `Dialect`. The SELECT renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
 4. Implement transaction reads and writes on one session. Driver authors upgrading from a custom `Session::all` implementation now supply `Session::dialect` and `Session::select`. The default read methods use those hooks to run trusted generated SELECTs. Enforce the supplied result cap in the driver. Keep `Session::query` for trusted static statements. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
-5. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
-6. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
+5. Implement `LockingSession` only if the driver can preserve [row locks](#row-locks) through a transaction. Define the supported modes in the associated `Lock` type. For [explicit isolation](#transaction-isolation), implement `TransactionIsolation` with a driver-specific `Level` type. Implement the optional `SavepointSession` for nested work only if the driver supports independent rollback and release. The [shared callback lifecycle](../crates/db/src/savepoint.rs) prevents commit after incomplete cleanup. PostgreSQL shadows earlier marks with the same name. Confirm naming behavior for each backend.
+6. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
+7. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 
 ## Further work
 
