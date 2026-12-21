@@ -21,6 +21,23 @@ impl<M: Model, K: private::Key<M>> CursorKey<M> for K {
     type Direction = K::Directions;
 }
 
+// Joined pages can project away cursor columns. Decode them by absolute
+// position, independently of the fields returned to the caller.
+pub trait DecodeKey<M: Model>: CursorKey<M> {
+    fn decode_key(
+        &self,
+        row: &super::Row<'_>,
+        indexes: &[usize],
+    ) -> Result<Self::Position, super::RowError>;
+}
+impl<M: Model, T: super::super::AssociationKey + super::super::CastValue> DecodeKey<M>
+    for Column<M, T>
+{
+    fn decode_key(&self, row: &super::Row<'_>, indexes: &[usize]) -> Result<T, super::RowError> {
+        self.decode_field(row, indexes[0])
+    }
+}
+
 mod private {
     use super::*;
 
@@ -118,6 +135,11 @@ macro_rules! tuple {
         )?
     };
     ($($t:ident $i:tt),+) => {
+        impl<M: Model, $($t: BindValue + Copy + Ord + super::super::CastValue),+> DecodeKey<M> for ($(Column<M, $t>,)+) {
+            fn decode_key(&self, row: &super::Row<'_>, indexes: &[usize]) -> Result<Self::Position, super::RowError> {
+                Ok(($(self.$i.decode_field(row,indexes[$i])?,)+))
+            }
+        }
         impl<M: Model, $($t: BindValue + Copy + Ord),+> private::Key<M> for ($(Column<M, $t>,)+) {
             type Point = ($($t,)+);
             type Directions = ($(tuple!(@order $i),)+);

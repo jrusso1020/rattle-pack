@@ -2,7 +2,7 @@
 use super::super::{fetch_decoded, CastValue, Date, Decimal, LocalTimestamp, Time, Timestamp};
 use super::{
     quoted, scalar, BuildError, Column, FetchError, FieldCode, Id, Model, RawRows, Row, RowError,
-    Select, Text, MAX_COLUMNS,
+    Select, Table, Text, MAX_COLUMNS,
 };
 
 /// A projection that returns one value per source row.
@@ -55,11 +55,28 @@ impl Term {
         }
     }
 
-    fn render(&self, sql: &mut Vec<u8>) {
+    fn check(&self, columns: &[&str]) -> Result<(), BuildError> {
+        if let Some(name) = self.name() {
+            if !columns.contains(&name) {
+                return Err(BuildError::UnknownColumn);
+            }
+        }
+        Ok(())
+    }
+
+    fn render(&self, sql: &mut Vec<u8>, joined: bool) {
         match self {
-            Self::Field(name) => quoted(sql, name),
+            Self::Field(name) => {
+                if joined {
+                    sql.extend_from_slice(b"l.");
+                }
+                quoted(sql, name);
+            }
             Self::Call(function, name) => {
                 sql.extend_from_slice(function);
+                if joined {
+                    sql.extend_from_slice(b"r.");
+                }
                 quoted(sql, name);
                 sql.push(b')');
             }
@@ -68,22 +85,17 @@ impl Term {
     }
 }
 
-fn render_list(sql: &mut Vec<u8>, terms: &[Term]) {
+fn render_list(sql: &mut Vec<u8>, terms: &[Term], joined: bool) {
     for (index, term) in terms.iter().enumerate() {
         if index > 0 {
             sql.extend_from_slice(b", ");
         }
-        term.render(sql);
+        term.render(sql, joined);
     }
 }
 
 fn render_names(sql: &mut Vec<u8>, names: &[&str]) {
-    for (index, name) in names.iter().enumerate() {
-        if index > 0 {
-            sql.extend_from_slice(b", ");
-        }
-        quoted(sql, name);
-    }
+    super::join::fields(sql, b"", names);
 }
 
 macro_rules! tuple {
@@ -111,6 +123,41 @@ tuple!(A 0,B 1,C 2,D 3);
 tuple!(A 0,B 1,C 2,D 3,E 4);
 tuple!(A 0,B 1,C 2,D 3,E 4,F 5);
 
+// A full binding uses the same path layout as a narrow selection.
+// This type stays internal so callers cannot supply a different column list.
+pub struct Whole<M: Model> {
+    columns: &'static [&'static str],
+    marker: super::PhantomData<M>,
+}
+
+impl<M: Model> Table<M> {
+    pub(super) fn whole(&self) -> Whole<M> {
+        Whole {
+            columns: self.columns,
+            marker: super::PhantomData,
+        }
+    }
+}
+
+impl<M: Model> Shape<M, Fields> for Whole<M> {
+    type Value = M;
+    fn append(&self, terms: &mut Vec<Term>) -> Result<(), BuildError> {
+        for &name in self.columns {
+            terms.push(Term::Field(name));
+        }
+        Ok(())
+    }
+    fn read(&self, row: &Row<'_>, index: &mut usize, _: Option<u16>) -> Result<M, RowError> {
+        let start = *index;
+        *index += self.columns.len();
+        let raw = row
+            .fields
+            .get(start..*index)
+            .ok_or(RowError::MissingColumn { column: start })?;
+        M::from_row(raw).map_err(|e| super::join::offset(e, start))
+    }
+}
+
 /// A nullable field selected as `Option<T>`.
 pub struct OptionalColumn<M: Model, T>(Column<M, T>);
 
@@ -136,7 +183,7 @@ fn next(index: &mut usize) -> usize {
 }
 
 impl<M: Model, T: CastValue> Column<M, T> {
-    fn decode_field(&self, row: &Row<'_>, column: usize) -> Result<T, RowError> {
+    pub(super) fn decode_field(&self, row: &Row<'_>, column: usize) -> Result<T, RowError> {
         T::decode_bytes(row.required(column)?)
             .and_then(|value| self.validated(value))
             .map_err(|code| RowError::Invalid { column, code })
@@ -350,26 +397,43 @@ impl DecodeAggregate<i64> for Option<Decimal> {
     }
 }
 
-impl<M: Model> Select<M> {
+impl<M: Model> Table<M> {
     fn terms<K, P: Projection<M, K>>(&self, fields: &P) -> Result<Vec<Term>, BuildError> {
+        Self::terms_for::<K, P>(self.columns, fields)
+    }
+
+    fn terms_for<K, P: Projection<M, K>>(
+        columns: &[&str],
+        fields: &P,
+    ) -> Result<Vec<Term>, BuildError> {
         let mut terms = Vec::new();
         fields.append(&mut terms)?;
         if terms.len() > MAX_COLUMNS {
             return Err(BuildError::ColumnCount);
         }
         for term in &terms {
-            self.check_term(*term)?;
+            term.check(columns)?;
         }
         Ok(terms)
     }
 
-    fn check_term(&self, term: Term) -> Result<(), BuildError> {
-        if let Some(name) = term.name() {
-            self.check_column(name)?;
+    pub(super) fn field_names<P: Projection<M, Fields>>(
+        &self,
+        fields: &P,
+    ) -> Result<Vec<&'static str>, BuildError> {
+        let mut names = Vec::new();
+        for term in self.terms::<Fields, P>(fields)? {
+            let name = term.name().expect("field projections only contain columns");
+            if names.contains(&name) {
+                return Err(BuildError::DuplicateColumn);
+            }
+            names.push(name);
         }
-        Ok(())
+        Ok(names)
     }
+}
 
+impl<M: Model> Select<M> {
     pub(crate) fn fetch_fields<P: Projection<M, Fields>, E, F>(
         &self,
         fields: P,
@@ -391,9 +455,10 @@ impl<M: Model> Select<M> {
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         let terms = self
+            .table
             .terms::<Fields, P>(&fields)
             .map_err(FetchError::Build)?;
-        render_list(&mut sql, &terms);
+        render_list(&mut sql, &terms, false);
         self.render_page(&mut sql);
         self.read_projection(&sql, terms.len(), fields, execute)
     }
@@ -424,10 +489,11 @@ impl<M: Model> Select<M> {
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         let terms = self
+            .table
             .terms::<Aggregates, P>(&fields)
             .map_err(FetchError::Build)?;
         let mut sql = b"SELECT ".to_vec();
-        render_list(&mut sql, &terms);
+        render_list(&mut sql, &terms, false);
         let values = if page {
             sql.extend_from_slice(b" FROM (SELECT ");
             // Expose each source name just once, even for MIN(x), MAX(x).

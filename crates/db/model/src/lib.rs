@@ -51,9 +51,10 @@ pub use association::{
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
-    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, Left, LikePattern,
-    OptionalColumn, Order, Pluck, Predicate, Preload, PreloadMany, Projection, ReadQuery, Select,
-    Siblings, Table, WithChild, WithChildren, WithParent, WithRelations,
+    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, JoinPath, JoinedFields,
+    JoinedPage, JoinedPageFields, Left, LikePattern, OptionalColumn, Order, PathFields, Pluck,
+    Predicate, Preload, PreloadMany, Projection, ReadQuery, Select, Siblings, Table, WithChild,
+    WithChildren, WithParent, WithRelations,
 };
 
 use std::marker::PhantomData;

@@ -1,10 +1,12 @@
-//! One association per query. Both sides use their complete model projection.
+//! Declared association joins, typed field projections and grouped reports.
+mod path;
 use super::super::{fetch_decoded, JoinKeys};
 use super::{
-    quoted, sealed, verified, BuildError, Column, Dialect, FetchError, FieldCode, Model, Order,
-    Param, PhantomData, Predicate, RawRows, ReadQuery, Row, RowError, Select, Table, MAX_COLUMNS,
-    MAX_ORDERINGS,
+    quoted, sealed, verified, BuildError, Column, Dialect, FetchError, FieldCode, Fields, GroupBy,
+    Model, Order, Param, PhantomData, Predicate, Projection, RawRows, ReadQuery, Row, RowError,
+    Select, Table, MAX_COLUMNS, MAX_ORDERINGS,
 };
+pub use path::{JoinedPage, JoinedPageFields, PathFields};
 
 /// A model with a declared table, supplied automatically by model!.
 pub trait Entity: Model {
@@ -16,17 +18,148 @@ pub enum Inner {}
 /// Preserve the left record when the right side has no match.
 pub enum Left {}
 
-/// An association join bounded by the original selection's row limit.
+/// A single association join, also the first step in a longer path.
+pub type Join<L, R, K> = JoinPath<Select<L>, R, K>;
+
+/// One selection per binding of a single join.
+pub type JoinedFields<L, R, K, A, B> = PathFields<Join<L, R, K>, (A, B)>;
+
+/// A path of declared associations. Each new join appends a pair to the result.
+/// Use `inner_join` or `left_join` for the next relation on the last model,
+/// or the corresponding `_from_source` method for another relation on the root.
 #[must_use]
-pub struct Join<L: Model, R: Model, Kind> {
-    source: Select<L>,
-    target: Table<R>,
+pub struct JoinPath<P, R: Model, K> {
+    previous: P,
+    clause: JoinClause<R>,
+    from_source: bool,
+    uuid: bool,
+    left_nullable: bool,
+    orderings: Vec<(&'static str, Order)>,
+    kind: PhantomData<K>,
+}
+
+// Pair reads and grouped reports use the same ON conditions, source scope
+// and parameter order. Grouping changes only projection and the query tail.
+pub(crate) struct JoinClause<R: Model> {
+    pub(crate) target: Table<R>,
     left_key: usize,
     right_key: usize,
-    uuid: bool,
     conditions: Vec<Predicate<R>>,
-    orderings: Vec<(&'static str, Order)>,
-    kind: PhantomData<Kind>,
+}
+
+impl<R: Model> JoinClause<R> {
+    pub(crate) fn check_room<P: path::Path>(
+        &self,
+        source: &P,
+        terms: usize,
+        bindings: usize,
+    ) -> Result<(), BuildError> {
+        let on_terms: usize = self.conditions.iter().map(|p| p.terms).sum();
+        let on_bindings: usize = self.conditions.iter().map(|p| p.bindings.len()).sum();
+        source.room(on_terms + terms, on_bindings + bindings)
+    }
+
+    pub(crate) fn render<L: Model>(
+        &self,
+        source: &Select<L>,
+        outer: bool,
+        dialect: Dialect,
+        sql: &mut Vec<u8>,
+    ) -> (u8, Vec<Vec<u8>>) {
+        let mut from = FromSql::new(source, dialect);
+        from.append(
+            self,
+            outer,
+            b"l.",
+            source.table.columns[self.left_key],
+            b"r.",
+        );
+        from.finish(source);
+        sql.extend_from_slice(&from.sql);
+        (from.number, from.values)
+    }
+}
+
+// Emit all ON bindings in join order before the root WHERE filters.
+pub struct FromSql {
+    sql: Vec<u8>,
+    values: Vec<Vec<u8>>,
+    number: u8,
+    sqlite: bool,
+}
+
+impl FromSql {
+    fn new<L: Model>(source: &Select<L>, dialect: Dialect) -> Self {
+        let mut sql = b" FROM ".to_vec();
+        table(&mut sql, &source.table);
+        sql.extend_from_slice(b" AS l");
+        Self {
+            sql,
+            values: vec![],
+            number: 1,
+            sqlite: dialect == Dialect::Sqlite,
+        }
+    }
+
+    fn append<R: Model>(
+        &mut self,
+        clause: &JoinClause<R>,
+        outer: bool,
+        parent: &[u8],
+        left_key: &str,
+        prefix: &[u8],
+    ) {
+        let sql = &mut self.sql;
+        sql.extend_from_slice(if outer {
+            b" LEFT JOIN "
+        } else {
+            b" INNER JOIN "
+        });
+        table(sql, &clause.target);
+        sql.extend_from_slice(b" AS ");
+        sql.extend_from_slice(&prefix[..prefix.len() - 1]);
+        sql.extend_from_slice(b" ON ");
+        sql.extend_from_slice(parent);
+        quoted(sql, left_key);
+        sql.extend_from_slice(b" = ");
+        sql.extend_from_slice(prefix);
+        quoted(sql, clause.target.columns[clause.right_key]);
+        for condition in &clause.conditions {
+            sql.extend_from_slice(b" AND ");
+            condition.render_qualified(sql, self.sqlite, &mut self.number, prefix);
+            self.values.extend(condition.bindings.iter().cloned());
+        }
+    }
+
+    fn finish<L: Model>(&mut self, source: &Select<L>) {
+        for (index, filter) in source.filters.iter().enumerate() {
+            self.sql
+                .extend_from_slice(if index == 0 { b" WHERE " } else { b" AND " });
+            filter.render_qualified(&mut self.sql, self.sqlite, &mut self.number, b"l.");
+            self.values.extend(filter.bindings.iter().cloned());
+        }
+    }
+}
+
+impl<L: Model, R: Entity> JoinPath<Select<L>, R, Left> {
+    /// Group by left fields, preserving groups with no right matches.
+    /// Count a right key for zero matches. COUNT(*) includes the unmatched row.
+    pub fn group_by<K: Projection<L, Fields>>(
+        self,
+        keys: K,
+    ) -> Result<GroupBy<L, K, R>, BuildError> {
+        self.group(keys, true)
+    }
+}
+
+impl<L: Model, R: Entity> JoinPath<Select<L>, R, Inner> {
+    /// Group matching pairs by left fields and calculate over right fields.
+    pub fn group_by<K: Projection<L, Fields>>(
+        self,
+        keys: K,
+    ) -> Result<GroupBy<L, K, R>, BuildError> {
+        self.group(keys, false)
+    }
 }
 
 impl<L: Model> Select<L> {
@@ -35,7 +168,7 @@ impl<L: Model> Select<L> {
         self,
         relation: impl Into<JoinKeys<L, R>>,
     ) -> Result<Join<L, R, Inner>, BuildError> {
-        Join::new(self, relation.into())
+        JoinPath::new(self, relation.into(), false)
     }
 
     /// Return matching pairs and one (left, None) for each unmatched left record.
@@ -43,7 +176,7 @@ impl<L: Model> Select<L> {
         self,
         relation: impl Into<JoinKeys<L, R>>,
     ) -> Result<Join<L, R, Left>, BuildError> {
-        Join::new(self, relation.into())
+        JoinPath::new(self, relation.into(), false)
     }
 }
 
@@ -54,133 +187,43 @@ fn position(columns: &[&str], key: &str) -> Result<usize, BuildError> {
         .ok_or(BuildError::UnknownColumn)
 }
 
-impl<L: Model, R: Entity, Kind> Join<L, R, Kind> {
-    fn new(source: Select<L>, keys: JoinKeys<L, R>) -> Result<Self, BuildError> {
-        let target = R::table()?;
-        if source.table.columns.len() + target.columns.len() > MAX_COLUMNS {
-            return Err(BuildError::ColumnCount);
+impl<L: Model, R: Entity, Kind> JoinPath<Select<L>, R, Kind> {
+    fn group<K: Projection<L, Fields>>(
+        self,
+        keys: K,
+        outer: bool,
+    ) -> Result<GroupBy<L, K, R>, BuildError> {
+        if !self.orderings.is_empty() {
+            return Err(BuildError::UngroupedOrder);
         }
-        let left_key = position(source.table.columns, keys.left)?;
-        let right_key = position(target.columns, keys.right)?;
-        Ok(Self {
-            source,
-            target,
-            left_key,
-            right_key,
-            uuid: keys.uuid,
-            conditions: vec![],
-            orderings: vec![],
-            kind: PhantomData,
-        })
-    }
-
-    /// Restrict matches on the right. In a left join, unmatched left records survive.
-    pub fn on(&mut self, condition: Predicate<R>) -> Result<&mut Self, BuildError> {
-        condition.check_columns(self.target.columns)?;
-        let terms: usize = self.conditions.iter().map(|p| p.terms).sum();
-        let bindings: usize = self.conditions.iter().map(|p| p.bindings.len()).sum();
-        self.source
-            .check_filter_room(terms + condition.terms, bindings + condition.bindings.len())?;
-        self.conditions.push(condition);
-        Ok(self)
-    }
-
-    /// Append a right-hand ordering after any orderings of the source.
-    pub fn order_by<T>(
-        &mut self,
-        column: &Column<R, T>,
-        direction: Order,
-    ) -> Result<&mut Self, BuildError> {
-        position(self.target.columns, column.name)?;
-        if self.orderings.len() + self.source.orderings.len() >= MAX_ORDERINGS {
-            return Err(BuildError::TooManyOrderings);
-        }
-        self.orderings.push((column.name, direction));
-        Ok(self)
-    }
-
-    fn statement(&self, outer: bool, dialect: Dialect) -> (String, Vec<Vec<u8>>) {
-        let mut sql = b"SELECT ".to_vec();
-        let left = &self.source.table;
-        let right = &self.target;
-        fields(&mut sql, b"l.", left.columns);
-        sql.extend_from_slice(b", ");
-        fields(&mut sql, b"r.", right.columns);
-        sql.extend_from_slice(b" FROM ");
-        table(&mut sql, left);
-        sql.extend_from_slice(if outer {
-            b" AS l LEFT JOIN "
-        } else {
-            b" AS l INNER JOIN "
-        });
-        table(&mut sql, right);
-        sql.extend_from_slice(b" AS r ON l.");
-        quoted(&mut sql, left.columns[self.left_key]);
-        sql.extend_from_slice(b" = r.");
-        quoted(&mut sql, right.columns[self.right_key]);
-
-        let sqlite = dialect == Dialect::Sqlite;
-        let mut number = 1;
-        let mut values = Vec::new();
-        for condition in &self.conditions {
-            sql.extend_from_slice(b" AND ");
-            condition.render_qualified(&mut sql, sqlite, &mut number, b"r.");
-            values.extend(condition.bindings.iter().cloned());
-        }
-        for (index, filter) in self.source.filters.iter().enumerate() {
-            sql.extend_from_slice(if index == 0 { b" WHERE " } else { b" AND " });
-            filter.render_qualified(&mut sql, sqlite, &mut number, b"l.");
-            values.extend(filter.bindings.iter().cloned());
-        }
-
-        let mut first = true;
-        for (prefix, orderings) in [(b"l.", &self.source.orderings), (b"r.", &self.orderings)] {
-            for &(name, direction) in orderings {
-                sql.extend_from_slice(if first { b" ORDER BY " } else { b", " });
-                first = false;
-                sql.extend_from_slice(prefix);
-                quoted(&mut sql, name);
-                sql.extend_from_slice(match direction {
-                    Order::Asc => b" ASC",
-                    Order::Desc => b" DESC",
-                });
-            }
-        }
-        sql.extend_from_slice(b" LIMIT ");
-        verified::append_placeholder(&mut sql, sqlite, number);
-        values.push(Param::Limit(self.source.limit).to_bytes());
-        (
-            String::from_utf8(sql).expect("JOIN syntax is ASCII"),
-            values,
-        )
-    }
-
-    fn decode(&self, raw: &[Option<Vec<u8>>]) -> Result<(L, Option<R>), RowError> {
-        let width = self.source.table.columns.len();
-        let row = Row::new(raw, width + self.target.columns.len())?;
-        let (left, right) = raw.split_at(width);
-        let record = L::from_row(left)?;
-        if right.iter().all(Option::is_none) {
-            return Ok((record, None));
-        }
-        let target = width + self.right_key;
-        let same = if self.uuid {
-            row.uuid(self.left_key)? == row.uuid(target)?
-        } else {
-            row.id(self.left_key)? == row.id(target)?
-        };
-        if !same {
-            return Err(RowError::Invalid {
-                column: target,
-                code: FieldCode::InvalidValue,
-            });
-        }
-        let matched = R::from_row(right).map_err(|error| offset(error, width))?;
-        Ok((record, Some(matched)))
+        GroupBy::new(self.previous, keys, Some((self.clause, outer)))
     }
 }
 
-fn fields(sql: &mut Vec<u8>, prefix: &[u8], columns: &[&str]) {
+fn check_keys(row: &Row<'_>, uuid: bool, source: usize, target: usize) -> Result<(), RowError> {
+    let same = if uuid {
+        row.uuid(source)? == row.uuid(target)?
+    } else {
+        row.id(source)? == row.id(target)?
+    };
+    if !same {
+        return Err(RowError::Invalid {
+            column: target,
+            code: FieldCode::InvalidValue,
+        });
+    }
+    Ok(())
+}
+
+fn include_key(names: &mut Vec<&'static str>, key: &'static str) -> usize {
+    if let Some(i) = names.iter().position(|name| *name == key) {
+        return i;
+    }
+    names.push(key);
+    names.len() - 1
+}
+
+pub(super) fn fields(sql: &mut Vec<u8>, prefix: &[u8], columns: &[&str]) {
     for (index, name) in columns.iter().enumerate() {
         if index > 0 {
             sql.extend_from_slice(b", ");
@@ -197,7 +240,7 @@ fn table<M: Model>(sql: &mut Vec<u8>, table: &Table<M>) {
 }
 
 // Match ordinary decoder errors to absolute result column positions.
-fn offset(error: RowError, start: usize) -> RowError {
+pub(super) fn offset(error: RowError, start: usize) -> RowError {
     let absolute = |column| start.saturating_add(column);
     match error {
         RowError::FieldCount { .. } => error,
@@ -211,33 +254,5 @@ fn offset(error: RowError, start: usize) -> RowError {
             column: absolute(column),
             code,
         },
-    }
-}
-
-impl<L: Model, R: Entity, Kind> sealed::Sealed for Join<L, R, Kind> {}
-impl<L: Model, R: Entity> ReadQuery for Join<L, R, Left> {
-    type Output = (L, Option<R>);
-    fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
-    where
-        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
-    {
-        let (sql, values) = self.statement(true, dialect);
-        fetch_decoded(&sql, values, self.source.max_rows(), execute, |raw| {
-            self.decode(raw)
-        })
-    }
-}
-impl<L: Model, R: Entity> ReadQuery for Join<L, R, Inner> {
-    type Output = (L, R);
-    fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
-    where
-        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
-    {
-        let (sql, values) = self.statement(false, dialect);
-        fetch_decoded(&sql, values, self.source.max_rows(), execute, |raw| {
-            let (left, right) = self.decode(raw)?;
-            let column = self.source.table.columns.len() + self.right_key;
-            Ok((left, right.ok_or(RowError::Null { column })?))
-        })
     }
 }

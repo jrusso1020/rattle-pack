@@ -1,6 +1,6 @@
 //! Responses are built from validated printable ASCII, fixed labels and numbers.
-use crate::store::{Activity, Entry, Project, Ticket};
-use pack_db::{ConstraintKind, FieldCode, FieldError};
+use crate::store::{Activity, Entry, EventDetails, Project, Ticket, Workload};
+use pack_db::{ConstraintKind, FieldCode, FieldError, Id, WithChildren};
 use pack_frame::encode;
 
 fn quote(bytes: &[u8]) -> String {
@@ -25,6 +25,35 @@ impl Json for Project {
             "{{\"id\":{},\"name\":{}}}",
             self.id.get(),
             quote(self.name.as_bytes())
+        )
+    }
+}
+
+impl Json for WithChildren<Id, Id> {
+    fn json(&self) -> String {
+        let mut tickets = Vec::new();
+        for id in &self.children {
+            tickets.push(id.get().to_string());
+        }
+        format!(
+            "{{\"id\":{},\"focus_ticket_ids\":[{}]}}",
+            self.record.get(),
+            tickets.join(",")
+        )
+    }
+}
+
+impl Json for Workload {
+    fn json(&self) -> String {
+        let first = match self.first_ticket_id {
+            Some(id) => id.get().to_string(),
+            None => String::from("null"),
+        };
+        format!(
+            "{{\"id\":{},\"name\":{},\"focus_count\":{},\"first_ticket_id\":{first}}}",
+            self.project.id.get(),
+            quote(self.project.name.as_bytes()),
+            self.focus_count
         )
     }
 }
@@ -91,6 +120,17 @@ pub fn frames(events: &[Activity]) -> Option<Vec<u8>> {
         out.extend_from_slice(&bytes);
     }
     Some(out)
+}
+
+impl Json for EventDetails {
+    fn json(&self) -> String {
+        format!(
+            "{{\"event\":{},\"ticket\":{},\"project\":{}}}",
+            self.event.json(),
+            self.ticket.json(),
+            self.project.json()
+        )
+    }
 }
 
 impl Json for Entry {

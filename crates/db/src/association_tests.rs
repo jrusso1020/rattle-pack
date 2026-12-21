@@ -241,6 +241,163 @@ mod eager {
     }
 
     #[test]
+    fn joined_page_keeps_ties_and_empty_groups_in_one_round_trip() -> Result<(), BuildError> {
+        let mut root = Member::select(PageLimit::new(3).unwrap())?;
+        root.gt(&Member::id()?, &id(4))?;
+        let mut children = Copy::select(PageLimit::new(2).unwrap())?;
+        children.gt(&Copy::score()?, &0)?;
+        let mut query = root.join_per_parent(
+            Member::copies()?,
+            children,
+            (Copy::score()?, Copy::id()?),
+            (Order::Desc, Order::Asc),
+        )?;
+        query.after(id(5), (9, id(10)))?.after(id(7), (4, id(14)))?;
+        let result = query.select(Member::id()?, Copy::id()?)?.run(Dialect::Postgres, |sql, params, cap| {
+            assert_eq!(cap,6);
+            assert!(sql.contains(r#"ORDER BY "id" ASC LIMIT $2) AS l LEFT JOIN LATERAL"#),"{sql}");
+            assert!(sql.contains(r#"WHERE r."reader_id" = l."id" AND r."pack_rank" > $3"#),"{sql}");
+            assert!(sql.ends_with(r#"ORDER BY r."pack_rank" DESC, r."id" ASC LIMIT $12) AS r ON TRUE ORDER BY l."id" ASC, r."pack_rank" DESC, r."id" ASC"#),"{sql}");
+            assert_eq!(params, [b"4".as_slice(), b"3", b"0", b"5", b"9", b"9", b"10", b"7", b"4", b"4", b"14", b"2"]);
+            Ok::<_,()>(vec![vec![v(5),v(11),v(5),v(9)],vec![v(5),v(12),v(5),v(9)],vec![v(6),None,None,None],vec![v(7),v(2),v(7),v(3)]])
+        }).unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].children, [id(11), id(12)]);
+        assert_eq!(result[1].record, id(6));
+        assert!(result[1].children.is_empty());
+        assert_eq!(result[2].children, [id(2)]);
+        Ok(())
+    }
+
+    #[test]
+    fn joined_page_rejects_bad_limits_order_and_dialect_before_io() -> Result<(), BuildError> {
+        let query = |limit, key| {
+            Member::select(page())?.join_per_parent(
+                Member::copies()?,
+                Copy::select(limit)?,
+                key,
+                Order::Asc,
+            )
+        };
+        assert!(matches!(
+            query(page(), Copy::id()?),
+            Err(BuildError::PageBudget { .. })
+        ));
+        assert!(matches!(
+            query(one(), Copy::reader()?),
+            Err(BuildError::PreloadOrder)
+        ));
+        let mut q = query(one(), Copy::id()?)?;
+        for n in 1..=7 {
+            q.after(id(n), id(8))?;
+        }
+        assert!(matches!(
+            q.after(id(1), id(9)),
+            Err(BuildError::DuplicateCursor)
+        ));
+        assert!(matches!(
+            q.after(id(8), id(9)),
+            Err(BuildError::TooManyBindings)
+        ));
+        q.run(Dialect::Postgres, |_, p, _| {
+            assert_eq!(p.len(), 16);
+            Ok::<_, ()>(vec![])
+        })
+        .unwrap();
+        assert!(matches!(
+            query(one(), Copy::id()?)?.run(Dialect::Sqlite, no_io),
+            Err(FetchError::Build(BuildError::UnsupportedDialect))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn joined_page_checks_groups_and_hidden_keys() -> Result<(), BuildError> {
+        let build = || {
+            Member::select(PageLimit::new(2).unwrap())?.join_per_parent(
+                Member::loans()?,
+                Loan::select(PageLimit::new(2).unwrap())?,
+                Loan::id()?,
+                Order::Asc,
+            )
+        };
+        let loan = |owner, key| vec![v(owner), v(key), v(owner)];
+        let empty = vec![v(1), None, None];
+        for rows in [
+            vec![loan(1, 1)],
+            vec![loan(1, 2), loan(1, 2)],
+            vec![loan(1, 3), loan(1, 2)],
+            vec![loan(1, 2), loan(1, 3), loan(1, 4)],
+            vec![loan(1, 2), loan(2, 2), loan(1, 3)],
+            vec![loan(1, 2), loan(2, 2), loan(3, 2)],
+            vec![empty.clone(), loan(1, 2)],
+            vec![loan(1, 2), empty],
+        ] {
+            let mut q = build()?;
+            q.after(id(1), id(1))?;
+            assert!(matches!(
+                q.run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(rows.clone())),
+                Err(FetchError::InvalidCursor { .. })
+            ));
+        }
+        assert!(matches!(
+            build()?.run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(vec![vec![
+                v(1),
+                v(2),
+                v(3)
+            ]])),
+            Err(FetchError::Decode {
+                row: 0,
+                error: RowError::Invalid { column: 2, .. }
+            })
+        ));
+        let mut ordered = Loan::select(one())?;
+        ordered.order_by(&Loan::id()?, Order::Desc)?;
+        assert!(matches!(
+            Member::select(one())?.join_per_parent(
+                Member::loans()?,
+                ordered,
+                Loan::id()?,
+                Order::Asc
+            ),
+            Err(BuildError::CursorOrder)
+        ));
+        let other = crate::Table::<Loan>::new("other", "loans", &["id", "member_id"])?;
+        assert!(matches!(
+            Member::select(one())?.join_per_parent(
+                Member::loans()?,
+                crate::Select::new(other, one()),
+                Loan::id()?,
+                Order::Asc
+            ),
+            Err(BuildError::JoinSource)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn joined_page_checks_optional_uuid_links_and_descending_points() -> Result<(), BuildError> {
+        let owner = Uuid::from_bytes([7; 16]);
+        let copy = Uuid::from_bytes([1; 16]);
+        let value = |key: Uuid| Some(key.to_string().into_bytes());
+        let mut q = Edition::select(one())?.join_per_parent(
+            Edition::copies()?,
+            CopyRecord::select(one())?,
+            CopyRecord::id()?,
+            Order::Desc,
+        )?;
+        q.after(owner, Uuid::from_bytes([2; 16]))?;
+        let rows = q
+            .run(Dialect::Postgres, |_, _, _| {
+                Ok::<_, ()>(vec![vec![value(owner), value(copy), value(owner)]])
+            })
+            .unwrap();
+        assert_eq!(rows[0].record.id, owner);
+        assert_eq!(rows[0].children[0].id, copy);
+        Ok(())
+    }
+
+    #[test]
     fn filtered_levels_preserve_scope_parent_order_and_empty_groups() -> Result<(), BuildError> {
         let mut loans = Loan::select(page())?;
         loans.filter(Loan::id()?.lt(&id(10)).or(Loan::id()?.gt(&id(20)))?)?;
@@ -1434,5 +1591,71 @@ fn uuid_links_deduplicate_targets_and_require_every_match() -> Result<(), BuildE
         load(false),
         Err(PreloadError::MissingParent { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn through_filters_scope_links_targets_and_uuid_children() -> Result<(), BuildError> {
+    let favorites = || Ok::<_, BuildError>(Member::favorites()?.through(Favorite::title()?));
+    let mut members = Member::select(one())?;
+    let covered = Edition::cover()?.exists()?;
+    let available = Edition::copies()?.exists_where(CopyRecord::edition()?.is_not_null())?;
+    members.filter(favorites()?.exists_where(covered.and(available)?)?)?;
+    assert_eq!(
+        members.sql(),
+        concat!(
+            r#"SELECT "id" FROM "public"."members" WHERE EXISTS (SELECT 1 FROM "public"."favorites" AS "pack.1" "#,
+            r#"WHERE "pack.1"."member" = "members"."id" AND EXISTS (SELECT 1 FROM "public"."editions" AS "pack.2" "#,
+            r#"WHERE "pack.2"."id" = "pack.1"."edition" AND (EXISTS (SELECT 1 FROM "public"."covers" AS "pack.3" "#,
+            r#"WHERE "pack.3"."edition_id" = "pack.2"."id") AND EXISTS (SELECT 1 FROM "public"."copies" AS "pack.3" "#,
+            r#"WHERE "pack.3"."edition_id" = "pack.2"."id" AND "pack.3"."edition_id" IS NOT NULL)))) LIMIT $1"#
+        )
+    );
+    let mut empty = Member::select(one())?;
+    empty.filter(favorites()?.missing()?)?;
+    assert!(empty.sql().contains("WHERE NOT (EXISTS"));
+    Ok(())
+}
+
+#[test]
+fn projected_uuid_join_checks_the_hidden_nullable_owner() -> Result<(), BuildError> {
+    use super::{Dialect, FetchError, FieldCode, ReadQuery, RowError};
+    let copies = || {
+        CopyRecord::select(one())?
+            .left_join(CopyRecord::owner()?)?
+            .select(CopyRecord::id()?, Edition::id()?)
+    };
+    let id = Uuid::from_bytes([1; 16]);
+    let owner = Uuid::from_bytes([2; 16]);
+    let key = |id: Uuid| Some(id.to_string().into_bytes());
+    let matched = copies()?
+        .run(Dialect::Postgres, |sql, _, _| {
+            assert!(sql.starts_with(r#"SELECT l."id", l."edition_id", r."id" FROM "#));
+            Ok::<_, ()>(vec![vec![key(id), key(owner), key(owner)]])
+        })
+        .unwrap();
+    assert_eq!(matched, [(id, Some(owner))]);
+    let missing = copies()?
+        .run(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![vec![key(id), None, None]])
+        })
+        .unwrap();
+    assert_eq!(missing, [(id, None)]);
+    for (fk, rhs, column) in [(key(owner), key(id), 2), (Some(vec![]), None, 1)] {
+        assert_eq!(
+            copies()?.run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(vec![vec![
+                key(id),
+                fk.clone(),
+                rhs.clone()
+            ]])),
+            Err(FetchError::Decode {
+                row: 0,
+                error: RowError::Invalid {
+                    column,
+                    code: FieldCode::InvalidValue
+                }
+            })
+        );
+    }
     Ok(())
 }

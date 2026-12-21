@@ -55,21 +55,6 @@ impl<M: Model> Pluck<M> {
 }
 
 impl<M: Model> Select<M> {
-    pub(super) fn key_names<K: Projection<M, Fields>>(
-        &self,
-        keys: &K,
-    ) -> Result<Vec<&'static str>, BuildError> {
-        let mut names = Vec::new();
-        for term in self.terms::<Fields, K>(keys)? {
-            let name = term.name().expect("field projections only contain columns");
-            if names.contains(&name) {
-                return Err(BuildError::DuplicateColumn);
-            }
-            names.push(name);
-        }
-        Ok(names)
-    }
-
     pub(super) fn field_order(&self) -> Vec<(Term, Order)> {
         self.orderings
             .iter()
@@ -85,14 +70,14 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        let names = self.key_names(&fields).map_err(FetchError::Build)?;
+        let names = self.table.field_names(&fields).map_err(FetchError::Build)?;
         if self.orderings.iter().any(|(name, _)| !names.contains(name)) {
             return Err(FetchError::Build(BuildError::DistinctOrder));
         }
         let mut sql = b"SELECT DISTINCT ".to_vec();
         render_names(&mut sql, &names);
         let number = self.render_source(&mut sql);
-        self.finish_keys(&mut sql, self.field_order(), &names, number);
+        self.finish_keys(&mut sql, self.field_order(), &names, number, false);
         self.read_projection(&sql, names.len(), fields, execute)
     }
 
@@ -107,7 +92,7 @@ impl<M: Model> Select<M> {
     /// PostgreSQL only. Start the ordering with the keys and end with a unique
     /// tie breaker. Only the first row per key will supply projected values.
     pub fn distinct_on<K: Projection<M, Fields>>(self, keys: K) -> Result<Pluck<M>, BuildError> {
-        let names = self.key_names(&keys)?;
+        let names = self.table.field_names(&keys)?;
         if !has_winner_order(&self.orderings, &names) {
             return Err(BuildError::DistinctOrder);
         }
@@ -124,6 +109,7 @@ impl<M: Model> Select<M> {
         mut orderings: Vec<(Term, Order)>,
         keys: &[&'static str],
         number: u8,
+        joined: bool,
     ) {
         for &key in keys {
             if !orderings
@@ -135,7 +121,7 @@ impl<M: Model> Select<M> {
         }
         for (index, (term, direction)) in orderings.iter().enumerate() {
             sql.extend_from_slice(if index == 0 { b" ORDER BY " } else { b", " });
-            term.render(sql);
+            term.render(sql, joined);
             sql.extend_from_slice(match direction {
                 Order::Asc => b" ASC",
                 Order::Desc => b" DESC",

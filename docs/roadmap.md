@@ -16,7 +16,7 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 ## Local development
 
-Notes and Dispatch use one database dependency for typed models, [generated and insert-only fields](database.md#generated-and-insert-only-fields), [UUIDs](database.md#uuid-keys-and-relationships), [UTC timestamps](database.md#utc-timestamps), [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [schema definitions and versioned migrations](database.md#schema-migrations).
+Notes and Dispatch use one database dependency for typed models, [generated and insert-only fields](database.md#generated-and-insert-only-fields), [UUIDs](database.md#uuid-keys-and-relationships), [UTC timestamps](database.md#utc-timestamps), [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [selected fields from each side](database.md#selecting-joined-fields), [multiple association joins](database.md#joining-multiple-associations), [grouped reports](database.md#grouping-joined-rows), [association filters](database.md#association-filters), [schema definitions and versioned migrations](database.md#schema-migrations).
 
 [Notes](../examples/notes/src/model.rs) shares a [custom body type](database.md#custom-fields) across current notes and revisions. [Dispatch](../examples/dispatch/src/store.rs) uses [mapped enums](database.md#mapped-enums) for ticket status and priority. Run `scripts/showcase fields` for a standalone example of both patterns and [PostgreSQL arrays](database.md#postgresql-arrays).
 
@@ -28,7 +28,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Filter parent rows by the presence or absence of matching children through declared associations. Verify scope, binding order and pagination. |
+| P1 | Extend [the data layer](database.md) | Page joined children per parent. Verify tie breaking, missing children, cursor continuity and agreement with bounded preloads. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

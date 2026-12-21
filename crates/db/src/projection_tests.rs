@@ -1727,3 +1727,214 @@ fn invalid_enum_metadata_fails_before_building_a_query() {
     assert!(PgArray::from_values(vec![BadLabel::Blank]).is_err());
     assert!(BadMapping::from_row(&[val("  ")]).is_err());
 }
+
+model! {
+    struct Catalog("catalogs") {
+        id: Id,
+        name: Text(32),
+    }
+}
+associations! {
+    has_many Catalog::quotes(id) => Quote::catalog(retired?);
+    has_many Quote::older(id) => Quote::successor(retired?);
+}
+
+#[test]
+fn joined_groups_preserve_aliases_scope_having_and_group_limit() -> Result<(), BuildError> {
+    let mut scope = Catalog::select(PageLimit::new(1).unwrap())?;
+    scope.gt(&Catalog::id()?, &Id::new(3).unwrap())?;
+    let mut join = scope.left_join(Catalog::quotes()?)?;
+    join.on(Quote::label()?.eq(&Text::parse(b"A'$1", 4).unwrap()))?;
+    let mut groups = join.group_by((Catalog::id()?, Catalog::name()?))?;
+    groups
+        .having(Quote::id()?.count().gte(&2))?
+        .having(Quote::price()?.sum().gt(&-30))?
+        .order_by(Quote::price()?.sum(), Order::Desc)?;
+    let mut tx = reader(vec![vec![
+        val("4"),
+        val("A"),
+        val("12"),
+        val("-20"),
+        val("1"),
+    ]]);
+    let rows = tx
+        .grouped(
+            groups,
+            (
+                Quote::id()?.count(),
+                Quote::price()?.sum(),
+                Quote::label()?.count_distinct(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            (Id::new(4).unwrap(), Text::parse(b"A", 32).unwrap()),
+            (12, Some(-20), 1)
+        )]
+    );
+    let expected = concat!(
+        r#"SELECT l."id", l."name", COUNT(r."id"), SUM(r."price"), COUNT(DISTINCT r."sku") "#,
+        r#"FROM "public"."catalogs" AS l LEFT JOIN "public"."quotes" AS r "#,
+        r#"ON l."id" = r."retired_in" AND r."sku" = $1 WHERE l."id" > $2 "#,
+        r#"GROUP BY l."id", l."name" HAVING COUNT(r."id") >= $3 AND SUM(r."price") > $4 "#,
+        r#"ORDER BY SUM(r."price") DESC, l."id" ASC, l."name" ASC LIMIT $5"#
+    );
+    assert_eq!(tx.sql, expected);
+    assert_eq!(
+        tx.bindings,
+        [
+            b"A'$1".to_vec(),
+            b"3".to_vec(),
+            b"2".to_vec(),
+            b"-30".to_vec(),
+            b"1".to_vec()
+        ]
+    );
+    assert_eq!(tx.cap, 1);
+    Ok(())
+}
+
+#[test]
+fn joined_groups_count_matched_children_and_preserve_nullable_results() -> Result<(), BuildError> {
+    let mut tx = reader(vec![vec![None, val("1"), val("0"), None]]);
+    let mut scope = base(2);
+    scope.order_by(&Quote::retired()?, Order::Desc)?;
+    let groups = scope
+        .left_join(Quote::older()?)?
+        .group_by(Quote::retired()?.optional())?;
+    let rows = tx
+        .grouped(
+            groups,
+            (count_rows(), Quote::id()?.count(), Quote::price()?.min()),
+        )
+        .unwrap();
+    assert_eq!(rows, [(None, (1, 0, None))]);
+    assert_eq!(
+        tx.sql,
+        concat!(
+            r#"SELECT l."retired_in", COUNT(*), COUNT(r."id"), MIN(r."price") "#,
+            r#"FROM "public"."quotes" AS l LEFT JOIN "public"."quotes" AS r "#,
+            r#"ON l."id" = r."retired_in" GROUP BY l."retired_in" ORDER BY l."retired_in" DESC LIMIT $1"#
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn joined_groups_share_filter_room_and_reject_ungrouped_fields() -> Result<(), BuildError> {
+    let mut scope = base(1);
+    scope.order_by(&Quote::label()?, Order::Asc)?;
+    assert_eq!(
+        scope
+            .inner_join(Quote::older()?)?
+            .group_by(Quote::id()?)
+            .err(),
+        Some(BuildError::UngroupedOrder)
+    );
+    let mut join = base(1).left_join(Quote::older()?)?;
+    join.order_by(&Quote::id()?, Order::Desc)?;
+    assert_eq!(
+        join.group_by(Quote::id()?).err(),
+        Some(BuildError::UngroupedOrder)
+    );
+    let id = Id::new(1).unwrap();
+    let mut scope = Catalog::select(PageLimit::new(1).unwrap())?;
+    scope.eq(&Catalog::id()?, &id)?;
+    let mut join = scope.inner_join(Catalog::quotes()?)?;
+    join.on(Quote::id()?.is_in(&[id; 13])?)?;
+    let mut report = join.group_by(Catalog::id()?)?;
+    let bad = || Column::<Quote, Id>::new("name").unwrap().count();
+    assert_eq!(
+        report.having(bad().gt(&1)).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!(
+        report.order_by(bad(), Order::Desc).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    report.having(count_rows().gt(&0))?;
+    assert_eq!(
+        report.having(count_rows().gt(&1)).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut tx = reader(vec![]);
+    assert!(tx
+        .grouped(report, Quote::price()?.min())
+        .unwrap()
+        .is_empty());
+    assert!(tx.sql.contains(" INNER JOIN "));
+    assert!(tx
+        .sql
+        .ends_with(r#"HAVING COUNT(*) > $15 ORDER BY l."id" ASC LIMIT $16"#));
+    assert_eq!(tx.bindings.len(), 16);
+    Ok(())
+}
+
+#[test]
+fn joined_groups_reject_bad_measures_and_malformed_results() -> Result<(), BuildError> {
+    let group = || {
+        Catalog::select(PageLimit::new(1).unwrap())?
+            .left_join(Catalog::quotes()?)?
+            .group_by(Catalog::id()?)
+    };
+    let mut tx = reader(vec![]);
+    assert_eq!(
+        tx.grouped(group()?, Column::<Quote, Id>::new("name")?.count()),
+        Err(FetchError::Build(BuildError::UnknownColumn))
+    );
+    assert!(tx.sql.is_empty());
+    assert_eq!(
+        reader(vec![vec![]; 2]).grouped(group()?, count_rows()),
+        Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: 2
+        })
+    );
+    for (raw, error) in [
+        (
+            vec![val("1")],
+            RowError::FieldCount {
+                expected: 2,
+                actual: 1,
+            },
+        ),
+        (vec![val("1"), None], RowError::Null { column: 1 }),
+        (
+            vec![val("1"), val("-1")],
+            RowError::Invalid {
+                column: 1,
+                code: FieldCode::InvalidValue,
+            },
+        ),
+    ] {
+        assert_eq!(
+            reader(vec![raw]).grouped(group()?, Quote::id()?.count()),
+            Err(FetchError::Decode { row: 0, error })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn joined_groups_budget_on_terms_even_without_bindings() -> Result<(), BuildError> {
+    let mut join = base(1).left_join(Quote::older()?)?;
+    for _ in 0..63 {
+        join.on(Quote::retired()?.is_not_null())?;
+    }
+    let mut groups = join.group_by(Quote::id()?)?;
+    groups.having(count_rows().gt(&0))?;
+    assert_eq!(
+        groups.having(count_rows().gt(&1)).err(),
+        Some(BuildError::TooManyFilters)
+    );
+    for _ in 0..8 {
+        groups.order_by(Quote::price()?.max(), Order::Asc)?;
+    }
+    assert_eq!(
+        groups.order_by(count_rows(), Order::Desc).err(),
+        Some(BuildError::TooManyOrderings)
+    );
+    Ok(())
+}

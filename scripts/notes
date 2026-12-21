@@ -115,7 +115,13 @@ echo 'Typed edits, scoped revisions, conflicts and rollback verified.'
 # A parent can exist without a matching child. Use the fixture role to seed it.
 empty=$(sql -qAtc "INSERT INTO public.notes(body) VALUES ('no history') RETURNING id")
 [[ $empty =~ ^[0-9]+$ ]]
+# Verify projection at the database boundary. The history view only needs
+# the parent ID and must never fetch the current note body alongside revisions.
+sql -q -c 'REVOKE SELECT ON public.notes FROM pack_app; GRANT SELECT (id) ON public.notes TO pack_app'
 docker exec -i "$client" python - --empty-history "$empty" <scripts/test-server.py
+sql -q -c 'REVOKE SELECT (id) ON public.notes FROM pack_app; GRANT SELECT ON public.notes TO pack_app'
+# A separate grouped read of the child table alone confirms the HTTP totals.
+[[ $(sql -Atc 'SELECT note_id, count(*), max(version) FROM note_revisions GROUP BY note_id ORDER BY note_id') == $'1|1|1\n2|12|12' ]]
 sql -q -c "DELETE FROM public.notes WHERE id = $empty"
 # Change a valid value before RETURNING. A mismatch must abort the insert.
 sql -q <<'SQL'

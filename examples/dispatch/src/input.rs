@@ -71,26 +71,44 @@ pub fn movement(body: &[u8]) -> Changeset<Move> {
     cast!(Ticket { version, status }, &fields(body)? => Move { version, status })
 }
 
+pub enum Scope {
+    Projects,
+    Preview,
+    Tickets,
+    Cursor,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TicketFilter {
+    Any,
+    None,
+    Focus,
+    EverDone,
+}
+
 #[derive(Default)]
 pub struct Filters {
+    pub tickets: Option<TicketFilter>,
     pub after: Option<Id>,
+    pub resume: Option<(Id, Id)>,
     pub focus: bool,
     pub title_contains: Option<Text>,
     pub status: Option<TicketStatus>,
     pub priority: Option<Priority>,
 }
 
-pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
+pub fn filters(query: Option<&[u8]>, scope: Scope) -> Option<Filters> {
     let Some(bytes) = query else {
         return Some(Filters::default());
     };
     if bytes.is_empty() {
         return None;
     }
-    let allowed: &[&str] = if tickets {
-        &["after", "status", "priority", "q", "view"]
-    } else {
-        &["after"]
+    let allowed: &[&str] = match scope {
+        Scope::Preview => &["after", "project", "after_ticket"],
+        Scope::Projects => &["after", "tickets"],
+        Scope::Tickets => &["after", "status", "priority", "q", "view"],
+        Scope::Cursor => &["after"],
     };
     let pairs = fields(bytes).ok()?;
     let params = Params::new(&pairs, allowed).ok()?;
@@ -100,6 +118,19 @@ pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
     };
     Some(Filters {
         after,
+        resume: match (params.get("project"), params.get("after_ticket")) {
+            (None, None) => None,
+            (Some(p), Some(t)) => Some((Id::parse(p)?, Id::parse(t)?)),
+            _ => return None,
+        },
+        tickets: match params.get("tickets") {
+            None => None,
+            Some(b"any") => Some(TicketFilter::Any),
+            Some(b"none") => Some(TicketFilter::None),
+            Some(b"focus") => Some(TicketFilter::Focus),
+            Some(b"ever_done") => Some(TicketFilter::EverDone),
+            _ => return None,
+        },
         focus: match params.get("view") {
             None => false,
             Some(b"focus") => true,

@@ -949,6 +949,49 @@ fn top_loans(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(rows[2].children[0].version.get(), 3);
     assert_eq!(rows[2].children[1].version.get(), 2);
 
+    // Use the same limits and ordering in a single statement. Only Reader A
+    // needs a second page. Its remaining copy ties the last one on page one.
+    let joined = || {
+        let mut readers = Member::select(member_page)?;
+        readers.order_by(&Member::id()?, Order::Desc)?;
+        let mut copies = Book::select(PageLimit::new(2).unwrap())?;
+        copies.eq(&Book::title()?, &atlas)?;
+        readers.join_per_parent(
+            Member::books()?,
+            copies,
+            (Book::version()?, Book::id()?),
+            (Order::Desc, Order::Desc),
+        )
+    };
+    let mut statements = 0;
+    let first = joined()?
+        .run(tx.dialect(), |sql, params, cap| {
+            statements += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(statements, 1);
+    assert_eq!(first.len(), rows.len());
+    for (page, preloaded) in first.iter().zip(&rows) {
+        assert_eq!(page.record.id, preloaded.record.id);
+        assert_eq!(page.children.len(), preloaded.children.len());
+        for (a, b) in page.children.iter().zip(&preloaded.children) {
+            assert_eq!(a.id, b.id);
+        }
+    }
+    let last = &first[2].children[1];
+    let mut next = joined()?;
+    next.after(first[2].record.id, (last.version, last.id))?;
+    let rest = tx
+        .all(next.select(Member::id()?, (Book::version()?, Book::id()?))?)
+        .unwrap();
+    assert!(rest[0].children.is_empty());
+    let single = &first[1].children[0];
+    assert_eq!(rest[1].children, vec![(single.version, single.id)]);
+    assert_eq!(rest[2].children.len(), 1);
+    assert_eq!(rest[2].children[0].0, last.version);
+    assert!(rest[2].children[0].1 < last.id);
+
     // Independent check on the same uncommitted data, using a correlated LIMIT.
     let reference = tx
         .query(
@@ -978,7 +1021,7 @@ fn top_loans(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(actual, reference);
     tx.rollback().unwrap();
     println!(
-        "Two SELECTs returned 0, 1 and 2 copies per reader. All IDs matched the lateral query."
+        "One joined SELECT matched both preload queries. Only Reader A advanced past the tie."
     );
     Ok(())
 }

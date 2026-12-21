@@ -1,9 +1,9 @@
 //! The application owns its record shape and which fields a caller can set.
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    associations, model, BindValue, BuildError, CastValue, CustomField, Database, FieldCode, Id,
-    Order, PageLimit, PlanError, Postgres, Select, Session, Text, Timestamp, TransactionError,
-    Uuid, WriteError, WriteSession,
+    associations, model, BindValue, BuildError, CastValue, CustomField, Database, FieldCode,
+    GroupedRows, Id, Order, PageLimit, PlanError, Postgres, Select, Session, Text, Timestamp,
+    TransactionError, Uuid, WithChildren, WriteError, WriteSession,
 };
 
 /// Every current and historical body must satisfy the same storage contract.
@@ -58,6 +58,12 @@ model! {
 
 associations! {
     pub has_many Note::revisions(id) => Revision::owner(note);
+}
+
+pub enum History {
+    Any,
+    Edited,
+    Missing,
 }
 
 pub struct NewNote(NoteBody);
@@ -199,22 +205,111 @@ impl Note {
         }
     }
 
+    pub fn recent_revisions(
+        db: &Postgres<'_>,
+        after: Option<Id>,
+        resume: Option<(Id, Id)>,
+    ) -> Result<Vec<WithChildren<Id, Id>>, StorageError> {
+        let mut page = Self::select(PageLimit::new(10).unwrap())?
+            .page_by(Self::id()?, Order::Asc, after)?
+            .join_per_parent(
+                Self::revisions()?,
+                Revision::select(PageLimit::new(2).unwrap())?,
+                Revision::version()?,
+                Order::Desc,
+            )?;
+        if let Some((note, version)) = resume {
+            page.after(note, version)?;
+        }
+        db.all(page.select(Self::id()?, Revision::version()?)?)
+            .map_err(|_| StorageError::Failure)
+    }
+
+    pub fn revision_summary(
+        db: &Postgres<'_>,
+        after: Option<Id>,
+    ) -> Result<GroupedRows<Id, (u64, Option<Id>)>, StorageError> {
+        let groups = Self::select(PageLimit::new(10).unwrap())?
+            .page_by(Self::id()?, Order::Asc, after)?
+            .left_join(Self::revisions()?)?
+            .group_by(Self::id()?)?;
+        db.grouped(
+            groups,
+            (Revision::note()?.count(), Revision::version()?.max()),
+        )
+        .map_err(|_| StorageError::Failure)
+    }
+
+    pub fn history_ids(
+        db: &Postgres<'_>,
+        history: History,
+        after: Option<Id>,
+    ) -> Result<Vec<Id>, StorageError> {
+        let mut notes =
+            Self::select(PageLimit::new(10).unwrap())?.page_by(Self::id()?, Order::Asc, after)?;
+        let revisions = Self::revisions()?;
+        notes.filter(match history {
+            History::Any => revisions.exists()?,
+            History::Edited => {
+                revisions.exists_where(Revision::version()?.gt(&Id::new(1).unwrap()))?
+            }
+            History::Missing => revisions.missing()?,
+        })?;
+        db.pluck(notes, Self::id()?)
+            .map_err(|_| StorageError::Failure)
+    }
+
+    /// The two version predicates each select at most one revision per note.
+    pub fn compare(
+        db: &Postgres<'_>,
+        id: Id,
+        from: Id,
+        to: Id,
+    ) -> Result<Option<[Option<NoteBody>; 2]>, StorageError> {
+        let mut source = Self::by_id(id)?;
+        source.with_limit(PageLimit::new(2).unwrap());
+        let mut before = source.left_join(Self::revisions()?)?;
+        before.on(Revision::version()?.eq(&from))?;
+        let mut both = before.left_join_from_source(Self::revisions()?)?;
+        both.on(Revision::version()?.eq(&to))?;
+        let fields = || Ok::<_, BuildError>((Revision::version()?, Revision::body()?));
+        let query = both.select((Self::id()?, fields()?), fields()?)?;
+        let mut rows = db.all(query).map_err(|_| StorageError::Failure)?;
+        let Some(((note, old), new)) = rows.pop() else {
+            return Ok(None);
+        };
+        if note != id || !rows.is_empty() {
+            return Err(StorageError::Failure);
+        }
+        let body = |entry: Option<(Id, NoteBody)>, version| match entry {
+            Some((found, text)) if found == version => Ok(Some(text)),
+            Some(_) => Err(StorageError::Failure),
+            None => Ok(None),
+        };
+        Ok(Some([body(old, from)?, body(new, to)?]))
+    }
+
     pub fn history(db: &Postgres<'_>, id: Id) -> Result<Option<Vec<Revision>>, StorageError> {
         let mut note = Self::by_id(id)?;
         note.with_limit(PageLimit::new(10).unwrap());
         let mut query = note.left_join(Self::revisions()?)?;
         query.order_by(&Revision::version()?, Order::Desc)?;
-        let rows = db.all(query).map_err(|_| StorageError::Failure)?;
+        let fields = query.select(Self::id()?, (Revision::version()?, Revision::body()?))?;
+        let rows = db.all(fields).map_err(|_| StorageError::Failure)?;
         if rows.is_empty() {
             return Ok(None);
         }
         let mut history = Vec::new();
-        for (parent, revision) in rows {
-            if parent.id != id {
+        for (note, revision) in rows {
+            if note != id {
                 return Err(StorageError::Failure);
             }
-            if let Some(entry) = revision {
-                history.push(entry);
+            if let Some((version, body)) = revision {
+                history.push(Revision {
+                    note,
+                    version,
+                    body,
+                });
             }
         }
         Ok(Some(history))
