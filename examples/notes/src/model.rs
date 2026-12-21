@@ -1,17 +1,44 @@
 //! The application owns its record shape and which fields a caller can set.
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    associations, model, BuildError, Database, Id, Order, PageLimit, PlanError, Postgres, Select,
-    Session, Text, Timestamp, TransactionError, Uuid, WriteError, WriteSession,
+    associations, model, BindValue, BuildError, CastValue, CustomField, Database, FieldCode, Id,
+    Order, PageLimit, PlanError, Postgres, Select, Session, Text, Timestamp, TransactionError,
+    Uuid, WriteError, WriteSession,
 };
 
-const BODY_LIMIT: u16 = 256;
+/// Every current and historical body must satisfy the same storage contract.
+#[derive(PartialEq, Eq)]
+pub struct NoteBody(Text);
+
+impl NoteBody {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
+    }
+}
+
+impl CastValue for NoteBody {
+    fn cast_bytes(bytes: &[u8]) -> Result<Self, FieldCode> {
+        Text::parse(bytes, 256).map(Self)
+    }
+}
+
+impl BindValue for NoteBody {
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        self.0.to_bind_bytes()
+    }
+}
+
+impl CustomField for NoteBody {}
 
 model! {
     pub struct Note("notes") {
         #[generated]
         pub id: Id,
-        pub body: Text(BODY_LIMIT),
+        pub body: NoteBody,
         pub version: Id,
         #[generated]
         pub created_at: Timestamp,
@@ -25,7 +52,7 @@ model! {
         #[insert_only]
         pub note: Id => "note_id",
         pub version: Id,
-        pub body: Text(BODY_LIMIT),
+        pub body: NoteBody,
     }
 }
 
@@ -33,7 +60,7 @@ associations! {
     pub has_many Note::revisions(id) => Revision::owner(note);
 }
 
-pub struct NewNote(Text);
+pub struct NewNote(NoteBody);
 
 impl NewNote {
     pub fn cast(bytes: &[u8]) -> Option<Self> {
@@ -143,7 +170,7 @@ impl Note {
             .map_err(|_| StorageError::Failure)
     }
 
-    pub fn by_public_id(db: &Postgres<'_>, key: Uuid) -> Result<Option<Text>, StorageError> {
+    pub fn by_public_id(db: &Postgres<'_>, key: Uuid) -> Result<Option<NoteBody>, StorageError> {
         let mut query = Self::select(PageLimit::new(1).unwrap())?;
         query.eq(&Self::public_id()?, &key)?;
         let row = db
@@ -161,7 +188,7 @@ impl Note {
             .map_err(|_| StorageError::Failure)
     }
 
-    pub fn read_body(db: &Postgres<'_>, id: Id) -> Result<Option<Text>, StorageError> {
+    pub fn read_body(db: &Postgres<'_>, id: Id) -> Result<Option<NoteBody>, StorageError> {
         let row = db
             .pluck_one(Self::by_id(id)?, (Self::id()?, Self::body()?))
             .map_err(|_| StorageError::Failure)?;
@@ -220,6 +247,26 @@ mod tests {
                 .err(),
             Some(BuildError::ReadOnly { column: "note_id" })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn note_and_revision_share_one_body_type() -> Result<(), BuildError> {
+        let full = [b'x'; 256];
+        let input = NewNote::cast(&full).unwrap();
+        let revision = Revision::body()?.cast(&full).unwrap();
+        assert!(input.0 == revision);
+        assert_eq!(revision.to_bind_bytes(), full);
+        for invalid in [b"".as_slice(), b" ", b"bad\n", &[b'x'; 257]] {
+            assert!(NewNote::cast(invalid).is_none());
+            assert!(Revision::body()?.cast(invalid).is_err());
+            assert!(Revision::from_row(&[
+                Some(vec![b'1']),
+                Some(vec![b'1']),
+                Some(invalid.to_vec())
+            ])
+            .is_err());
+        }
         Ok(())
     }
 

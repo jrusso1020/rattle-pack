@@ -13,6 +13,19 @@ The library uses only the Rattle or Rust standard library.
   punctuation and leading or trailing spaces. Its byte limit is chosen by
   the caller. Empty, oversized, nonprintable and all-space fields get distinct
   validation codes.
+- [PostgreSQL ranges](../../../docs/database.md#postgresql-ranges) model
+  dates, timestamps, exact decimals and integers with typed bounds.
+- [JSONB documents](../../../docs/database.md#jsonb-documents) preserve exact
+  numbers and distinguish JSON null, missing keys and SQL NULL.
+- [PostgreSQL arrays](../../../docs/database.md#postgresql-arrays) support
+  typed elements, explicit bounds, NULL elements, containment and overlap.
+  Model an optional column with `Option<PgArray<i64>>`.
+- [Mapped enums](../../../docs/database.md#mapped-enums) use `db_enum!`
+  to map each variant to a text label or signed integer. Unknown values
+  fail decoding even on an optional column.
+- [Custom fields](../../../docs/database.md#custom-fields) share a decoder
+  between stored records and projected values. Implement `CustomField` to
+  use a checked application type in a declaration.
 - [Binary fields](../../../docs/database.md#binary-fields) preserve up to
   4,095 raw bytes. Empty input and SQL NULL are distinct. The PostgreSQL
   driver binds the hex representation separately from the statement.

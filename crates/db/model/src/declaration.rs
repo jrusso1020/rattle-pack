@@ -1,10 +1,76 @@
 //! A field list drives both sides of the positional row contract.
 
+use super::{ArrayElement, Binary, CustomField, PgArray, Row, RowError, Text};
+
+// A type fragment can include nested generics such as Option<PgArray<i64>>.
+// Dispatch reads by type so forwarding that fragment keeps the same decoding
+// and limit requirements on both sides of Option.
+#[doc(hidden)]
+pub trait ReadField: Sized {
+    type Limit;
+    const MAX: u16 = 0;
+    fn valid_type() -> bool {
+        true
+    }
+    fn read_field(row: &Row<'_>, column: usize, limit: Self::Limit) -> Result<Self, RowError>;
+}
+
+macro_rules! scalar_readers {
+    ($($ty:ty => $read:ident),+) => { $(
+        impl ReadField for $ty {
+            type Limit = ();
+            fn read_field(row: &Row<'_>, column: usize, _: ()) -> Result<Self, RowError> {
+                row.$read(column)
+            }
+        }
+    )+ };
+}
+scalar_readers!(super::Id => id, super::Decimal => decimal, super::Uuid => uuid,
+    super::Date => date, super::Time => time, super::LocalTimestamp => local_timestamp,
+    super::Timestamp => timestamp, i64 => i64, bool => boolean);
+
+impl<T: CustomField> ReadField for T {
+    fn valid_type() -> bool {
+        T::valid_declaration()
+    }
+    type Limit = ();
+    fn read_field(row: &Row<'_>, column: usize, _: ()) -> Result<Self, RowError> {
+        row.custom(column)
+    }
+}
+
+impl<T: ArrayElement> ReadField for PgArray<T> {
+    fn valid_type() -> bool {
+        T::valid_element()
+    }
+    type Limit = ();
+    fn read_field(row: &Row<'_>, column: usize, _: ()) -> Result<Self, RowError> {
+        row.array(column)
+    }
+}
+
+impl ReadField for Text {
+    type Limit = u16;
+    const MAX: u16 = u16::MAX;
+    fn read_field(row: &Row<'_>, column: usize, limit: u16) -> Result<Self, RowError> {
+        row.text(column, limit)
+    }
+}
+
+impl ReadField for Binary {
+    type Limit = u16;
+    const MAX: u16 = Binary::MAX_BYTES;
+    fn read_field(row: &Row<'_>, column: usize, limit: u16) -> Result<Self, RowError> {
+        row.binary(column, limit)
+    }
+}
+
 /// Declare a record and its ordered projection. Import this as `model!`.
 ///
 /// Declare the table name or a pair of schema and table names.
 /// Choose Id, bounded Text or Binary, Decimal, Date, Time, LocalTimestamp,
-/// Timestamp, Uuid, i64 or bool. A literal after `=>` overrides the column
+/// Timestamp, Uuid, i64, bool, [crate::PgArray] or an imported [crate::CustomField]
+/// type. A literal after `=>` overrides the column
 /// name. Binary limits count raw bytes. Text accepts a domain predicate.
 /// Use `#[generated]` when the database supplies the value and `#[insert_only]`
 /// for values that cannot change after creation. Both remain in RETURNING.
@@ -23,7 +89,7 @@ macro_rules! declare_model {
         $vis:vis struct $record:ident ($first:literal $(, $second:literal)?) {
             $(
                 $(#[$option:ident $(($rule:expr))?])*
-                $access:vis $field:ident : $kind:ident $(<$inner:ident>)?
+                $access:vis $field:ident : $kind:ident $(<$inner:ty>)?
                 $(($limit:expr $(, $check:path)?))?
                 $(=> $source:literal)?
             ),+ $(,)?
@@ -42,6 +108,9 @@ macro_rules! declare_model {
 
             /// Check the schema, table name and projection before querying.
             $vis fn table() -> ::std::result::Result<$crate::Table<Self>, $crate::BuildError> {
+                $(
+                    $crate::model!(@check_type $field, $kind $(<$inner>)?);
+                )+
                 $crate::model!(@table Self, $first $(, $second)?)
             }
 
@@ -83,6 +152,7 @@ macro_rules! declare_model {
                     $crate::Column<Self, $crate::model!(@binding $kind $(<$inner>)?)>,
                     $crate::BuildError,
                 > {
+                    $crate::model!(@check_type $field, $kind $(<$inner>)?);
                     let column = $crate::Column::mapped(
                         stringify!($field), $crate::model!(@name $field $(, $source)?),
                     )?;
@@ -153,22 +223,27 @@ macro_rules! declare_model {
     (@table $record:ty, $schema:literal, $table:literal) => {
         $crate::Table::<$record>::new($schema, $table, <$record>::COLUMNS)
     };
-    (@column $column:ident, $field:ident, Option<$kind:ident>) => {
+    (@column $column:ident, $field:ident, Option<$kind:ty>) => {
         $column.nullable().read_with(|record: &Self| record.$field.as_ref())
     };
-    (@column $column:ident, $field:ident, $kind:ident) => {
+    (@column $column:ident, $field:ident, $kind:ty) => {
         $column.read_with(|record: &Self| ::std::option::Option::Some(&record.$field))
     };
-    (@binding Option<$kind:ident>) => { $kind };
-    (@binding $kind:ident) => { $kind };
-    (@read $row:ident, $index:ident, Option<$kind:ident> $($args:tt)*) => {{
+    (@check_type $field:ident, $kind:ident $(<$inner:ty>)?) => {
+        if !<$crate::model!(@binding $kind $(<$inner>)?) as $crate::ReadField>::valid_type() {
+            return Err($crate::BuildError::InvalidFieldType { field: stringify!($field) });
+        }
+    };
+    (@binding Option<$kind:ty>) => { $kind };
+    (@binding $kind:ty) => { $kind };
+    (@read $row:ident, $index:ident, Option<$kind:ty> $($args:tt)*) => {{
         match $row.optional($index)? {
             None => Ok(None),
-            Some(_) => $crate::model!(@read $row, $index, $kind $($args)*).map(Some),
+            Some(_) => $crate::model!(@value $row, $index, [$kind] $($args)*).map(Some),
         }
     }};
-    (@rules $column:ident, $kind:ident $(<$inner:ident>)?, []) => { $column };
-    (@rules $column:ident, $kind:ident $(<$inner:ident>)?,
+    (@rules $column:ident, $kind:ident $(<$inner:ty>)?, []) => { $column };
+    (@rules $column:ident, $kind:ident $(<$inner:ty>)?,
         $(($limit:expr $(, $check:path)?))? [$($rule:expr,)*]) => {
         $column.validate_with(|value: &$crate::model!(@binding $kind $(<$inner>)?)| {
             $(
@@ -184,32 +259,20 @@ macro_rules! declare_model {
             Ok(())
         })
     };
-    (@read $row:ident, $index:ident, $kind:ident $(($max:expr $(, $check:path)?))? [$($rule:expr,)*]) => {{
-        let value = $crate::model!(@parse $row, $index, $kind $(($max))?)?;
+    (@read $row:ident, $index:ident, $kind:ident $(<$inner:ty>)? $(($max:expr $(, $check:path)?))? [$($rule:expr,)*]) => {
+        $crate::model!(@value $row, $index, [$kind $(<$inner>)?] $(($max $(, $check)?))? [$($rule,)*])
+    };
+    (@value $row:ident, $index:ident, [$ty:ty] $(($max:expr $(, $check:path)?))? [$($rule:expr,)*]) => {{
+        $(
+            const _: [(); 1] = [(); ($max > 0 && $max <= <$ty as $crate::ReadField>::MAX) as usize];
+        )?
+        let value = <$ty as $crate::ReadField>::read_field(&$row, $index, ($($max)?))?;
         $($(if !$check(&value) {
             return Err($crate::RowError::Invalid { column: $index, code: $crate::FieldCode::InvalidValue });
         })?)?
         $(($rule)(&value).map_err(|code| $crate::RowError::Invalid { column: $index, code })?;)*
         ::std::result::Result::<_, $crate::RowError>::Ok(value)
     }};
-    (@parse $row:ident, $index:ident, Binary($max:expr)) => {{
-        // A type-level check avoids formatting a panic during Rattle constant evaluation.
-        const _: [(); 1] = [(); ($max > 0 && $max <= $crate::Binary::MAX_BYTES) as usize];
-        $row.binary($index, $max)
-    }};
-    (@parse $row:ident, $index:ident, Id) => { $row.id($index) };
-    (@parse $row:ident, $index:ident, Decimal) => { $row.decimal($index) };
-    (@parse $row:ident, $index:ident, Uuid) => { $row.uuid($index) };
-    (@parse $row:ident, $index:ident, Date) => { $row.date($index) };
-    (@parse $row:ident, $index:ident, Time) => { $row.time($index) };
-    (@parse $row:ident, $index:ident, LocalTimestamp) => { $row.local_timestamp($index) };
-    (@parse $row:ident, $index:ident, Timestamp) => { $row.timestamp($index) };
-    (@parse $row:ident, $index:ident, i64) => { $row.i64($index) };
-    (@parse $row:ident, $index:ident, bool) => { $row.boolean($index) };
-    (@parse $row:ident, $index:ident, Text($max:expr)) => { $row.text($index, $max) };
-    (@parse $row:ident, $index:ident, $($other:tt)*) => {
-        compile_error!("expected Id, Binary(max), Text(max), Text(max, predicate), Decimal, Date, Time, LocalTimestamp, Timestamp, Uuid, i64 or bool")
-    };
 }
 
 /// Declare both directions of a has_many or has_one relationship.

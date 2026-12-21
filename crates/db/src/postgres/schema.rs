@@ -1,6 +1,6 @@
 //! PostgreSQL DDL for the public schema. Formatting is part of migration history.
 use pack_model::schema::{
-    Change, Column, IndexPredicate, Kind, Schema, SchemaDialect, SchemaError,
+    ArrayType, Change, Column, IndexPredicate, Kind, RangeType, Schema, SchemaDialect, SchemaError,
 };
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
@@ -25,7 +25,29 @@ fn column(c: &Column) -> String {
                 "{name} bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK ({name} > 0)"
             )
         }
+        Kind::Array(element) => match element {
+            ArrayType::Text => "text[]",
+            ArrayType::Jsonb => "jsonb[]",
+            ArrayType::BigInt => "bigint[]",
+            ArrayType::Boolean => "boolean[]",
+            ArrayType::Decimal => "numeric[]",
+            ArrayType::Uuid => "uuid[]",
+            ArrayType::Binary => "bytea[]",
+            ArrayType::Date => "date[]",
+            ArrayType::Time => "time without time zone[]",
+            ArrayType::LocalTimestamp => "timestamp without time zone[]",
+            ArrayType::Timestamp => "timestamptz[]",
+        },
         Kind::Text(_) => "text",
+        Kind::Range(element) => match element {
+            RangeType::Integer => "int4range",
+            RangeType::BigInt => "int8range",
+            RangeType::Decimal => "numrange",
+            RangeType::Date => "daterange",
+            RangeType::LocalTimestamp => "tsrange",
+            RangeType::Timestamp => "tstzrange",
+        },
+        Kind::Jsonb => "jsonb",
         Kind::Binary(_) => "bytea",
         Kind::BigInt(_) => "bigint",
         Kind::Boolean(_) => "boolean",
@@ -177,6 +199,34 @@ mod tests {
         assert!(change
             .sql()
             .contains("legacy timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+    }
+
+    #[test]
+    fn array_columns_keep_the_element_type_and_column_nullability() {
+        for (element, sql) in [
+            (ArrayType::BigInt, "bigint"),
+            (ArrayType::Text, "text"),
+            (ArrayType::Jsonb, "jsonb"),
+            (ArrayType::Boolean, "boolean"),
+            (ArrayType::Decimal, "numeric"),
+            (ArrayType::Uuid, "uuid"),
+            (ArrayType::Binary, "bytea"),
+            (ArrayType::Date, "date"),
+            (ArrayType::Time, "time without time zone"),
+            (ArrayType::LocalTimestamp, "timestamp without time zone"),
+            (ArrayType::Timestamp, "timestamptz"),
+        ] {
+            let kind = Kind::Array(element);
+            let table = Table::new("samples")
+                .add("current_values", kind)
+                .column(Column::new("previous_values", kind).nullable());
+            let migration =
+                Migration::schema(1, "samples", PostgresSchema, &[Change::CreateTable(table)])
+                    .unwrap();
+            assert_eq!(migration.sql(), format!(
+                "CREATE TABLE public.samples (\n    current_values {sql}[] NOT NULL,\n    previous_values {sql}[]\n);\n"
+            ));
+        }
     }
 
     #[test]

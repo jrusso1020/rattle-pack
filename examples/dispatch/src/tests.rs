@@ -1,6 +1,6 @@
 use super::*;
 use pack_check::{check, Config};
-use pack_db::{Model, Text, Timestamp};
+use pack_db::{Model, Timestamp};
 use pack_frame::Decoder;
 use pack_iotest::{ReadStep, ScriptedReader};
 
@@ -92,11 +92,8 @@ fn seeded_history_survives_short_reads_and_interruptions() {
             let mut events = Vec::new();
             let mut steps = Vec::new();
             for (index, &value) in data.iter().enumerate() {
-                let label: &[u8] = match value % 3 {
-                    0 => b"open",
-                    1 => b"doing",
-                    _ => b"done",
-                };
+                let states = store::TicketStatus::VALUES;
+                let status = states[usize::from(value) % states.len()];
                 events.push(store::Activity {
                     ticket: Id::new(9).unwrap(),
                     occurred_at: if index % 2 == 0 {
@@ -105,7 +102,7 @@ fn seeded_history_survives_short_reads_and_interruptions() {
                         None
                     },
                     version: Id::new(index as i64 + 1).unwrap(),
-                    status: Text::parse(label, 5).unwrap(),
+                    status,
                 });
                 steps.push(ReadStep::Error(ErrorKind::Interrupted));
                 steps.push(ReadStep::Limit(1 + value as usize % 11));
@@ -151,8 +148,8 @@ fn ticket_filters_are_closed_and_scoped() {
     assert!(!input::filters(None, true).unwrap().focus);
     assert_eq!(filters.after.unwrap().get(), 12);
     assert_eq!(filters.title_contains.unwrap().as_bytes(), b"Test %_!");
-    assert_eq!(filters.status.unwrap().as_bytes(), b"doing");
-    assert_eq!(filters.priority.unwrap().as_bytes(), b"high");
+    assert_eq!(filters.status, Some(store::TicketStatus::InProgress));
+    assert_eq!(filters.priority, Some(store::Priority::High));
     for bad in [
         "",
         "after=01",
@@ -210,6 +207,8 @@ fn ticket_projection_keeps_source_names_and_domain_errors() {
     let ticket = store::Ticket::from_row(&fields).unwrap();
     assert_eq!(ticket.project.get(), 3);
     assert_eq!(ticket.version.get(), 2);
+    assert_eq!(ticket.status, store::TicketStatus::Open);
+    assert_eq!(ticket.priority, store::Priority::High);
     assert!(ticket
         .json()
         .contains(r#""public_id":"00112233-4455-6677-8899-aabbccddeeff""#));
@@ -231,7 +230,7 @@ fn full_width_activity_and_legacy_rows_fit_the_frame() {
     let mut event = store::Activity {
         ticket: key,
         version: key,
-        status: Text::parse(b"doing", 5).unwrap(),
+        status: store::TicketStatus::InProgress,
         occurred_at: Timestamp::from_unix_micros(-1),
     };
     assert!(event

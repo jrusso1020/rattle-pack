@@ -19,6 +19,10 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 
 - Declare `Book("books")` to use the public schema or `Book("catalog", "books")` for a specific schema. Column names default to field names. [Dispatch](../examples/dispatch/src/store.rs) uses `pub project: Id => "project_id"` to keep its record field independent of the database name.
 - Use `Id` for positive identities, `i64` for signed integers, `bool` for booleans and `Text(128)` for nonblank printable ASCII up to 128 bytes. `Text(5, valid_status)` also calls an application predicate taking `&Text`. Rejection reports the zero-based column and `InvalidValue`.
+- Use [PostgreSQL ranges](#postgresql-ranges) for intervals such as prices, time slots or membership dates.
+- Use [JSONB documents](#jsonb-documents) for structured objects, lists and scalars with nested queries.
+- Use [PostgreSQL arrays](#postgresql-arrays) for a collection of values of one type, including nullable elements and rectangular grids.
+- Use [mapped enums](#mapped-enums) for a closed set of labels or integer codes. Import a [custom field](#custom-fields) when your domain type has its own validation or storage format.
 - Use [`Binary(128)`](#binary-fields) for up to 128 raw bytes, including zeros and empty values.
 - Use [calendar dates and local times](#calendar-dates-and-local-times) for opening hours, a service date or a deadline in local time. Use a [UTC timestamp](#utc-timestamps) for a specific instant.
 - Wrap the type in `Option` for nullable columns. For example, `Option<Text>(128)` accepts SQL NULL and still validates every present subtitle. Equality and range filters take the underlying value. Use `query.is_null(&Book::subtitle()?)?` for missing values or `query.is_not_null(&Book::subtitle()?)?` for present ones. These predicates consume no parameter slots.
@@ -26,6 +30,268 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 - `Book::COLUMNS` lists source names in decoder order. Match that order in hand-written SELECT and RETURNING lists. Records check exact row width and values, but same-type swaps in raw SQL can go undetected. Implement `Model` directly for custom decoding.
 
 The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body, version, creation time and public UUID. Its separate `NewNote` input permits only a body. Model declarations do not generate DDL or modify recorded migrations.
+
+### PostgreSQL ranges
+
+A pass valid through leap day includes February 29. The next pass starts March 1. PostgreSQL stores an inclusive end date as the following exclusive date. `PgRange<Date>` does the same as soon as you construct it, so reading the pass back does not trigger a change.
+
+```rust
+pub mod passes {
+    use std::ops::Bound::Included;
+    use pack_db::schema::{Kind, RangeType, Table};
+    use pack_db::{model, BuildError, Date, FieldCode, Id, PageLimit, PgRange, Select};
+
+    model! {
+        pub struct Pass("passes") {
+            #[generated]
+            pub id: Id,
+            pub valid: PgRange<Date> => "valid_dates",
+        }
+    }
+
+    pub fn table() -> Table {
+        Table::new("passes")
+            .add("id", Kind::Identity)
+            .add("valid_dates", Kind::Range(RangeType::Date))
+    }
+
+    pub fn through(start: Date, last_day: Date) -> Result<PgRange<Date>, FieldCode> {
+        PgRange::new(Included(start), Included(last_day))
+    }
+
+    pub fn active(day: Date, limit: PageLimit) -> Result<Select<Pass>, BuildError> {
+        let mut query = Pass::select(limit)?;
+        query.filter(Pass::valid()?.contains_value(&day))?;
+        Ok(query)
+    }
+}
+```
+
+| Model field | Schema element | PostgreSQL |
+| --- | --- | --- |
+| `PgRange<i32>` | `RangeType::Integer` | `int4range` |
+| `PgRange<i64>` | `RangeType::BigInt` | `int8range` |
+| `PgRange<Decimal>` | `RangeType::Decimal` | `numrange` |
+| `PgRange<Date>` | `RangeType::Date` | `daterange` |
+| `PgRange<LocalTimestamp>` | `RangeType::LocalTimestamp` | `tsrange` |
+| `PgRange<Timestamp>` | `RangeType::Timestamp` | `tstzrange` |
+
+- Use `PgRange::half_open(start, end)` for an inclusive start and exclusive end. For other combinations, use `PgRange::new(lower, upper)` with `std::ops::Bound::{Included, Excluded, Unbounded}`. Use `PgRange::unbounded()` for all points and `PgRange::empty()` for no points. A missing range requires `Option<PgRange<T>>`.
+- `bounds()` returns the normalized pair, or `None` for an empty range. Test a point in memory with `range.contains(&point)`. On a column, use `contains_value(&point)` for a point and `contains(&range)`, `contained_by(&range)`, `overlaps(&range)` or `adjacent(&range)` for two ranges. The database determines adjacency. Containment includes an empty subrange.
+- `PgRange::parse` accepts `empty` or two comma-separated bounds with bracket or parenthesis delimiters. Omit a bound for an open end. Use each scalar's grammar, including optional quotes around timestamps. Reversed bounds, explicit infinity values and unrepresentable successors are errors. Integer and date ranges normalize to an inclusive lower and exclusive upper when bounded. Decimal and timestamp ranges retain their endpoint choices. The input and binding each fit 8,192 bytes.
+- Use a database exclusion constraint when conflicting bookings must be impossible. A prior availability check alone can race. Run `scripts/showcase constraints` for [studio reservations](../crates/db/examples/constraints.rs) with a GiST exclusion constraint, mapped errors, adjacent bookings and [independent checks](../scripts/test-constraints) from another time zone.
+
+### JSONB documents
+
+A carrier can attach different delivery instructions to each shipment. Keep the shipment ID in a regular column and put the variable instructions in `Jsonb`. Use `Option<Jsonb>` for a column that can also be SQL NULL.
+
+```rust
+pub mod shipments {
+    use pack_db::schema::{Column, Kind, Table};
+    use pack_db::{model, BuildError, FieldCode, Id, Insert, Jsonb, PageLimit, Select};
+
+    model! {
+        pub struct Shipment("shipments") {
+            #[generated]
+            pub id: Id,
+            pub instructions: Option<Jsonb>,
+        }
+    }
+
+    pub fn table() -> Table {
+        Table::new("shipments")
+            .add("id", Kind::Identity)
+            .column(Column::new("instructions", Kind::Jsonb).nullable())
+    }
+
+    pub fn instructions(desk: &str) -> Result<Jsonb, FieldCode> {
+        Jsonb::object([
+            ("desk", Jsonb::string(desk)?),
+            ("signed", Jsonb::null()),
+            ("fragile", Jsonb::boolean(true)),
+        ])
+    }
+
+    pub fn receive(value: &Jsonb) -> Result<Insert<Shipment>, BuildError> {
+        Shipment::insert()?.set(Shipment::instructions()?, value)
+    }
+
+    pub fn unsigned(limit: PageLimit) -> Result<Select<Shipment>, BuildError> {
+        let mut query = Shipment::select(limit)?;
+        let instructions = Shipment::instructions()?;
+        let unsigned = instructions.path_eq(&["signed"], &Jsonb::null())
+            .expect("fixed path fits a text array");
+        query.filter(unsigned)?;
+        Ok(query)
+    }
+}
+```
+
+Call `db.insert(shipments::receive(&value)?)` to store instructions and `db.all(shipments::unsigned(limit)?)` to find shipments explicitly awaiting a signature. A missing signature field means the carrier supplied no signature information. It falls outside this query.
+
+| Stored value | Rust observation | Query on a column called `c` |
+| --- | --- | --- |
+| SQL NULL | `None` | `c.is_null()` |
+| JSON `null` | `Some(Jsonb::null())` | `c.eq(&Jsonb::null())` |
+| `{}` | `value.get("signed") == None` | `c.eq(&Jsonb::parse(b"{}")?)` |
+| `{"signed":null}` | `value.get("signed") == Some(&Jsonb::null())` | `c.path_eq(&["signed"], &Jsonb::null())?` |
+
+- Construct values with `null`, `boolean`, `integer`, `number` (exact `Decimal`), `string`, `array` and `object`. Read them with `is_null`, `as_bool`, `as_number`, `as_str`, `as_array`, `as_object` and `get`. Parse one UTF-8 document with `Jsonb::parse(bytes)`. To enforce domain rules at input and on stored rows, add `#[validate(rule)]` to the model and cast with `Shipment::instructions()?.cast(bytes)`.
+- For tracked edits, numeric scale and object key order do not affect equality. The last duplicate name wins. Array order matters. Numeric input can use exponents. Encoding removes insignificant zeros. The library rejects NUL, malformed escapes, invalid surrogate pairs and nesting beyond 32 containers. Input, encoded text and the total expanded numeric data each have an 8,192-byte budget. Independent database writers must respect these read limits.
+- PostgreSQL [JSONB operators](https://www.postgresql.org/docs/16/functions-json.html) include `contains` and `contained_by` for documents, plus `has_key`, `has_any_key` and `has_all_keys` for top-level keys or string array elements. Key methods return a checked predicate. `path_eq(&["stops", "0", "room"], &Jsonb::integer(7))` compares a nested value in the first stop. Both the path and the value use separate bindings. A missing path never equals JSON null.
+- Declare `PgArray<Jsonb>` with `Kind::Array(ArrayType::Jsonb)` for PostgreSQL `jsonb[]`. To store one JSON array in a `jsonb` column, use `Jsonb::array`. Run `scripts/showcase fields` for [typed route details](../crates/db/examples/fields.rs) and [independent SQL checks](../scripts/test-fields).
+
+### PostgreSQL arrays
+
+Declare `PgArray<T>` for a required array and `Option<PgArray<T>>` when the entire column can be NULL. For example, the [parcel route](../crates/db/examples/fields.rs) has text labels, an array of mapped statuses and an optional grid of custom room numbers.
+
+```rust
+pub mod routes {
+    use pack_db::schema::{ArrayType, Column, Kind, Table};
+    use pack_db::{model, BuildError, Id, PageLimit, PgArray, Select};
+
+    model! {
+        pub struct Route("routes") {
+            #[generated]
+            pub id: Id,
+            pub labels: PgArray<String>,
+            pub rooms: Option<PgArray<i64>> => "room_grid",
+        }
+    }
+
+    pub fn table() -> Table {
+        Table::new("routes")
+            .add("id", Kind::Identity)
+            .add("labels", Kind::Array(ArrayType::Text))
+            .column(Column::new("room_grid", Kind::Array(ArrayType::BigInt)).nullable())
+    }
+
+    pub fn matching(labels: &PgArray<String>, limit: PageLimit)
+        -> Result<Select<Route>, BuildError>
+    {
+        let mut q = Route::select(limit)?;
+        q.filter(Route::labels()?.contains(labels))?;
+        Ok(q)
+    }
+}
+```
+
+| Value | Constructor or assignment |
+| --- | --- |
+| Missing array | `set_null(Route::rooms()?)` |
+| Empty array | `PgArray::<i64>::new(vec![])` |
+| Array containing SQL NULL | `PgArray::<i64>::new(vec![None])` |
+| Two text labels | `PgArray::from_values(vec![String::from("NULL"), String::from("east, west")])` |
+| Two rows with custom indexes | `PgArray::with_bounds(&[(0, 1), (-1, 0)], vec![Some(7), None, Some(8), Some(9)])` |
+
+The three constructors return `Result<_, FieldCode>`. Empty arrays have no dimensions. Other arrays have one to six dimensions. The simple constructors start at index 1. With explicit bounds, supply inclusive lower and upper indexes and the elements in row-major order, last index changing fastest. In the grid above, `get(&[0, -1])` returns `Some(&Some(7))`, `get(&[0, 0])` returns `Some(&None)`, and an out-of-bounds subscript returns `None`. Use `bounds()` and `elements()` for a full scan.
+
+- PostgreSQL [array operators](https://www.postgresql.org/docs/16/functions-array.html) take a single bound parameter. `contains` uses `@>`, `contained_by` uses `<@` and `overlaps` uses `&&`. Containment ignores duplicate counts. Use equality to compare order, dimensions and lower bounds. Use `is_null()` on the column to find a missing array.
+- Use `String` for UTF-8 text, including empty strings. `Text` retains its nonblank printable ASCII contract. The scalar database types, mapped enums and custom fields retain their own codecs. Use `from_values` for typed input. `Column::cast` on a serialized array uses the external element grammar. Records, projections and `Row::array` use the stored grammar.
+- The library accepts a bounded subset of [PostgreSQL array syntax](https://www.postgresql.org/docs/16/arrays.html#ARRAYS-IO) with commas as separators. Quote strings containing whitespace or punctuation. Unquoted `NULL` denotes a missing element. A quoted `"NULL"` is text. The parser checks rectangular shape, escaping and explicit bounds. Both the input and the resulting encoded parameter must fit 8,192 bytes. A zero byte in text is invalid. Keep PostgreSQL's default `array_nulls` setting.
+- Run `scripts/showcase fields` to compare the saved grid and labels through a [second SQL connection](../scripts/test-fields). A PostgreSQL array column does not enforce a specific shape or this driver's size limit. Add a database constraint if independent writers also need a limit.
+
+### Mapped enums
+
+Declare variants once and use them in typed reads and writes. [Dispatch](../examples/dispatch/src/store.rs) declares `Priority` and `TicketStatus` separately. Assigning a priority to a status column fails to compile. The application matches `TicketStatus::InProgress` internally and keeps the public label `doing` for PostgreSQL, JSON and framed history.
+
+```rust
+pub mod deliveries {
+    use pack_db::{db_enum, model, BuildError, Id, Update};
+
+    db_enum! {
+        pub enum Stage {
+            Waiting => "waiting",
+            OnHold => "owner's hold",
+        }
+    }
+
+    db_enum! {
+        pub enum Service: i64 {
+            Economy => -2,
+            Standard => 0,
+            Express => 90,
+        }
+    }
+
+    model! {
+        pub struct Delivery("deliveries") {
+            #[generated]
+            pub id: Id,
+            pub stage: Stage,
+            pub service: Option<Service> => "service_code",
+        }
+    }
+
+    pub fn hold(id: Id) -> Result<Update<Delivery>, BuildError> {
+        Delivery::update(Delivery::id()?, &id)?
+            .filter(Delivery::stage()?, &Stage::Waiting)?
+            .set(Delivery::stage()?, &Stage::OnHold)?
+            .set(Delivery::service()?, &Service::Economy)
+    }
+}
+```
+
+| Operation | Text label | Integer code |
+| --- | --- | --- |
+| List variants | `Stage::VALUES` | `Service::VALUES` |
+| List corresponding stored values | `Stage::LABELS` | `Service::CODES` |
+| Read a value | `Stage::from_label("waiting")` | `Service::from_i64(-2)` |
+| Get the stored representation | `Stage::OnHold.as_str()` | `Service::Economy.as_i64()` |
+| Validate external bytes | `Delivery::stage()?.cast(b"waiting")` | `Delivery::service()?.cast(b"-2")` |
+
+- Duplicate label literals, empty string literals and repeated integer codes fail to compile. The model checks resolved labels for blank, invalid, oversized or equivalent values before building a column or table and reports `BuildError::InvalidFieldType`.
+- Assign every mapping explicitly. Reordering variants preserves stored values. Labels are distinct, case-sensitive, nonblank printable ASCII up to 8,192 bytes. Integer codes are distinct signed 64-bit values. Unknown values return `None` from the direct lookup helpers. Column casts report field errors, including the usual length and text checks before membership. Only a missing optional value becomes `None` in a loaded record.
+- Use PostgreSQL `text` with a check constraint, an existing [native enum](https://www.postgresql.org/docs/16/datatype-enum.html) or `bigint` for the corresponding representation. Native enum labels have a separate server length limit and database-defined order. A typed query binds the stored label or code. The database determines sort order. No ordering trait is generated for the Rust enum.
+- For a new table, preview a checked text column with `schema::Text::new().one_of(Stage::LABELS)`. Freeze the actual label list in a recorded migration. Updating a live enum declaration must never change an installed migration. Before a new value can appear in stored rows or server defaults, update every reader that may see it.
+- Run `scripts/showcase fields` for the [parcel desk](../crates/db/examples/fields.rs). It binds a native enum containing an apostrophe, an optional signed code and a custom room number. An older reader rejects an unfamiliar label. A returned default with that label rolls back the write, as [independent SQL](../scripts/test-fields) verifies.
+
+### Custom fields
+
+Give an application value a private representation and implement `CastValue`, `BindValue` and `PartialEq`. Opt into `model!` with `CustomField`. The model can then declare the type by its imported name, including `Option<T>`. The [Notes application](../examples/notes/src/model.rs) stores a `NoteBody` in both a note and each of its revisions. Its HTTP input permits only that field.
+
+For example, a parcel desk accepts room numbers like `#7` but stores a positive integer. The database must return `7`. Accepting a form value from the database could hide a broken query.
+
+```rust
+pub mod parcels {
+    use pack_db::{model, BindValue, CastValue, CustomField, FieldCode, Id};
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Room(Id);
+
+    impl CastValue for Room {
+        fn cast_bytes(input: &[u8]) -> Result<Self, FieldCode> {
+            let digits = input.strip_prefix(b"#").ok_or(FieldCode::InvalidValue)?;
+            Self::decode_bytes(digits)
+        }
+
+        fn decode_bytes(stored: &[u8]) -> Result<Self, FieldCode> {
+            Id::cast_bytes(stored).map(Self)
+        }
+    }
+
+    impl BindValue for Room {
+        fn to_bind_bytes(&self) -> Vec<u8> {
+            self.0.to_bind_bytes()
+        }
+    }
+
+    impl CustomField for Room {}
+
+    model! {
+        pub struct Parcel("parcels") {
+            #[generated]
+            pub id: Id,
+            pub room: Option<Room> => "room_number",
+        }
+    }
+}
+```
+
+- `Parcel::room()?.cast(b"#7")` and `cast!` process external input. Records, projections and `Row::custom::<Room>(index)` use `decode_bytes`, which defaults to `cast_bytes`. SQL NULL bypasses decoding only on optional fields.
+- Return a single unquoted text parameter from `to_bind_bytes`. The PostgreSQL adapter accepts up to 8,192 bytes without a zero byte. Keep raw SQL out of this method. Existing columns need a compatible database type and constraints.
+- Make every stored value round-trip to an equal Rust value. Tracked edits compare `PartialEq` before writing. Filters use the database's equality, ordering and collation. Choose those rules together, especially before using an ordered type in a composite cursor. The library cannot prove their agreement.
+- Model rules run after casting and decoding, and on assignments. Use a checked constructor so even values built for queries satisfy the underlying type's invariants.
 
 ### Generated and insert-only fields
 
@@ -321,8 +587,8 @@ Build a condition on a typed column. Combine conditions with `and`, `or` and `ne
 ```text
 let priority = Ticket::priority()?;
 let status = Ticket::status()?;
-let active = priority.eq(&high).or(status.eq(&doing))?;
-let focus = active.and(status.eq(&done).negate())?;
+let active = priority.eq(&Priority::High).or(status.eq(&TicketStatus::InProgress))?;
+let focus = active.and(status.eq(&TicketStatus::Done).negate())?;
 query.filter(focus)?;
 ```
 

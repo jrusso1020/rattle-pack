@@ -18,6 +18,8 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 Notes and Dispatch use one database dependency for typed models, [generated and insert-only fields](database.md#generated-and-insert-only-fields), [UUIDs](database.md#uuid-keys-and-relationships), [UTC timestamps](database.md#utc-timestamps), [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [schema definitions and versioned migrations](database.md#schema-migrations).
 
+[Notes](../examples/notes/src/model.rs) shares a [custom body type](database.md#custom-fields) across current notes and revisions. [Dispatch](../examples/dispatch/src/store.rs) uses [mapped enums](database.md#mapped-enums) for ticket status and priority. Run `scripts/showcase fields` for a standalone example of both patterns and [PostgreSQL arrays](database.md#postgresql-arrays).
+
 Use the [example index](../README.md#building-a-database-backed-service) to run a single scenario, from a [loan form](../crates/db/examples/models.rs) with reusable [field rules](database.md#field-rules) to [concurrent schedule changes](../crates/db/examples/isolation.rs) under three [isolation levels](database.md#transaction-isolation).
 
 The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and release gates. SQLite follows the PostgreSQL release, then MySQL.
@@ -26,7 +28,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Map an application enum to stored labels. Verify typed filters, writes, projections and rejection of unknown database values in Dispatch. |
+| P1 | Extend [the data layer](database.md) | Add typed JSONB fields. Verify bound containment and key queries, round trips and distinct SQL NULL and JSON null values. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

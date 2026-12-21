@@ -34,7 +34,7 @@ impl Decimal {
     }
 
     // Only discard zeros that do not change the numeric value.
-    fn parts(&self) -> (bool, &str, &str) {
+    pub(super) fn parts(&self) -> (bool, &str, &str) {
         let magnitude = self.0.strip_prefix('-').unwrap_or(&self.0);
         let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
         let whole = whole.trim_start_matches('0');
@@ -59,6 +59,30 @@ impl PartialEq for Decimal {
 }
 
 impl Eq for Decimal {}
+
+impl Ord for Decimal {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let (neg, whole, fraction) = self.parts();
+        let (other_neg, right, tail) = other.parts();
+        if neg != other_neg {
+            return other_neg.cmp(&neg);
+        }
+        // Leading integer and trailing fractional zeros are already stripped.
+        // A longer fraction with an equal prefix must add a nonzero digit.
+        let magnitude = (whole.len(), whole, fraction).cmp(&(right.len(), right, tail));
+        if neg {
+            magnitude.reverse()
+        } else {
+            magnitude
+        }
+    }
+}
+
+impl PartialOrd for Decimal {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl CastValue for Decimal {
     fn cast_bytes(bytes: &[u8]) -> Result<Self, FieldCode> {

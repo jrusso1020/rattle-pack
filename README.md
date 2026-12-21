@@ -54,12 +54,13 @@ Add [pack_db](crates/db) as the only database dependency. Declare [a typed model
 | Database task | Run from the repository root |
 | --- | --- |
 | [Validate a loan form](crates/db/examples/models.rs) offline | `cargo run --offline --example models` |
+| [Receive a parcel](crates/db/examples/fields.rs) with [mapped enums](docs/database.md#mapped-enums), [custom fields](docs/database.md#custom-fields), a [route grid](docs/database.md#postgresql-arrays) and [JSONB instructions](docs/database.md#jsonb-documents) | `scripts/showcase fields` |
 | [Upgrade a schema](docs/database.md#schema-migrations), recover from failed DDL, [link records by UUID](docs/database.md#uuid-keys-and-relationships) and [store cover bytes](docs/database.md#binary-fields) | `scripts/showcase migrations` |
 | [Join related records](crates/db/examples/lending.rs), [share books across shelves](docs/database.md#mixing-uuid-and-integer-keys) and reject a stale deletion | `scripts/showcase lending` |
 | [Save a playlist and its tracks](crates/db/examples/nested.rs) or [edit album credits by UUID](docs/database.md#nested-writes-with-uuid-keys) in one transaction | `scripts/showcase nested` |
 | [Import and audit inventory](crates/db/examples/bulk.rs) in resumable batches with [automatic timestamps](docs/database.md#automatic-timestamps) | `scripts/showcase bulk` |
 | [Update prices under contention](crates/db/examples/upserts.rs) and [rank suppliers or pick the cheapest quote per SKU](docs/database.md#grouped-reports) | `scripts/showcase upserts` |
-| [Set local room hours and recover from a booking conflict](crates/db/examples/constraints.rs) | `scripts/showcase constraints` |
+| [Set room hours](crates/db/examples/constraints.rs) and [prevent overlapping reservations](docs/database.md#postgresql-ranges) | `scripts/showcase constraints` |
 | [Claim jobs from competing workers](crates/db/examples/locks.rs) with row locks and timeouts | `scripts/showcase locks` |
 | [Keep a responder on call](crates/db/examples/isolation.rs) when two people try to sign off at once | `scripts/showcase isolation` |
 | [Edit a note](examples/notes/src/model.rs) and save its revision together | `scripts/showcase notes` |

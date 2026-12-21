@@ -92,8 +92,40 @@ impl From<Uuid> for Kind {
     }
 }
 
+/// Built-in PostgreSQL range types, named by their element type.
+#[derive(Clone, Copy)]
+pub enum RangeType {
+    Integer,
+    BigInt,
+    Decimal,
+    Date,
+    LocalTimestamp,
+    Timestamp,
+}
+
+/// Supported scalar types for a PostgreSQL array column.
+#[derive(Clone, Copy)]
+pub enum ArrayType {
+    BigInt,
+    Text,
+    Boolean,
+    Decimal,
+    Jsonb,
+    Uuid,
+    Binary,
+    Date,
+    Time,
+    LocalTimestamp,
+    Timestamp,
+}
+
 #[derive(Clone, Copy)]
 pub enum Kind {
+    /// One or more dimensions of the same scalar type.
+    Array(ArrayType),
+    Range(RangeType),
+    /// A PostgreSQL JSONB document or scalar.
+    Jsonb,
     /// Generated positive bigint primary key.
     Identity,
     BigInt(BigInt),

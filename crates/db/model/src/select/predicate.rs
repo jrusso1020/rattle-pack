@@ -1,4 +1,7 @@
 //! Nonempty, model-specific expressions for SELECT.
+use super::super::{
+    schema::RangeType, ArrayElement, FieldCode, Jsonb, PgArray, PgRange, RangeElement,
+};
 use super::{
     quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
     MAX_FILTERS,
@@ -16,6 +19,15 @@ enum Operator {
     In,
     AnyId,
     AnyUuid,
+    Contains,
+    ContainedBy,
+    Overlaps,
+    Adjacent,
+    RangePoint(RangeType),
+    HasKey,
+    HasAnyKey,
+    HasAllKeys,
+    JsonPathEqual,
 }
 
 #[derive(Clone)]
@@ -99,6 +111,100 @@ impl<M: Model, T: BindValue> Column<M, T> {
             Operator::In,
             values.iter().map(BindValue::to_bind_bytes).collect(),
         ))
+    }
+}
+
+// PostgreSQL resolves #> paths and key lists as text[]. Array quoting also
+// preserves names such as "NULL", empty strings and embedded commas.
+fn json_keys(keys: &[&str]) -> Result<Vec<u8>, FieldCode> {
+    let mut budget = 8192_usize;
+    for key in keys {
+        budget = budget
+            .checked_sub(key.len().max(1) + 1)
+            .ok_or(FieldCode::TooLong)?;
+    }
+    let values = keys.iter().map(|key| (*key).to_owned()).collect();
+    Ok(PgArray::<String>::from_values(values)?.to_bind_bytes())
+}
+
+impl<M: Model> Column<M, Jsonb> {
+    /// PostgreSQL JSONB containment (@>).
+    pub fn contains(&self, value: &Jsonb) -> Predicate<M> {
+        self.test(Operator::Contains, vec![value.to_bind_bytes()])
+    }
+
+    /// PostgreSQL JSONB reverse containment (<@).
+    pub fn contained_by(&self, value: &Jsonb) -> Predicate<M> {
+        self.test(Operator::ContainedBy, vec![value.to_bind_bytes()])
+    }
+
+    /// Test for a top-level object key or string in an array.
+    pub fn has_key(&self, key: &str) -> Result<Predicate<M>, FieldCode> {
+        super::super::jsonb::check_string(key)?;
+        Ok(self.test(Operator::HasKey, vec![key.as_bytes().to_vec()]))
+    }
+
+    /// True when any supplied key exists at the top level.
+    pub fn has_any_key(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
+        Ok(self.test(Operator::HasAnyKey, vec![json_keys(keys)?]))
+    }
+
+    /// True when all supplied keys exist at the top level.
+    pub fn has_all_keys(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
+        Ok(self.test(Operator::HasAllKeys, vec![json_keys(keys)?]))
+    }
+
+    /// Compare a nested JSONB value. PostgreSQL interprets numeric segments
+    /// inside arrays as zero-based indexes. Missing paths do not equal JSON null.
+    pub fn path_eq(&self, path: &[&str], value: &Jsonb) -> Result<Predicate<M>, FieldCode> {
+        Ok(self.test(
+            Operator::JsonPathEqual,
+            vec![json_keys(path)?, value.to_bind_bytes()],
+        ))
+    }
+}
+
+impl<M: Model, T: RangeElement> Column<M, PgRange<T>> {
+    /// PostgreSQL @> tests whether the column contains a point.
+    pub fn contains_value(&self, point: &T) -> Predicate<M> {
+        self.test(Operator::RangePoint(T::TYPE), vec![point.to_bind_bytes()])
+    }
+
+    /// True when the entire supplied range is inside the column.
+    pub fn contains(&self, other: &PgRange<T>) -> Predicate<M> {
+        self.test(Operator::Contains, vec![other.to_bind_bytes()])
+    }
+
+    /// True when the supplied range contains the column.
+    pub fn contained_by(&self, other: &PgRange<T>) -> Predicate<M> {
+        self.test(Operator::ContainedBy, vec![other.to_bind_bytes()])
+    }
+
+    /// True when the ranges share at least one point.
+    pub fn overlaps(&self, other: &PgRange<T>) -> Predicate<M> {
+        self.test(Operator::Overlaps, vec![other.to_bind_bytes()])
+    }
+
+    /// True when the ranges touch without overlapping.
+    pub fn adjacent(&self, other: &PgRange<T>) -> Predicate<M> {
+        self.test(Operator::Adjacent, vec![other.to_bind_bytes()])
+    }
+}
+
+impl<M: Model, T: ArrayElement> Column<M, PgArray<T>> {
+    /// PostgreSQL @> tests membership of all requested elements, ignoring duplicates.
+    pub fn contains(&self, values: &PgArray<T>) -> Predicate<M> {
+        self.test(Operator::Contains, vec![values.to_bind_bytes()])
+    }
+
+    /// PostgreSQL <@ tests whether the column is contained in the supplied array.
+    pub fn contained_by(&self, values: &PgArray<T>) -> Predicate<M> {
+        self.test(Operator::ContainedBy, vec![values.to_bind_bytes()])
+    }
+
+    /// PostgreSQL && tests whether the arrays have any element in common.
+    pub fn overlaps(&self, values: &PgArray<T>) -> Predicate<M> {
+        self.test(Operator::Overlaps, vec![values.to_bind_bytes()])
     }
 }
 
@@ -234,17 +340,39 @@ impl Expression {
                     Operator::Greater => b" > ",
                     Operator::Less => b" < ",
                     Operator::In => b" IN (",
+                    Operator::Contains | Operator::RangePoint(_) => b" @> ",
+                    Operator::Adjacent => b" -|- ",
+                    Operator::ContainedBy => b" <@ ",
+                    Operator::Overlaps => b" && ",
+                    Operator::HasKey => b" ? ",
+                    Operator::HasAnyKey => b" ?| ",
+                    Operator::HasAllKeys => b" ?& ",
+                    Operator::JsonPathEqual => b" #> ",
                     Operator::AnyId | Operator::AnyUuid => b" = ANY(",
                 });
                 for slot in 0..*slots {
                     if slot != 0 {
-                        sql.extend_from_slice(b", ");
+                        sql.extend_from_slice(if matches!(op, Operator::JsonPathEqual) {
+                            b"::text[] = "
+                        } else {
+                            b", "
+                        });
                     }
                     verified::append_placeholder(sql, sqlite, *number);
                     *number += 1;
                 }
                 match op {
                     Operator::In => sql.push(b')'),
+                    // Without a scalar cast PostgreSQL infers a range on both sides of @>.
+                    Operator::RangePoint(element) => sql.extend_from_slice(match element {
+                        RangeType::Integer => b"::integer",
+                        RangeType::BigInt => b"::bigint",
+                        RangeType::Decimal => b"::numeric",
+                        RangeType::Date => b"::date",
+                        RangeType::LocalTimestamp => b"::timestamp",
+                        RangeType::Timestamp => b"::timestamptz",
+                    }),
+                    Operator::JsonPathEqual => sql.extend_from_slice(b"::jsonb"),
                     Operator::AnyUuid => sql.extend_from_slice(b"::uuid[])"),
                     Operator::AnyId => sql.extend_from_slice(b"::bigint[])"),
                     Operator::Like | Operator::ILike => sql.extend_from_slice(b" ESCAPE '!'"),

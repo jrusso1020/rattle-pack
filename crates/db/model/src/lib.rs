@@ -3,6 +3,8 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod array;
+pub use array::{ArrayElement, PgArray};
 mod association;
 mod binary;
 pub use binary::Binary;
@@ -12,11 +14,21 @@ pub use changeset::{CastValue, Params};
 mod decimal;
 pub use decimal::Decimal;
 mod declaration;
+#[doc(hidden)]
+pub use declaration::ReadField;
+mod enumeration;
+mod jsonb;
+pub use crate::declare_db_enum as db_enum;
 pub use crate::declare_model as model;
+#[doc(hidden)]
+pub use enumeration::label_width;
+pub use jsonb::Jsonb;
 pub mod database;
 pub mod migration;
 pub mod schema;
 pub use migration::Migration;
+mod range;
+pub use range::{PgRange, RangeElement};
 mod select;
 mod timestamp;
 pub use timestamp::{Date, LocalTimestamp, Time, Timestamp};
@@ -52,6 +64,19 @@ fn hex_digit(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Opt an application value into [model!] declarations.
+///
+/// Use [CastValue::cast_bytes] for external input and [CastValue::decode_bytes]
+/// for stored text. [BindValue] must encode a value that decodes back to an
+/// equal value. Equality drives tracked edits. Use a private representation
+/// to keep invalid values out of both writes and filters.
+pub trait CustomField: CastValue + BindValue + PartialEq {
+    /// Check application-owned metadata before constructing typed columns.
+    fn valid_declaration() -> bool {
+        true
     }
 }
 
@@ -191,6 +216,17 @@ impl<'a> Row<'a> {
 
     pub fn required(&self, column: usize) -> Result<&'a [u8], RowError> {
         self.optional(column)?.ok_or(RowError::Null { column })
+    }
+
+    /// Decode a rectangular PostgreSQL array from its stored representation.
+    pub fn array<T: ArrayElement>(&self, column: usize) -> Result<PgArray<T>, RowError> {
+        PgArray::decode_bytes(self.required(column)?)
+            .map_err(|code| RowError::Invalid { column, code })
+    }
+
+    /// Decode a required application field using its database representation.
+    pub fn custom<T: CustomField>(&self, column: usize) -> Result<T, RowError> {
+        T::decode_bytes(self.required(column)?).map_err(|code| RowError::Invalid { column, code })
     }
 
     pub fn id(&self, column: usize) -> Result<Id, RowError> {

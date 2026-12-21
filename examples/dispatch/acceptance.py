@@ -118,6 +118,12 @@ def tour():
     errors = reject(400, BOARD, {"title": " ", "priority": "oops"})
     assert errors == {"errors": [{"field": "title", "code": "blank"},
                                   {"field": "priority", "code": "invalid_value"}]}
+    for label, code in [("", "required"), (" ", "blank"), ("HIGH", "invalid_value"),
+                        ("urgent!", "too_long"), ("hi\n", "invalid_text")]:
+        assert reject(400, BOARD, {"title": "bad", "priority": label}) == {
+            "errors": [{"field": "priority", "code": code}]}
+    assert reject(400, FIRST + "/move", {"status": "Doing", "version": 3}) == {
+        "errors": [{"field": "status", "code": "invalid_value"}]}
     reject(400, BOARD, {"title": "bad", "priority": "high", "id": 4})
     reject(400, BOARD, {"title": "x" * 129, "priority": "high"})
     reject(400, BOARD, {"title": "line\nbreak", "priority": "high"})

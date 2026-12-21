@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Confirm exact persisted values independently of the model decoder.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase fields; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/fields"
+docker exec "$client" /tmp/fields
+verified=$(sql -At <<'SQL'
+SELECT count(*) = 2
+   AND count(*) FILTER (WHERE room_number = 7 AND stage = 'owner''s hold' AND service_code = -2) = 1
+   AND count(*) FILTER (WHERE room_number = 9 AND stage = 'rerouted' AND service_code IS NULL) = 1
+FROM public.parcels;
+SQL
+)
+[[ $verified == t ]] || { echo 'Unexpected room, stage or service after rollback.' >&2; exit 1; }
+echo 'Independent SQL confirmed the original parcel, the edited parcel and no room 8 insert.'
+route=$(sql -At <<'SQL'
+SELECT labels = ARRAY[NULL,'NULL','','café, 2','A' || chr(34) || 'B' || chr(92) || 'C']
+   AND stages = ARRAY['waiting','owner''s hold']
+   AND array_dims(room_grid) = '[0:1][-1:0]'
+   AND room_grid[0][-1] = 7 AND room_grid[0][0] IS NULL
+   AND room_grid[1][-1] = 8 AND room_grid[1][0] = 9
+   AND details = jsonb_build_object(
+       'stops', jsonb_build_array(jsonb_build_object('room',7,'signed',NULL)),
+       'driver''s ' || chr(36) || '1', 'Café 🚲', 'tracking', 9007199254740993)
+FROM public.routes;
+SQL
+)
+[[ $route == t ]] || { echo 'Unexpected route details or array subscripts after rollback.' >&2; exit 1; }
+echo 'Independent SQL confirmed the route document, stages, labels and every room subscript after rollback.'

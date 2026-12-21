@@ -32,12 +32,12 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] [UUID fields](database.md#uuid-keys-and-relationships), typed bindings, nullable values, canonical output and malformed input. [Model tests](../crates/db/src/projection_tests.rs), [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch).
 - [x] Assigned and generated UUID primary keys with typed foreign keys, ordered scans and duplicate handling. [Book migrations](../crates/db/examples/migrations.rs) and [PostgreSQL checks](../scripts/test-migrations).
 - [x] [Dates, times and local timestamps](database.md#calendar-dates-and-local-times) preserve local readings at microsecond precision. [Room hours](../crates/db/examples/constraints.rs) and [independent SQL](../scripts/test-constraints) check two session time zones and a rejected edit.
-- [ ] Arrays with element types, empty arrays, NULL elements, escaping and bounds.
-- [ ] JSONB with typed input, round trips, query operators and distinct SQL and JSON nulls.
+- [x] [Typed arrays](database.md#postgresql-arrays) with nullable columns and elements, empty arrays, escaping, rectangular bounds and containment queries. [Routes](../crates/db/examples/fields.rs) and [independent SQL](../scripts/test-fields) check text, mapped labels and a room grid. [Decoder tests](../crates/db/src/projection_tests.rs) cover malformed inputs.
+- [x] [JSONB fields](database.md#jsonb-documents), exact numbers, containment, top-level keys and path equality. [Route instructions](../crates/db/examples/fields.rs) distinguish missing keys, JSON null and SQL NULL. [Codec and query tests](../crates/db/src/jsonb_tests.rs) and [independent SQL](../scripts/test-fields).
 - [x] [Bounded binary fields](database.md#binary-fields) distinguish NULL, empty data and arbitrary bytes. The [book cover upgrade](../crates/db/examples/migrations.rs) and [independent SQL](../scripts/test-migrations) verify all 4,095 bytes and reject a larger direct write.
-- [ ] Enums with mapped labels and failure on unknown database values.
+- [x] [Mapped enums](database.md#mapped-enums) with explicit labels or signed codes. [Dispatch](../examples/dispatch/src/store.rs) keeps status and priority distinct. The [parcel example](../crates/db/examples/fields.rs) rejects a new native enum label and rolls back a write when the server returns it.
 - [ ] Ranges with inclusive, exclusive, empty and unbounded endpoints.
-- [ ] Custom types with shared casting, binding, decoding and comparison rules.
+- [x] [Custom fields](database.md#custom-fields) with separate external and database decoding, binding and comparison. [Notes](../examples/notes/src/model.rs) shares a validated body across revisions. [Model tests](../crates/db/src/projection_tests.rs) check casts, reads, filters and changes.
 
 ### Writes and validation
 - [x] Typed single-row inserts and scoped updates with bound values, NULL, defaults and model-ordered RETURNING. [Standalone consumer](../crates/db/examples/migrations.rs) and [independent SQL checks](../scripts/test-migrations).

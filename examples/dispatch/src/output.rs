@@ -1,11 +1,11 @@
 //! Responses are built from validated printable ASCII, fixed labels and numbers.
 use crate::store::{Activity, Entry, Project, Ticket};
-use pack_db::{ConstraintKind, FieldCode, FieldError, Text};
+use pack_db::{ConstraintKind, FieldCode, FieldError};
 use pack_frame::encode;
 
-fn quote(text: &Text) -> String {
+fn quote(bytes: &[u8]) -> String {
     let mut result = String::from("\"");
-    for &byte in text.as_bytes() {
+    for &byte in bytes {
         if byte == b'"' || byte == b'\\' {
             result.push('\\');
         }
@@ -24,7 +24,7 @@ impl Json for Project {
         format!(
             "{{\"id\":{},\"name\":{}}}",
             self.id.get(),
-            quote(&self.name)
+            quote(self.name.as_bytes())
         )
     }
 }
@@ -32,7 +32,14 @@ impl Json for Project {
 impl Json for Ticket {
     fn json(&self) -> String {
         format!("{{\"id\":{},\"project_id\":{},\"title\":{},\"priority\":{},\"status\":{},\"version\":{},\"public_id\":\"{}\"}}",
-            self.id.get(), self.project.get(), quote(&self.title), quote(&self.priority), quote(&self.status), self.version.get(), self.public_id)
+            self.id.get(),
+            self.project.get(),
+            quote(self.title.as_bytes()),
+            quote(self.priority.as_str().as_bytes()),
+            quote(self.status.as_str().as_bytes()),
+            self.version.get(),
+            self.public_id
+        )
     }
 }
 
@@ -46,7 +53,7 @@ impl Json for Activity {
             "{{\"ticket_id\":{},\"version\":{},\"status\":{},\"occurred_at\":{time}}}",
             self.ticket.get(),
             self.version.get(),
-            quote(&self.status)
+            quote(self.status.as_str().as_bytes())
         )
     }
 }
