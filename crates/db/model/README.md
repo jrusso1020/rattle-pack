@@ -83,12 +83,22 @@ plus the limit, and eight ordering terms.
 supplies the compatible database adapter. The model crate renders and
 quotes validated identifiers and sends field values separately. It checks the
 projection allowlist but leaves schema correspondence to application code.
+Column descriptors are copyable. Keep the value returned by `nullable`,
+`validate_with` or `read_with` to use the modified configuration.
 `Row::i64` parses canonical signed decimal text. `Row::boolean` recognizes
 `t/f`, `true/false` and `1/0`.
 
 - Declare both directions with `associations!` and the explicit `has_one` or
   `has_many` keyword. A trailing `?` on the foreign key selects `Option<Id>`.
   [Lending](../examples/lending.rs) exercises all three cardinalities.
+- Build [child writes](../../../docs/database.md#writing-through-a-has-many-association)
+  from a declared `has_many`. Use `insert` with a parent or `insert_by_key`
+  with its unique ID. Use `update_by_key` or `delete_by_key` to test both keys.
+- For a [has-one write](../../../docs/database.md#writing-through-a-has-one-association),
+  the unique foreign key identifies the current child. Use `insert`, `update`
+  or `delete` with the parent, or their `_by_key` variants with its ID.
+  Filter by child ID to guard against a replacement. Both association types
+  protect the link against reassignment.
 - Pass a relationship to [`inner_join` or `left_join`](../../../docs/database.md#association-joins)
   for typed pairs. The target implements `Entity` automatically through `model!`.
   Hand-written association constructors now take both typed columns after the
@@ -98,6 +108,25 @@ projection allowlist but leaves schema correspondence to application code.
   leave the query type inferred with `db.all(query)`.
 - `HasOne::preload_many` returns an optional child per parent. Its query
   fetches at most the number of parents plus one to detect multiple matches.
+- Chain [`Select::preload`](../../../docs/database.md#nested-preloads) for
+  filtered collections, [optional children and shared parents](../../../docs/database.md#loading-a-borrower-and-card).
+  The relationship determines the result type. Let the compiler infer it.
+  For callers specifying explicit type parameters, the second parameter of
+  `preload` is now the association type. Each has-many query shares a page.
+  PostgreSQL uses one bound ID array per child query. The SQLite renderer
+  uses individual IN bindings and retains the 15-binding limit.
+- For [siblings](../../../docs/database.md#loading-sibling-associations), chain
+  calls on the same query. `WithRelations` holds one record and the tuple of
+  related results. Handle `FetchError::PreloadBranch` in exhaustive matches.
+- Use [`preload_per_parent`](../../../docs/database.md#per-parent-limits)
+  to rank a filtered child selection within each PostgreSQL parent.
+  Each relationship query can return up to 64 rows. Exhaustive matches should include
+  `BuildError::PreloadOrder` and `PreloadError::ChildLimitExceeded`.
+- Direct `ReadQuery::run` callbacks must now implement `FnMut` because a
+  selection can issue multiple statements. Plain selections and joins still
+  invoke the callback once. Exhaustive matches on `FetchError` should handle
+  `Preload { depth, error }`. Use `?` on selection builders to return a
+  `FetchError::Build` from a read function.
 - `HasMany::preload` scopes a bounded child page to one parent.
   `preload_many` uses a single IN query for a group of distinct parents
   and returns parent-ordered groups. Its limit applies to the full child
@@ -110,9 +139,12 @@ projection allowlist but leaves schema correspondence to application code.
 - `HasMany::through` follows a required key on the join record. Its
   `preload_many` performs at most two queries and shares target rows.
   Link order determines the first occurrence of each target within a group.
+  With a [join entity](../../../docs/database.md#many-to-many-writes), use
+  `attach`, `update_link` and `detach` to write the join row. Back the pair
+  with a unique key. Use `link_key` for a conflict target covering both IDs.
 - Association loads validate every returned key using the model accessors
   supplied at declaration time. `BelongsTo` accepts up to 64 children. Both
-  directions reserve one filter binding per distinct parent, within the
+  directions of the standalone `preload_many` method reserve one filter binding per distinct parent, within the
   query's 15-binding filter budget. The adapter receives an explicit row cap.
 
 Run the [filter and association example](examples/associations.rs) with

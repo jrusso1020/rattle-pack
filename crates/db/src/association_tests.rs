@@ -216,3 +216,1022 @@ fn through_skips_empty_batches_and_rejects_missing_targets() -> Result<(), Build
     ));
     Ok(())
 }
+
+mod eager {
+    use super::*;
+    use crate::{Dialect, FetchError, Order, ReadQuery, RowError};
+
+    model! { struct Loan("loans") { id: Id, holder: Option<Id> => "member_id" } }
+    model! { struct Copy("library", "copies") {
+        id: Id, reader: Id => "reader_id", score: i64 => "pack_rank",
+    } }
+    associations! {
+        has_many Member::copies(id) => Copy::borrower(reader);
+        has_many Copy::events(id) => Reading::copy(title_id);
+        has_many Member::loans(id) => Loan::member(holder?);
+        has_many Loan::events(id) => Reading::loan(title_id);
+    }
+
+    fn v(n: i64) -> Option<Vec<u8>> {
+        Some(n.to_string().into_bytes())
+    }
+
+    fn page() -> PageLimit {
+        PageLimit::new(64).unwrap()
+    }
+
+    #[test]
+    fn filtered_levels_preserve_scope_parent_order_and_empty_groups() -> Result<(), BuildError> {
+        let mut loans = Loan::select(page())?;
+        loans.filter(Loan::id()?.lt(&id(10)).or(Loan::id()?.gt(&id(20)))?)?;
+        loans.order_by(&Loan::id()?, Order::Desc)?;
+        let mut events = Reading::select(page())?;
+        events.gt(&Reading::reader_id()?, &id(3))?;
+        events.order_by(&Reading::reader_id()?, Order::Asc)?;
+        let query = Member::select(page())?
+            .preload(Member::loans()?, loans.preload(Loan::events()?, events));
+        let mut calls = 0;
+        let result = query.run(Dialect::Postgres, |sql, params, cap| {
+            calls += 1;
+            assert_eq!(cap,64);
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(2)],vec![v(3)],vec![v(1)]]),
+                2 => {
+                    let condition = concat!(
+                        r#"WHERE ("id" < $1 OR "id" > $2) AND "member_id" = ANY($3::bigint[]) "#,
+                        r#"ORDER BY "id" DESC LIMIT $4"#,
+                    );
+                    assert!(sql.ends_with(condition), "{sql}");
+                    assert_eq!(params,[b"10".as_slice(),b"20",b"{2,3,1}",b"64"]);
+                    Ok(vec![vec![v(23),v(1)],vec![v(9),v(2)],vec![v(5),v(1)]])
+                }
+                3 => {
+                    let condition = concat!(
+                        r#"WHERE "reader_id" > $1 AND "title_id" = ANY($2::bigint[]) "#,
+                        r#"ORDER BY "reader_id" ASC LIMIT $3"#,
+                    );
+                    assert!(sql.ends_with(condition), "{sql}");
+                    assert_eq!(params,[b"3".as_slice(),b"{9,23,5}",b"64"]);
+                    Ok(vec![vec![v(4),v(5)],vec![v(6),v(9)],vec![v(8),v(5)]])
+                }
+                _ => panic!("unexpected query"),
+            }
+        }).unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].record.id, id(2));
+        assert_eq!(result[0].children[0].record.id, id(9));
+        assert_eq!(result[0].children[0].children[0].reader_id, id(6));
+        assert!(result[1].children.is_empty());
+        assert_eq!(result[2].children[0].record.id, id(23));
+        assert!(result[2].children[0].children.is_empty());
+        let rows = &result[2].children[1].children;
+        assert_eq!(
+            rows.iter().map(|r| r.reader_id).collect::<Vec<_>>(),
+            [id(4), id(8)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn number_of_queries_depends_on_depth_and_empty_levels() -> Result<(), BuildError> {
+        for (parents, loans, expected) in
+            [(0, 0, 1), (5, 0, 2), (1, 1, 3), (15, 15, 3), (64, 64, 3)]
+        {
+            let children = Loan::select(page())?.preload(Loan::events()?, Reading::select(page())?);
+            let query = Member::select(page())?.preload(Member::loans()?, children);
+            let mut calls = 0;
+            let result = query
+                .run(Dialect::Postgres, |_, params, _| {
+                    calls += 1;
+                    if calls > 1 {
+                        assert_eq!(params.len(), 2);
+                    }
+                    match calls {
+                        1 => Ok::<_, ()>((1..=parents).map(|i| vec![v(i)]).collect()),
+                        2 => Ok((1..=loans).map(|i| vec![v(100 + i), v(i)]).collect()),
+                        3 => Ok((1..=loans).map(|i| vec![v(i), v(100 + i)]).collect()),
+                        _ => panic!("extra query"),
+                    }
+                })
+                .unwrap();
+            assert_eq!(calls, expected);
+            assert_eq!(result.len(), parents as usize);
+            for node in result {
+                if loans == 0 {
+                    assert!(node.children.is_empty());
+                } else {
+                    assert_eq!(node.children[0].children[0].reader_id, node.record.id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn eager_reads_stop_at_the_first_invalid_relationship() -> Result<(), BuildError> {
+        for (roots, children, depth, calls_expected, expected) in [
+            (
+                vec![vec![v(1)], vec![v(1)]],
+                vec![],
+                1,
+                1,
+                PreloadError::DuplicateRequestedParent { index: 1 },
+            ),
+            (
+                vec![vec![v(1)]],
+                vec![vec![v(2), None]],
+                1,
+                2,
+                PreloadError::UnexpectedChild { row: 0 },
+            ),
+            (
+                vec![vec![v(1)]],
+                vec![vec![v(2), v(3)]],
+                1,
+                2,
+                PreloadError::UnexpectedChild { row: 0 },
+            ),
+            (
+                vec![vec![v(1)]],
+                vec![vec![v(2), v(1)], vec![v(2), v(1)]],
+                2,
+                2,
+                PreloadError::DuplicateRequestedParent { index: 1 },
+            ),
+        ] {
+            let loans = Loan::select(page())?.preload(Loan::events()?, Reading::select(page())?);
+            let query = Member::select(page())?.preload(Member::loans()?, loans);
+            let mut calls = 0;
+            let failure = query.run(Dialect::Postgres, |_, _, _| {
+                calls += 1;
+                match calls {
+                    1 => Ok::<_, ()>(roots.clone()),
+                    2 => Ok(children.clone()),
+                    _ => panic!("must stop before loading unrelated descendants"),
+                }
+            });
+            assert_eq!(calls, calls_expected);
+            assert_eq!(
+                failure.err(),
+                Some(FetchError::Preload {
+                    depth,
+                    error: Box::new(expected)
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn leaf_failure_discards_all_groups_and_preserves_depth_and_cause() -> Result<(), BuildError> {
+        for (response, error) in [
+            (
+                Ok(vec![vec![v(1), v(3)]]),
+                PreloadError::UnexpectedChild { row: 0 },
+            ),
+            (
+                Ok(vec![vec![v(1)]]),
+                PreloadError::Fetch(FetchError::Decode {
+                    row: 0,
+                    error: RowError::FieldCount {
+                        expected: 2,
+                        actual: 1,
+                    },
+                }),
+            ),
+            (
+                Ok(vec![vec![v(1), v(2)]; 2]),
+                PreloadError::Fetch(FetchError::TooManyRows {
+                    limit: 1,
+                    actual: 2,
+                }),
+            ),
+            (
+                Err("lost"),
+                PreloadError::Fetch(FetchError::Adapter("lost")),
+            ),
+        ] {
+            let loans = Loan::select(page())?.preload(Loan::events()?, Reading::select(one())?);
+            let query = Member::select(page())?.preload(Member::loans()?, loans);
+            let mut calls = 0;
+            let result = query.run(Dialect::Postgres, |_, _, cap| {
+                calls += 1;
+                match calls {
+                    1 => Ok(vec![vec![v(1)]]),
+                    2 => Ok(vec![vec![v(2), v(1)]]),
+                    3 => {
+                        assert_eq!(cap, 1);
+                        response.clone()
+                    }
+                    _ => panic!("unexpected retry"),
+                }
+            });
+            assert_eq!(
+                result.err(),
+                Some(FetchError::Preload {
+                    depth: 2,
+                    error: Box::new(error)
+                })
+            );
+            assert_eq!(calls, 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn association_scope_shares_limits_and_uses_the_driver_dialect() -> Result<(), BuildError> {
+        let key = id(i64::MAX);
+        for (dialect, slots) in [(Dialect::Postgres, 14), (Dialect::Sqlite, 13)] {
+            let mut loans = Loan::select(one())?;
+            loans.where_in(&Loan::id()?, &vec![id(7); slots])?;
+            let q = Member::select(page())?.preload(Member::loans()?, loans);
+            let mut calls = 0;
+            let result = q
+                .run(dialect, |sql, params, cap| {
+                    calls += 1;
+                    if calls == 1 {
+                        return Ok::<_, ()>(vec![vec![v(1)], vec![v(key.get())]]);
+                    }
+                    assert_eq!(params.len(), 16);
+                    assert_eq!(cap, 1);
+                    match dialect {
+                        Dialect::Postgres => {
+                            assert!(sql.ends_with(r#""member_id" = ANY($15::bigint[]) LIMIT $16"#));
+                            assert_eq!(params[14], b"{1,9223372036854775807}");
+                        }
+                        Dialect::Sqlite => {
+                            assert!(sql.ends_with(r#""member_id" IN (?14, ?15) LIMIT ?16"#));
+                            assert_eq!(params[14], b"9223372036854775807");
+                        }
+                    }
+                    Ok(vec![vec![v(7), v(key.get())]])
+                })
+                .unwrap();
+            assert_eq!(calls, 2);
+            assert!(result[0].children.is_empty());
+            assert_eq!(result[1].children[0].id, id(7));
+        }
+        for expected in [BuildError::TooManyBindings, BuildError::TooManyFilters] {
+            let mut loans = Loan::select(one())?;
+            if expected == BuildError::TooManyBindings {
+                loans.where_in(&Loan::id()?, &[key; 15])?;
+            } else {
+                for _ in 0..64 {
+                    loans.is_not_null(&Loan::id()?)?;
+                }
+            }
+            let q = Member::select(page())?.preload(Member::loans()?, loans);
+            let mut calls = 0;
+            let result = q.run(Dialect::Postgres, |_, _, _| {
+                calls += 1;
+                Ok::<_, ()>(vec![vec![v(1)]])
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(
+                result.err(),
+                Some(FetchError::Preload {
+                    depth: 1,
+                    error: Box::new(PreloadError::Build(expected))
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn per_parent_ranks_filtered_rows_then_restores_parent_order() -> Result<(), FetchError<()>> {
+        let copies = Member::copies()?;
+        let mut loans = Copy::select(PageLimit::new(2).unwrap())?;
+        loans.filter(Copy::score()?.gt(&10).or(Copy::score()?.eq(&4))?)?;
+        loans.order_by(&Copy::score()?, Order::Desc)?;
+        let nested = loans.preload_per_parent(
+            Copy::events()?,
+            Reading::select(one())?,
+            Reading::reader_id()?,
+            Order::Desc,
+        )?;
+        let query =
+            Member::select(page())?.preload_per_parent(copies, nested, Copy::id()?, Order::Asc)?;
+        let mut calls = 0;
+        let rows = query.run(Dialect::Postgres, |sql, params, cap| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(2)], vec![v(3)], vec![v(1)]]),
+                2 => {
+                    assert_eq!(cap, 6);
+                    assert_eq!(params, [b"10".as_slice(), b"4", b"{2,3,1}", b"2"]);
+                    assert_eq!(sql, concat!(
+                        r#"SELECT "id", "reader_id", "pack_rank" FROM (SELECT "id", "reader_id", "pack_rank", "#,
+                        r#"ROW_NUMBER() OVER (PARTITION BY "reader_id" ORDER BY "pack_rank" DESC, "id" ASC) AS "pack.rank" "#,
+                        r#"FROM "library"."copies" WHERE ("pack_rank" > $1 OR "pack_rank" = $2) AND "reader_id" = ANY($3::bigint[])) "#,
+                        r#"AS ranked WHERE "pack.rank" <= $4 ORDER BY "reader_id", "pack.rank""#,
+                    ));
+                    Ok(vec![vec![v(5),v(1),v(21)],vec![v(7),v(1),v(21)],vec![v(9),v(2),v(4)]])
+                }
+                3 => {
+                    assert_eq!(cap, 3);
+                    assert_eq!(params, [b"{9,5,7}".as_slice(), b"1"]);
+                    assert!(sql.contains(r#"PARTITION BY "title_id" ORDER BY "reader_id" DESC"#));
+                    Ok(vec![vec![v(31),v(7)],vec![v(42),v(9)]])
+                }
+                _ => panic!("unexpected query"),
+            }
+        })?;
+        assert_eq!(calls, 3);
+        assert_eq!(rows[0].children[0].children[0].reader_id, id(42));
+        assert!(rows[1].children.is_empty());
+        assert_eq!(rows[2].children[0].record.id, id(5));
+        assert!(rows[2].children[0].children.is_empty());
+        assert_eq!(rows[2].children[1].children[0].reader_id, id(31));
+        Ok(())
+    }
+
+    #[test]
+    fn per_parent_fails_before_reading_unsafe_or_excess_descendants() -> Result<(), BuildError> {
+        for (dialect, count, response, cause, expected_calls) in [
+            (
+                Dialect::Sqlite,
+                1,
+                vec![],
+                PreloadError::Build(BuildError::UnsupportedDialect),
+                1,
+            ),
+            (
+                Dialect::Postgres,
+                33,
+                vec![],
+                PreloadError::TooManyParents { max: 32 },
+                1,
+            ),
+            (
+                Dialect::Postgres,
+                2,
+                vec![vec![v(1), v(2)], vec![v(3), v(2)], vec![v(5), v(2)]],
+                PreloadError::ChildLimitExceeded {
+                    parent: 1,
+                    limit: 2,
+                },
+                2,
+            ),
+            (
+                Dialect::Postgres,
+                1,
+                vec![vec![v(9), v(1)]; 3],
+                PreloadError::Fetch(FetchError::TooManyRows {
+                    limit: 2,
+                    actual: 3,
+                }),
+                2,
+            ),
+            (
+                Dialect::Postgres,
+                1,
+                vec![vec![v(9), v(7)]],
+                PreloadError::UnexpectedChild { row: 0 },
+                2,
+            ),
+        ] {
+            let loans = Loan::select(PageLimit::new(2).unwrap())?
+                .preload(Loan::events()?, Reading::select(page())?);
+            let query = Member::select(page())?.preload_per_parent(
+                Member::loans()?,
+                loans,
+                Loan::id()?,
+                Order::Desc,
+            )?;
+            let mut calls = 0;
+            let result = query.run(dialect, |_, _, _| {
+                calls += 1;
+                match calls {
+                    1 => Ok::<_, ()>((1..=count).map(|n| vec![v(n)]).collect()),
+                    2 => Ok(response.clone()),
+                    _ => panic!("unexpected descendant query"),
+                }
+            });
+            assert_eq!(calls, expected_calls);
+            assert_eq!(
+                result.err(),
+                Some(FetchError::Preload {
+                    depth: 1,
+                    error: Box::new(cause)
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn per_parent_budget_uses_actual_rows_and_preserves_all_filter_slots(
+    ) -> Result<(), FetchError<()>> {
+        for parents in [0, 1, 32] {
+            let mut loans = Loan::select(PageLimit::new(2).unwrap())?;
+            loans.where_in(&Loan::id()?, &(1..=14).map(id).collect::<Vec<_>>())?;
+            let query = Member::select(page())?.preload_per_parent(
+                Member::loans()?,
+                loans,
+                Loan::id()?,
+                Order::Asc,
+            )?;
+            let mut calls = 0;
+            let rows = query.run(Dialect::Postgres, |sql, params, cap| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok::<_, ()>((1..=parents).map(|n| vec![v(n)]).collect());
+                }
+                assert_eq!(cap, parents as usize * 2);
+                assert_eq!(params.len(), 16);
+                assert_eq!(params[15], b"2");
+                assert!(sql.contains(r#"ANY($15::bigint[])) AS ranked WHERE "pack.rank" <= $16"#));
+                Ok((1..=parents)
+                    .flat_map(|p| [vec![v(2), v(p)], vec![v(3), v(p)]])
+                    .collect())
+            })?;
+            assert_eq!(calls, if parents == 0 { 1 } else { 2 });
+            assert_eq!(rows.len(), parents as usize);
+            assert!(rows.iter().all(|r| r.children.len() == 2));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn per_parent_and_shared_pages_compose_in_both_directions() -> Result<(), FetchError<()>> {
+        for rank_loans in [true, false] {
+            let events = Reading::select(one())?;
+            let loans = Loan::select(one())?;
+            let readers = Member::select(page())?;
+            let query = if rank_loans {
+                let loans = loans.preload(Loan::events()?, events);
+                readers.preload_per_parent(Member::loans()?, loans, Loan::id()?, Order::Desc)?
+            } else {
+                let loans = loans.preload_per_parent(
+                    Loan::events()?,
+                    events,
+                    Reading::reader_id()?,
+                    Order::Asc,
+                )?;
+                readers.preload(Member::loans()?, loans)
+            };
+            let mut calls = 0;
+            let rows = query.run(Dialect::Postgres, |sql, _, cap| {
+                calls += 1;
+                match calls {
+                    1 => Ok::<_, ()>(vec![vec![v(1)], vec![v(2)]]),
+                    2 => {
+                        assert_eq!(sql.contains("ROW_NUMBER"), rank_loans);
+                        assert_eq!(cap, if rank_loans { 2 } else { 1 });
+                        Ok(vec![vec![v(7), v(1)]])
+                    }
+                    3 => {
+                        assert_eq!(sql.contains("ROW_NUMBER"), !rank_loans);
+                        Ok(vec![vec![v(3), v(7)]])
+                    }
+                    _ => panic!("unexpected query"),
+                }
+            })?;
+            assert_eq!(calls, 3);
+            assert_eq!(rows[0].children[0].children[0].reader_id, id(3));
+            assert!(rows[1].children.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn per_parent_requires_a_distinct_non_null_final_key() -> Result<(), BuildError> {
+        let build = |loans, key| {
+            Member::select(page())?.preload_per_parent(Member::loans()?, loans, key, Order::Desc)
+        };
+        let loans = || Loan::select(one());
+        let mut ordered = loans()?;
+        ordered.order_by(&Loan::id()?, Order::Asc)?;
+        assert_eq!(
+            build(ordered, Loan::id()?).err(),
+            Some(BuildError::PreloadOrder)
+        );
+        assert_eq!(
+            build(loans()?, Loan::id()?.nullable()).err(),
+            Some(BuildError::PreloadOrder)
+        );
+        assert_eq!(
+            build(loans()?, crate::Column::new("member_id")?).err(),
+            Some(BuildError::PreloadOrder)
+        );
+        assert_eq!(
+            build(loans()?, crate::Column::new("missing")?).err(),
+            Some(BuildError::UnknownColumn)
+        );
+        let mut full = loans()?;
+        for _ in 0..8 {
+            full.order_by(&Loan::holder()?, Order::Asc)?;
+        }
+        assert_eq!(
+            build(full, Loan::id()?).err(),
+            Some(BuildError::TooManyOrderings)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn self_associations_use_the_immediate_parent_page_at_each_depth() -> Result<(), FetchError<()>>
+    {
+        model! { struct Person("people") { id: Id, manager: Option<Id> => "manager_id" } }
+        associations! { has_many Person::reports(id) => Person::supervisor(manager?); }
+        let leaf = Person::select(page())?;
+        let team = Person::select(page())?.preload(Person::reports()?, leaf);
+        let groups = Person::select(page())?.preload(Person::reports()?, team);
+        let division = Person::select(page())?.preload(Person::reports()?, groups);
+        let mut calls = 0;
+        let rows = division.run(Dialect::Postgres, |_, params, _| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(1), None]]),
+                2 => {
+                    assert_eq!(params[0], b"{1}");
+                    Ok(vec![vec![v(2), v(1)], vec![v(3), v(1)]])
+                }
+                3 => {
+                    assert_eq!(params[0], b"{2,3}");
+                    Ok(vec![vec![v(4), v(3)]])
+                }
+                4 => {
+                    assert_eq!(params[0], b"{4}");
+                    Ok(vec![vec![v(5), v(4)]])
+                }
+                _ => panic!("unexpected query"),
+            }
+        })?;
+        assert_eq!(calls, 4);
+        let managers = &rows[0].children;
+        assert!(managers[0].children.is_empty());
+        assert_eq!(managers[1].children[0].children[0].id, id(5));
+        Ok(())
+    }
+}
+
+mod singular {
+    use super::*;
+    use crate::{Dialect, FetchError, Order, ReadQuery};
+    use std::sync::Arc;
+
+    fn page() -> PageLimit {
+        PageLimit::new(64).unwrap()
+    }
+    fn v(n: i64) -> Option<Vec<u8>> {
+        Some(n.to_string().into_bytes())
+    }
+
+    #[test]
+    fn borrowers_share_their_nested_card_and_keep_empty_slots() -> Result<(), FetchError<()>> {
+        let mut cards = Card::select(one())?;
+        cards.gt(&Card::number()?, &id(4))?;
+        let members = Member::select(one())?.preload(Member::card()?, cards);
+        let books = Book::select(page())?.preload(Book::reader()?, members);
+        let mut calls = 0;
+        let rows = books.run(Dialect::Postgres, |sql, params, cap| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(8)], vec![None], vec![v(9)], vec![v(8)]]),
+                2 => {
+                    assert_eq!(params, [b"{8,9}".as_slice(), b"3"]);
+                    assert_eq!(cap, 3);
+                    assert!(sql.ends_with(r#"WHERE "id" = ANY($1::bigint[]) LIMIT $2"#));
+                    Ok(vec![vec![v(9)], vec![v(8)]])
+                }
+                3 => {
+                    assert_eq!(params, [b"4".as_slice(), b"{9,8}", b"3"]);
+                    assert!(sql.ends_with(
+                        r#"WHERE "number" > $1 AND "member_id" = ANY($2::bigint[]) LIMIT $3"#
+                    ));
+                    Ok(vec![vec![v(8), v(5)]])
+                }
+                _ => panic!("unexpected query"),
+            }
+        })?;
+        assert_eq!(calls, 3);
+        let first = rows[0].parent.as_ref().unwrap();
+        assert_eq!(first.record.id, id(8));
+        assert_eq!(first.child.as_ref().unwrap().number, id(5));
+        assert!(rows[1].parent.is_none());
+        assert!(rows[2].parent.as_ref().unwrap().child.is_none());
+        assert!(Arc::ptr_eq(first, rows[3].parent.as_ref().unwrap()));
+        Ok(())
+    }
+
+    #[test]
+    fn one_then_required_parent_then_many_only_follow_present_rows() -> Result<(), FetchError<()>> {
+        let members = Member::select(one())?.preload(Member::books()?, Book::select(page())?);
+        let cards = Card::select(one())?.preload(Card::member()?, members);
+        let readers = Member::select(page())?.preload(Member::card()?, cards);
+        let mut calls = 0;
+        let rows = readers.run(Dialect::Postgres, |_, params, _| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(3)], vec![v(1)], vec![v(2)]]),
+                2 => Ok(vec![vec![v(2), v(7)], vec![v(3), v(8)]]),
+                3 => {
+                    assert_eq!(params[0], b"{3,2}");
+                    Ok(vec![vec![v(2)], vec![v(3)]])
+                }
+                4 => {
+                    assert_eq!(params[0], b"{2,3}");
+                    Ok(vec![vec![v(3)]])
+                }
+                _ => panic!("unexpected query"),
+            }
+        })?;
+        assert_eq!(calls, 4);
+        assert_eq!(rows[0].child.as_ref().unwrap().parent.children.len(), 1);
+        assert!(rows[1].child.is_none());
+        assert!(rows[2].child.as_ref().unwrap().parent.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn touches_no_deeper_tables_for_empty_edges() -> Result<(), FetchError<()>> {
+        let mut calls = 0;
+        let members = Member::select(one())?.preload(Member::card()?, Card::select(one())?);
+        let books = Book::select(page())?.preload(Book::reader()?, members);
+        let rows = books.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![vec![None]; 4])
+        })?;
+        assert_eq!(calls, 1);
+        assert!(rows.iter().all(|row| row.parent.is_none()));
+        let cards = Card::select(one())?.preload(Card::member()?, Member::select(one())?);
+        let readers = Member::select(page())?.preload(Member::card()?, cards);
+        let mut calls = 0;
+        let rows = readers.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(if calls == 1 { vec![vec![v(7)]] } else { vec![] })
+        })?;
+        assert_eq!(calls, 2);
+        assert!(rows[0].child.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn present_keys_must_resolve_to_exactly_one_parent_before_the_next_level(
+    ) -> Result<(), BuildError> {
+        for (response, cause) in [
+            (vec![], PreloadError::MissingParent { child: 1 }),
+            (vec![vec![v(7)]], PreloadError::UnexpectedParent { row: 0 }),
+            (
+                vec![vec![v(3)]; 2],
+                PreloadError::DuplicateReturnedParent { row: 1 },
+            ),
+            (
+                vec![vec![v(3)]; 3],
+                PreloadError::Fetch(FetchError::TooManyRows {
+                    limit: 2,
+                    actual: 3,
+                }),
+            ),
+        ] {
+            let mut members = Member::select(one())?;
+            members.gt(&Member::id()?, &id(2))?;
+            let members = members.preload(Member::card()?, Card::select(one())?);
+            let books = Book::select(page())?.preload(Book::reader()?, members);
+            let mut calls = 0;
+            let result = books.run(Dialect::Postgres, |sql, params, cap| {
+                calls += 1;
+                match calls {
+                    1 => Ok::<_, ()>(vec![vec![None], vec![v(3)], vec![v(3)]]),
+                    2 => {
+                        assert_eq!(cap, 2);
+                        assert!(sql
+                            .ends_with(r#"WHERE "id" > $1 AND "id" = ANY($2::bigint[]) LIMIT $3"#));
+                        assert_eq!(params, [b"2".as_slice(), b"{3}", b"2"]);
+                        Ok(response.clone())
+                    }
+                    _ => panic!("parent lookup failed"),
+                }
+            });
+            assert_eq!(
+                result.err(),
+                Some(FetchError::Preload {
+                    depth: 1,
+                    error: Box::new(cause)
+                })
+            );
+            assert_eq!(calls, 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_grandchild_is_reported_at_its_depth() -> Result<(), BuildError> {
+        for (response, cause) in [
+            (
+                Ok(vec![vec![v(9), v(3)]]),
+                PreloadError::UnexpectedChild { row: 0 },
+            ),
+            (
+                Ok(vec![vec![v(4), v(1)], vec![v(4), v(2)]]),
+                PreloadError::MultipleChildren { parent: 0 },
+            ),
+            (
+                Err("disconnected"),
+                PreloadError::Fetch(FetchError::Adapter("disconnected")),
+            ),
+        ] {
+            let nested = Member::select(one())?.preload(Member::card()?, Card::select(one())?);
+            let books = Book::select(page())?.preload(Book::reader()?, nested);
+            let mut calls = 0;
+            let result = books.run(Dialect::Postgres, |_, _, _| {
+                calls += 1;
+                match calls {
+                    1 | 2 => Ok(vec![vec![v(4)]]),
+                    3 => response.clone(),
+                    _ => panic!("unexpected retry"),
+                }
+            });
+            assert_eq!(calls, 3);
+            assert_eq!(
+                result.err(),
+                Some(FetchError::Preload {
+                    depth: 2,
+                    error: Box::new(cause)
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn singular_queries_obey_parameter_and_key_bounds() -> Result<(), BuildError> {
+        let mut members = Member::select(page())?;
+        members.where_in(&Member::id()?, &[id(2); 15])?;
+        let books = Book::select(page())?.preload(Book::reader()?, members);
+        let mut calls = 0;
+        let result = books.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![vec![v(2)]])
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(
+            result.err(),
+            Some(FetchError::Preload {
+                depth: 1,
+                error: Box::new(PreloadError::Build(BuildError::TooManyBindings))
+            })
+        );
+
+        let mut cards = Card::select(one())?;
+        cards.where_in(&Card::number()?, &[id(3); 14])?;
+        let readers = Member::select(page())?.preload(Member::card()?, cards);
+        let mut calls = 0;
+        let rows = readers
+            .run(Dialect::Postgres, |sql, params, cap| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok::<_, ()>((1..=63).map(|n| vec![v(n)]).collect());
+                }
+                assert_eq!(cap, 64);
+                assert!(sql.ends_with("ANY($15::bigint[]) LIMIT $16"));
+                assert_eq!(params.len(), 16);
+                Ok(vec![vec![v(63), v(3)]])
+            })
+            .unwrap();
+        assert_eq!(calls, 2);
+        assert!(rows[0].child.is_none());
+        assert_eq!(rows[62].child.as_ref().unwrap().number, id(3));
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_lookup_deduplicates_keys_before_using_sqlite_slots() -> Result<(), FetchError<()>> {
+        let books = Book::select(page())?.preload(Book::reader()?, Member::select(one())?);
+        let mut calls = 0;
+        let rows = books.run(Dialect::Sqlite, |sql, params, _| {
+            calls += 1;
+            if calls == 1 {
+                return Ok::<_, ()>(vec![vec![v(2)]; 64]);
+            }
+            assert!(sql.ends_with(r#"WHERE "id" IN (?1) LIMIT ?2"#));
+            assert_eq!(params, [b"2", b"2"]);
+            Ok(vec![vec![v(2)]])
+        })?;
+        assert_eq!(calls, 2);
+        assert!(Arc::ptr_eq(
+            rows[0].parent.as_ref().unwrap(),
+            rows[63].parent.as_ref().unwrap()
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn full_page_surfaces_duplicates_before_following_any_parent() -> Result<(), BuildError> {
+        let mut cards = Card::select(one())?;
+        cards.order_by(&Card::number()?, Order::Asc)?;
+        let cards = cards.preload(Card::member()?, Member::select(page())?);
+        let readers = Member::select(page())?.preload(Member::card()?, cards);
+        let mut calls = 0;
+        let error = readers.run(Dialect::Postgres, |sql, params, cap| {
+            calls+=1;
+            assert_eq!(cap,64);
+            match calls {
+                1 => Ok::<_, ()>((1..=64).map(|n|vec![v(n)]).collect()),
+                2 => {
+                    assert_eq!(params.len(),2);
+                    assert_eq!(params[1],b"64");
+                    assert!(sql.ends_with(r#"ORDER BY COUNT(*) OVER (PARTITION BY "member_id") DESC, "member_id" LIMIT $2"#),"{sql}");
+                    Ok(vec![vec![v(64),v(64)],vec![v(64),v(65)]])
+                }
+                _ => panic!("unexpected descendant query"),
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(
+            error.err(),
+            Some(FetchError::Preload {
+                depth: 1,
+                error: Box::new(PreloadError::MultipleChildren { parent: 63 })
+            })
+        );
+        Ok(())
+    }
+}
+
+mod siblings {
+    use super::*;
+    use crate::{Dialect, FetchError, Order, ReadQuery, WithRelations};
+
+    fn v(n: i64) -> Option<Vec<u8>> {
+        Some(n.to_string().into_bytes())
+    }
+    fn page() -> PageLimit {
+        PageLimit::new(10).unwrap()
+    }
+
+    #[test]
+    fn siblings_share_one_parent_page_without_merging_filters() -> Result<(), FetchError<()>> {
+        let mut cards = Card::select(one())?;
+        cards.gt(&Card::number()?, &id(8))?;
+        let mut readings = Reading::select(one())?;
+        readings.lt(&Reading::title_id()?, &id(9))?;
+        let query = Member::select(page())?
+            .preload(Member::card()?, cards)
+            .preload_per_parent(
+                Member::readings()?,
+                readings,
+                Reading::title_id()?,
+                Order::Desc,
+            )?;
+        let mut calls = 0;
+        type Reader = WithRelations<Member, (Option<Card>, Vec<Reading>)>;
+        let rows: Vec<Reader> = query.run(Dialect::Postgres, |sql, params, cap| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(2)], vec![v(1)], vec![v(3)]]),
+                2 => {
+                    assert!(sql.contains(r#""number" > $1"#));
+                    assert_eq!(params, [b"8".as_slice(), b"{2,1,3}", b"4"]);
+                    Ok(vec![vec![v(1), v(10)]])
+                }
+                3 => {
+                    assert_eq!(cap, 3);
+                    assert!(sql.contains(r#""title_id" < $1"#));
+                    assert_eq!(params, [b"9".as_slice(), b"{2,1,3}", b"1"]);
+                    Ok(vec![vec![v(2), v(7)]])
+                }
+                _ => panic!("unexpected read"),
+            }
+        })?;
+        assert_eq!(calls, 3);
+        assert_eq!(rows[0].record.id, id(2));
+        assert!(rows[0].related.0.is_none());
+        assert_eq!(rows[0].related.1[0].title_id, id(7));
+        assert_eq!(rows[1].related.0.as_ref().unwrap().number, id(10));
+        assert!(rows[1].related.1.is_empty());
+        assert!(rows[2].related.0.is_none() && rows[2].related.1.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn nested_siblings_preserve_shared_parents_and_independent_empty_branches(
+    ) -> Result<(), FetchError<()>> {
+        let members = Member::select(page())?
+            .preload(Member::card()?, Card::select(one())?)
+            .preload(Member::books()?, Book::select(page())?)
+            .preload(Member::readings()?, Reading::select(page())?);
+        let query = Book::select(page())?.preload(Book::reader()?, members);
+        let mut calls = 0;
+        let rows = query.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            match calls {
+                1 => Ok::<_, ()>(vec![vec![v(3)], vec![v(3)], vec![None]]),
+                2 => Ok(vec![vec![v(3)]]),
+                3 => Ok(vec![]),
+                4 => Ok(vec![vec![v(3)], vec![v(3)]]),
+                5 => Ok(vec![vec![v(3), v(1)]]),
+                _ => panic!("unexpected read"),
+            }
+        })?;
+        assert_eq!(calls, 5);
+        let first = rows[0].parent.as_ref().unwrap();
+        let ((card, books), readings) = &first.related;
+        assert!(card.is_none());
+        assert_eq!(books.len(), 2);
+        assert_eq!(readings[0].title_id, id(1));
+        assert!(std::sync::Arc::ptr_eq(
+            first,
+            rows[1].parent.as_ref().unwrap()
+        ));
+        assert!(rows[2].parent.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_root_skips_every_sibling() -> Result<(), FetchError<()>> {
+        let query = Member::select(page())?
+            .preload_per_parent(
+                Member::readings()?,
+                Reading::select(one())?,
+                Reading::title_id()?,
+                Order::Desc,
+            )?
+            .preload(Member::card()?, Card::select(one())?);
+        let mut calls = 0;
+        let rows = query.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![])
+        })?;
+        assert!(rows.is_empty());
+        assert_eq!(calls, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn nested_failure_preserves_each_branch_and_original_depth() -> Result<(), BuildError> {
+        let members = Member::select(one())?
+            .preload(Member::card()?, Card::select(one())?)
+            .preload(Member::readings()?, Reading::select(page())?);
+        let books = Book::select(page())?.preload(Book::reader()?, members);
+        let query = Member::select(page())?
+            .preload(Member::books()?, books)
+            .preload(Member::card()?, Card::select(one())?);
+        let mut calls = 0;
+        let result = query.run(Dialect::Postgres, |_, _, _| {
+            calls += 1;
+            match calls {
+                1..=3 => Ok::<_, ()>(vec![vec![v(1)]]),
+                4 => Ok(vec![]),
+                5 => Ok(vec![vec![v(7), v(3)]]),
+                _ => panic!("unrelated readings must stop the outer branch"),
+            }
+        });
+        let cause = FetchError::Preload {
+            depth: 3,
+            error: Box::new(PreloadError::UnexpectedChild { row: 0 }),
+        };
+        let inner = FetchError::PreloadBranch {
+            depth: 3,
+            index: 1,
+            error: Box::new(cause),
+        };
+        assert_eq!(
+            result.err(),
+            Some(FetchError::PreloadBranch {
+                depth: 1,
+                index: 0,
+                error: Box::new(inner)
+            })
+        );
+        assert_eq!(calls, 5);
+        Ok(())
+    }
+
+    #[test]
+    fn failures_identify_the_branch_and_skip_remaining_reads() -> Result<(), BuildError> {
+        for index in 0..3 {
+            let query = Member::select(page())?
+                .preload(Member::card()?, Card::select(one())?)
+                .preload(Member::books()?, Book::select(page())?)
+                .preload(Member::readings()?, Reading::select(page())?);
+            let mut calls = 0;
+            let result = query.run(Dialect::Postgres, |_, _, _| {
+                calls += 1;
+                if calls == 1 {
+                    return Ok(vec![vec![v(1)]]);
+                }
+                if calls == index + 2 {
+                    return Err("offline");
+                }
+                Ok(vec![])
+            });
+            assert_eq!(calls, index + 2);
+            assert_eq!(
+                result.err(),
+                Some(FetchError::PreloadBranch {
+                    depth: 1,
+                    index,
+                    error: Box::new(FetchError::Preload {
+                        depth: 1,
+                        error: Box::new(PreloadError::Fetch(FetchError::Adapter("offline")))
+                    })
+                })
+            );
+        }
+        Ok(())
+    }
+}

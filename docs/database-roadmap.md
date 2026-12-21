@@ -11,7 +11,11 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] One-to-one associations with a missing child and explicit rejection of multiple matches. [Card example](../crates/db/examples/lending.rs) and [cardinality tests](../crates/db/src/association_tests.rs).
 - [x] Nullable foreign keys with no lookup for absent keys and stable batch ordering. [Borrower tests](../crates/db/src/association_tests.rs).
 - [x] Many-to-many reads through an explicit join model with required keys, shared targets and deduplication. One HasMany followed by one BelongsTo. [Reading lists](../crates/db/examples/lending.rs) and [independent link checks](../scripts/test-lending).
-- [ ] Nested and filtered eager loads with query-count checks, inverse identity and association replacement policies.
+- [x] [Nested, filtered has-many preloads](database.md#nested-preloads) preserve parent pages, child order and empty groups. [Lending](../crates/db/examples/lending.rs) loads 64 members, 64 loans and 64 reading-list entries in three SELECTs. [Query counts and errors](../crates/db/src/association_tests.rs).
+- [x] [Per-parent limits](database.md#per-parent-limits) on filtered PostgreSQL has-many preloads. [Lending](../crates/db/examples/lending.rs) compares every ID with a lateral query across unequal groups and a tie. [Budget and ordering tests](../crates/db/src/association_tests.rs).
+- [x] [Nested has-one and belongs-to preloads](database.md#loading-a-borrower-and-card) with optional and required links. [Lending](../crates/db/examples/lending.rs) shares each distinct borrower within one level and detects a duplicate on a full page. [Traversal and failure tests](../crates/db/src/association_tests.rs).
+- [x] [Sibling preloads](database.md#loading-sibling-associations) with separate limits and branch errors. [Lending](../crates/db/examples/lending.rs) loads 64 members, cards and loans in three SELECTs. [Nested branch tests](../crates/db/src/association_tests.rs).
+- [ ] Inverse identity across traversal levels. Check repeated paths and avoid duplicate loads or reference cycles.
 - [ ] Composite and alternate keys, schema prefixes, generated fields, timestamps, virtual and embedded records.
 - [ ] PostgreSQL codecs for decimal, date/time, UUID, arrays, JSONB, binary data, enums, ranges and custom types. Verify round trips and precision.
 
@@ -27,7 +31,13 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] Bulk RETURNING with typed decoding, explicit row limits and conflict-skip behavior. [Inventory import](../crates/db/examples/bulk.rs), [driver tests](../crates/db/model/src/database.rs) and [independent SQL](../scripts/test-bulk).
 - [x] Selected-field upserts with composite conflict keys and partial indexes on IS NULL or IS NOT NULL. [Supplier catalog](../crates/db/examples/upserts.rs), [batch and policy tests](../crates/db/src/write_tests.rs) and [independent SQL](../scripts/test-upserts).
 - [ ] Additional conflict conditions, expression indexes and conflict updates with version comparisons.
-- [ ] Nested changesets, association writes, deletion policies, transaction plans and after-commit behavior.
+- [x] [Has-many child inserts and scoped updates](database.md#writing-through-a-has-many-association) from a parent record or key. [Notes](../examples/notes/src/model.rs), [Dispatch](../examples/dispatch/src/store.rs), [owner protection](../crates/db/src/write_tests.rs) and [find-or-create scoping](../crates/db/src/creation_tests.rs).
+- [x] [Has-one inserts, updates and deletes](database.md#writing-through-a-has-one-association) and owner-scoped has-many deletes. [Lending](../crates/db/examples/lending.rs) checks conflicts, stale requests, missing parents and rollback. [Builder tests](../crates/db/src/write_tests.rs) and [independent SQL](../scripts/test-lending).
+- [x] [Many-to-many writes](database.md#many-to-many-writes) using an explicit join model. [Lending](../crates/db/examples/lending.rs) adds, pins and removes shared books. [Key protection](../crates/db/src/write_tests.rs), [lookup scope](../crates/db/src/creation_tests.rs) and [independent SQL](../scripts/test-lending).
+- [ ] [Named transaction steps](https://hexdocs.pm/ecto/Ecto.Multi.html) with typed results and failure attribution. Use the note and revision pair in Notes and the ticket and activity pair in Dispatch. Verify failure of either step, rollback and uncertain commit handling.
+- [ ] Nested changesets. Report errors against the right child and reject unrelated IDs before writing.
+- [ ] Explicit association replacement and deletion policies. Cover retaining, unlinking and deleting children, synchronizing a set of links and rolling back a failed replacement.
+- [ ] [After-commit and rollback behavior](https://api.rubyonrails.org/classes/ActiveRecord/Transactions/ClassMethods.html). Check nested savepoints, uncertain commits and callbacks that fail after the write has committed.
 
 ### Query and transaction semantics
 - [x] Bound equality, greater-than and IN filters, ordered keyset pages and optional single-row reads. [Query example](../crates/db/model/examples/typed_query.rs)
@@ -42,7 +52,7 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] One typed inner or left join over a declared association, with full record pairs, right-side ON filters, aliases and ordered row limits. [Lending](../crates/db/examples/lending.rs), [query tests](../crates/db/src/join_tests.rs), [Notes history](../examples/notes/src/model.rs) and [Dispatch inbox](../examples/dispatch/src/store.rs).
 - [ ] Multiple joins, typed projections across both sides, joined aggregates and per-parent pagination. Check repeated keys at page boundaries.
 - [ ] Correlated subqueries, EXISTS predicates and projection-safe set operations. Verify outer references, compatible result types and parameter numbering.
-- [ ] Common table expressions and window functions. Verify partitioning, frame boundaries and per-parent ranking.
+- [ ] Common table expressions and general window projections. Verify partitioning, ranking and frame boundaries beyond the built-in per-parent preload.
 - [x] Bounded and total counts, existence checks and ordered first and last reads on a database or transaction. [Inventory example](../crates/db/examples/bulk.rs), [adapter tests](../crates/db/model/src/database.rs), [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs).
 - [x] Lookup-first and insert-first find-or-create under contention at Read Committed. [Supplier catalog](../crates/db/examples/upserts.rs), [statement tests](../crates/db/src/creation_tests.rs) and [independent SQL](../scripts/test-upserts).
 - [x] Ascending and descending keyset pages and resumable batches by one scoped, non-null ID. [Inventory audit](../crates/db/examples/bulk.rs), [cursor and boundary tests](../crates/db/model/src/select_tests.rs) and [Dispatch pages](../examples/dispatch/src/store.rs).

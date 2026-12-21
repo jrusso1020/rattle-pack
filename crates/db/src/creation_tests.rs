@@ -11,6 +11,9 @@ model! {
     }
 }
 
+model! { struct Owner("owners") { id: Id } }
+associations! { has_many Owner::items(id) => Item::parent(owner); }
+
 fn candidate() -> Insert<Item> {
     Item::insert()
         .unwrap()
@@ -196,6 +199,34 @@ fn incomplete_and_ambiguous_keys_fail_before_begin() -> Result<(), BuildError> {
 }
 
 #[test]
+fn association_lookup_requires_the_owner_before_opening_a_connection() -> Result<(), BuildError> {
+    let owner = Owner {
+        id: Id::new(2).unwrap(),
+    };
+    let name = Text::parse(b"Ada's $1", 32).unwrap();
+    let proposal = || Owner::items()?.insert(&owner)?.set(Item::name()?, &name);
+    let error = Err(TransactionError::Operation(WriteError::Build(
+        BuildError::ProtectedColumn,
+    )));
+    assert_eq!(
+        Offline.find_or_create(proposal()?, Conflict::on(Item::name()?)),
+        error
+    );
+    assert_eq!(
+        Offline.create_or_find(proposal()?, Conflict::on(Item::name()?)),
+        error
+    );
+
+    let mut tx = Script(VecDeque::from([("read", found())]));
+    let item = tx
+        .find_or_create(proposal()?.set_null(Item::retired()?)?, key())
+        .unwrap();
+    assert!(matches!(item, Creation::Found(row) if row.owner == owner.id));
+    tx.commit().unwrap();
+    Ok(())
+}
+
+#[test]
 fn oversized_values_fail_before_lookup_or_write() -> Result<(), BuildError> {
     model! {
         #[derive(Debug, PartialEq, Eq)]
@@ -232,5 +263,34 @@ fn oversized_values_fail_before_lookup_or_write() -> Result<(), BuildError> {
     assert_eq!(edit.statement().err(), Some(BuildError::InvalidBinding));
     let delete = Delete::new(Article::table()?, Article::body()?, &oversized)?;
     assert_eq!(delete.statement().err(), Some(BuildError::InvalidBinding));
+    Ok(())
+}
+
+model! { struct Topic("topics") { id: Id } }
+model! { struct Subscription("subscriptions") { owner: Id, topic: Id } }
+associations! {
+    has_many Owner::subscriptions(id) => Subscription::subscriber(owner);
+    has_many Topic::subscriptions(id) => Subscription::channel(topic);
+}
+
+#[test]
+fn through_lookup_needs_both_endpoints_before_connecting() -> Result<(), BuildError> {
+    let subs = Owner::subscriptions()?.through(Subscription::channel()?);
+    let new = || subs.attach_by_keys(Id::new(1).unwrap(), Id::new(2).unwrap());
+    let expected = Some(TransactionError::Operation(WriteError::Build(
+        BuildError::ProtectedColumn,
+    )));
+    assert_eq!(
+        Offline
+            .find_or_create(new()?, Conflict::on(Subscription::owner()?))
+            .err(),
+        expected
+    );
+    assert_eq!(
+        Offline
+            .create_or_find(new()?, Conflict::on(Subscription::topic()?))
+            .err(),
+        expected
+    );
     Ok(())
 }

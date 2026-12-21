@@ -190,8 +190,8 @@ pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
 }
 
 fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
-    let insert = Activity::insert()?
-        .set(Activity::ticket()?, &ticket.id)?
+    let insert = Ticket::activities()?
+        .insert(ticket)?
         .set(Activity::version()?, &ticket.version)?
         .set(Activity::status()?, &ticket.status)?;
     let event = tx.insert(insert)?.ok_or(Problem::Storage)?;
@@ -204,13 +204,8 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
 
 pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> ResultOf<Ticket> {
     atomic(repo, |tx| {
-        let insert = Ticket::insert()?
-            .set_from(
-                Ticket::project()?,
-                Project::table()?,
-                Project::id()?,
-                &project,
-            )?
+        let insert = Project::tickets()?
+            .insert_by_key(project)?
             .set(Ticket::title()?, &change.title)?
             .set(Ticket::priority()?, &change.priority)?;
         let ticket = tx.insert(insert)?.ok_or(Problem::Missing)?;
@@ -237,8 +232,8 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
             _ => return Err(Problem::Conflict),
         };
         let prior = Text::parse(previous.as_bytes(), 5).map_err(|_| Problem::Storage)?;
-        let update = Ticket::update(Ticket::id()?, &id)?
-            .filter(Ticket::project()?, &project)?
+        let update = Project::tickets()?
+            .update_by_key(project, Ticket::id()?, &id)?
             .filter(Ticket::status()?, &prior)?
             .optimistic_lock(Ticket::version()?, change.version)?
             .set(Ticket::status()?, &change.status)?;

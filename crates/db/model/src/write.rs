@@ -64,6 +64,7 @@ pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
     action: Action,
+    protected_keys: [Option<Name>; 2],
     rules: Vec<Rule>,
 }
 
@@ -256,6 +257,13 @@ impl<E> From<BuildError> for WriteError<E> {
 pub type WriteResult<M, E> = Result<Option<M>, super::database::TransactionError<WriteError<E>, E>>;
 
 impl<M: Model, Action> Write<M, Action> {
+    // Association builders bind the owner and, for a join, the target before
+    // exposing the builder. Neither key may be reassigned or left out of a lookup.
+    pub(super) fn protect_keys(mut self, owner: Name, target: Option<Name>) -> Self {
+        self.protected_keys = [Some(owner), target];
+        self
+    }
+
     fn check(&self, name: Name) -> Result<(), BuildError> {
         if !self.table.columns.contains(&name) {
             return Err(BuildError::UnknownColumn);
@@ -293,6 +301,9 @@ impl<M: Model, Action> Write<M, Action> {
 
     fn assign(mut self, name: Name, value: Binding) -> Result<Self, BuildError> {
         self.check(name)?;
+        if self.protected_keys.contains(&Some(name)) {
+            return Err(BuildError::ProtectedColumn);
+        }
         if self.fields.iter().any(|(field, _)| *field == name) {
             return Err(BuildError::DuplicateColumn);
         }
@@ -355,6 +366,7 @@ impl<M: Model> Insert<M> {
             table,
             fields: Vec::new(),
             rules: Vec::new(),
+            protected_keys: [None, None],
             action: New {
                 conflict: None,
                 source: None,
@@ -438,6 +450,7 @@ impl<M: Model> Update<M> {
             table,
             fields: Vec::new(),
             rules: Vec::new(),
+            protected_keys: [None, None],
             action: Existing {
                 conditions: Vec::new(),
                 lock: None,

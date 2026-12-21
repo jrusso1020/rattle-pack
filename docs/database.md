@@ -292,6 +292,210 @@ Use `Database` for a single write. For a note and its revision, use `db.transact
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
+### Writing through a has-many association
+
+The same relationship can build a write. Pick the method based on what you know about the parent. Each method builds a statement locally. Submit it with `tx.insert`, `tx.update` or `tx.delete` inside the transaction.
+
+| Input | Builder | What happens at execution |
+| --- | --- | --- |
+| Loaded parent | `Note::revisions()?.insert(&note)?` | Binds the note's key without reading it again. A foreign key constraint catches a deleted parent. |
+| Unique parent key | `Project::tickets()?.insert_by_key(project)?` | Copies the matching key with one INSERT … SELECT. A missing project yields `Ok(None)`. |
+| Parent key and child key | `Project::tickets()?.update_by_key(project, Ticket::id()?, &id)?` | Checks both keys in one UPDATE. A ticket outside the project yields `Ok(None)`. |
+| Parent key and child key | `Member::books()?.delete_by_key(member, Book::id()?, &id)?` | Deletes the book only if the member still holds it. To return the book to the shelf, clear its holder in a separate book update instead. |
+
+[Notes](../examples/notes/src/model.rs) appends a revision to the note returned by the write. [Dispatch](../examples/dispatch/src/store.rs) checks both status and version before moving a ticket, then appends an activity to the returned ticket. Run `cargo run --example models` to inspect [the generated SQL](../crates/db/examples/models.rs) offline.
+
+```rust
+pub mod ticket_changes {
+    use pack_db::{associations, model, BuildError, Id, Insert, Text, Update};
+
+    model! { pub struct Project("projects") { pub id: Id } }
+    model! {
+        pub struct Ticket("tickets") {
+            pub id: Id,
+            pub project: Id => "project_id",
+            pub title: Text(128),
+            pub version: Id,
+        }
+    }
+    associations! { pub has_many Project::tickets(id) => Ticket::owner(project); }
+
+    pub fn new_ticket(project: &Project, title: &Text) -> Result<Insert<Ticket>, BuildError> {
+        Project::tickets()?.insert(project)?.set(Ticket::title()?, title)
+    }
+
+    pub fn rename(project: Id, ticket: Id, version: Id, title: &Text)
+        -> Result<Update<Ticket>, BuildError>
+    {
+        Project::tickets()?
+            .update_by_key(project, Ticket::id()?, &ticket)?
+            .optimistic_lock(Ticket::version()?, version)?
+            .set(Ticket::title()?, title)
+    }
+}
+```
+
+- Choose a child key unique within the parent. Authorize access to that parent in your application. The association supplies the key. Add a foreign key constraint in the migration to enforce referential integrity.
+- These builders protect the foreign key against reassignment and clearing. Conflict targets must include it, including for find-or-create. A target that omits it returns `BuildError::ProtectedColumn` before execution.
+- Use `insert(&parent)` for a batch of known parents. Like `set_from`, `insert_by_key` is for a single insert and cannot be combined with find-or-create.
+
+## Nested preloads
+
+Start with an ordered page of records. Use the same method for [one-to-one and inverse links](#loading-a-borrower-and-card). For a collection, pass a declared `has_many` and a child selection to `preload`. Give the child selection its own filters, ordering and limit. To read another level, call `preload` on that selection too. In this example the results contain members, their borrowed books and the reading-list entries for a particular reader.
+
+```rust
+pub mod requests {
+    use pack_db::{associations, model, FetchError, Id, Order, PageLimit, Session, WithChildren};
+
+    model! { pub struct Member("members") { pub id: Id } }
+    model! {
+        pub struct Book("books") {
+            pub id: Id,
+            pub holder: Option<Id> => "holder_id",
+        }
+    }
+    model! { pub struct Reading("reading_list") { pub member_id: Id, pub book_id: Id, pub pinned: bool } }
+    associations! {
+        pub has_many Member::books(id) => Book::borrower(holder?);
+        pub has_many Member::readings(id) => Reading::member(member_id);
+        pub has_many Book::readings(id) => Reading::book(book_id);
+    }
+
+    pub type Loans = WithChildren<Member, WithChildren<Book, Reading>>;
+
+    pub fn requests<S: Session>(tx: &mut S, reader: Id) -> Result<Vec<Loans>, FetchError<S::Error>> {
+        let page = PageLimit::new(10).unwrap();
+        let mut members = Member::select(page)?;
+        members.order_by(&Member::id()?, Order::Asc)?;
+        let mut books = Book::select(page)?;
+        books.order_by(&Book::id()?, Order::Asc)?;
+        let mut wanted = Reading::select(page)?;
+        wanted.eq(&Reading::member_id()?, &reader)?
+            .order_by(&Reading::book_id()?, Order::Asc)?;
+        let loans = books.preload(Book::readings()?, wanted);
+        tx.all(members.preload(Member::books()?, loans))
+    }
+}
+```
+
+Each has-many node has a `record` and a `children` vector. A book with no matching request stays in its member's collection with an empty vector. Iterating over the result performs no I/O. Run `scripts/showcase lending` for a [complete example](../crates/db/examples/lending.rs) that reads an uncommitted change and checks its rollback.
+
+| Result | SQL statements |
+| --- | --- |
+| No members | 1 |
+| Members with no matching books | 2 |
+| Members with books, even when no requests match | 3 |
+
+- Each has-many query shares one limit across the entire parent page. With a ten-book limit, one member can occupy all ten slots. An empty collection describes this page only. Use [per-parent limits](#per-parent-limits) when each parent needs its own page.
+- Each `has_one` or `has_many` step needs a distinct parent key for every record on that level. Duplicate parent keys or a row with a missing or unrelated foreign key fail the read.
+- PostgreSQL binds all the parent IDs in one `bigint[]` parameter, leaving 14 parameters for that child query's filters. Each query can return up to 64 rows. Put access checks on the root and any independently restricted child selection.
+- `db.all` can see a new snapshot for each statement. For a consistent graph use `tx.all` inside [Repeatable Read](#transaction-isolation). A failed association returns `FetchError::Preload` with the depth (first child is 1) and cause. No partially loaded result escapes.
+- Use a [join](#association-joins) for pairs in one statement. Use a preload to preserve the parent page while loading grouped children. Use `children_many` to attach one shared child page to parent records already in memory.
+
+### Loading a borrower and card
+
+Call `preload` with either end of a declared association. Here a book may have no borrower, and a borrower may have no card. Following these links takes at most three SELECTs for the entire shelf. A shelf of available books needs only the first query.
+
+```rust
+pub mod shelf {
+    use pack_db::{associations, model, FetchError, Id, Order, PageLimit, Session, WithChild, WithParent};
+    use std::sync::Arc;
+
+    model! { pub struct Member("members") { pub id: Id } }
+    model! { pub struct Card("cards") { pub member: Id => "member_id", pub number: Id, pub active: bool } }
+    model! { pub struct Book("books") { pub id: Id, pub holder: Option<Id> => "holder_id" } }
+    associations! {
+        pub has_many Member::books(id) => Book::borrower(holder?);
+        pub has_one Member::card(id) => Card::owner(member);
+    }
+
+    pub type Loan = WithParent<Book, Option<Arc<WithChild<Member, Card>>>>;
+
+    pub fn shelf<S: Session>(tx: &mut S) -> Result<Vec<Loan>, FetchError<S::Error>> {
+        let page = PageLimit::new(64).unwrap();
+        let mut books = Book::select(page)?;
+        books.order_by(&Book::id()?, Order::Asc)?;
+        let readers = Member::select(page)?.preload(Member::card()?, Card::select(page)?);
+        tx.all(books.preload(Book::borrower()?, readers))
+    }
+}
+```
+
+| Association | Field on the result | Missing match |
+| --- | --- | --- |
+| `Member::books()` | `children: Vec<Book>` | Empty vector |
+| `Member::card()` | `child: Option<Card>` | `None` |
+| `Card::owner()` | `parent: Arc<Member>` | `MissingParent` error |
+| `Book::borrower()` | `parent: Option<Arc<Member>>` | `None` for a NULL key, otherwise `MissingParent` |
+
+The table shows a single hop. With nesting, a related record carries the next relationship too. In the example, `loan.parent.as_ref()` gives the borrower if present, and `borrower.child.as_ref()` gives their card. Books with the same borrower share one loaded object and its card through `Arc`. Sharing applies within that level of one query.
+
+- The root page controls how many books you get. For a single related record, the loader derives its own cap from the number of distinct keys, replacing the related selection's limit. A filter can hide a card and yield `None`. Filtering out a referenced borrower fails the lookup because the book has a non-null key.
+- Enforce a unique foreign key for `has_one`. With fewer than 64 keys, the loader requests an extra row to catch duplicate matches. At 64 keys, PostgreSQL sorts larger groups first so a duplicate cannot hide beyond the result cap. The output retains root order. Ambiguous results fail before any deeper lookup.
+- If you already have records in memory, use the [standalone relationship methods](#one-to-one-and-optional-relationships). Those use individual bindings for up to 15 distinct keys.
+
+### Loading sibling associations
+
+Chain calls on the same query to fetch several relationships for each root record. Build the next selection inside a relationship to go one level deeper. The following example uses the shelf models above to load each member's card and two loans with the highest book IDs.
+
+```rust
+pub type Overview = pack_db::WithRelations<shelf::Member, (Option<shelf::Card>, Vec<shelf::Book>)>;
+
+pub fn overview<S: pack_db::Session>(tx: &mut S)
+    -> Result<Vec<Overview>, pack_db::FetchError<S::Error>>
+{
+    use pack_db::{Order, PageLimit};
+    use shelf::{Book, Card, Member};
+
+    let page = PageLimit::new(20).unwrap();
+    let mut members = Member::select(page)?;
+    members.order_by(&Member::id()?, Order::Asc)?;
+    let loans = Book::select(PageLimit::new(2).unwrap())?;
+    let query = members
+        .preload(Member::card()?, Card::select(page)?)
+        .preload_per_parent(Member::books()?, loans, Book::id()?, Order::Desc)?;
+    tx.all(query)
+}
+```
+
+Read `row.record` for the member and destructure the results with `let (card, loans) = row.related;`. The order follows the calls. A third call pairs the previous result with its own, as in `let ((card, loans), requests) = row.related;`.
+
+- A populated page takes three SELECTs in this example. The members are read once, followed by cards and then books. An empty member page takes one SELECT. A member without a card keeps their loans.
+- Each branch gets its own filters, parameters and result limit. The example reserves up to forty books for twenty members. See [per-parent limits](#per-parent-limits) for the budget calculation.
+- Each branch runs through its descendants before the next sibling begins. To keep a consistent view across queries, use a [Repeatable Read transaction](#transaction-isolation). A failure stops later queries and discards partial results. `FetchError::PreloadBranch` reports the one-based depth, zero-based sibling index and underlying error.
+
+### Per-parent limits
+
+To load up to **two books per member**, pass the association and child selection to `preload_per_parent`. The last two arguments specify the child key and direction that break ties. This example takes the two highest book IDs per member, then the lowest reader ID for each selected book. It uses the declarations above.
+
+```rust
+pub fn member_picks<S: pack_db::Session>(tx: &mut S)
+    -> Result<Vec<requests::Loans>, pack_db::FetchError<S::Error>>
+{
+    use pack_db::{Order, PageLimit};
+    use requests::{Book, Member, Reading};
+
+    let mut members = Member::select(PageLimit::new(10).unwrap())?;
+    members.order_by(&Member::id()?, Order::Asc)?;
+    let books = Book::select(PageLimit::new(2).unwrap())?;
+    let requests = Reading::select(PageLimit::new(1).unwrap())?;
+
+    let loans = books.preload_per_parent(
+        Book::readings()?, requests, Reading::member_id()?, Order::Asc,
+    )?;
+    tx.all(members.preload_per_parent(
+        Member::books()?, loans, Book::id()?, Order::Desc,
+    )?)
+}
+```
+
+With ten members, this returns at most twenty books and twenty reading-list entries in at most three SELECTs. Members with no matches still have an empty vector. Use `preload` and `preload_per_parent` together when only one level needs its own quota.
+
+- Apply child filters and any leading `order_by` terms before calling `preload_per_parent`. PostgreSQL ranks matching rows within each parent using [ROW_NUMBER](https://www.postgresql.org/docs/16/tutorial-window.html). The [Lending example](../crates/db/examples/lending.rs) sorts by version, then by ID to settle ties.
+- Choose a non-null `Id` unique within the parent. The builder rejects a nullable key, the foreign key itself or a duplicate ordering of that final key with `BuildError::PreloadOrder`. The database schema must enforce uniqueness. The final key counts toward the eight ordering terms.
+- The actual parent count times the child limit must fit in 64 rows for each relationship. For a limit of two, 32 parents fit. A 33rd causes `PreloadError::TooManyParents { max: 32 }` before the child SELECT, even if some parents have no matches. Reduce the parent page or the per-parent limit. PostgreSQL may examine more rows than it returns.
+- This query requires PostgreSQL. The adapter checks the total result and each group's length. A group over its limit returns `PreloadError::ChildLimitExceeded` with the zero-based parent position. As with shared preloads, child failures carry their depth in `FetchError::Preload`.
+
 ## Association joins
 
 Use a join to read pairs of records in one SQL statement. Both `db.all` and `tx.all` accept the resulting query. Start with a selection on the left model and follow one declared relationship.
@@ -462,6 +666,39 @@ Declare the parent's key as `Id`. The child field is `Id` by default. Use `holde
 - Back `has_one` with a unique foreign key. `db.child` returns `Option<Card>`. `db.child_per_parent` returns one optional slot for each member in input order. Both override the SELECT limit with the number of requested parents plus one. Multiple matches return `PreloadError::MultipleChildren` even when the supplied limit was one.
 - `db.parents(&Book::borrower()?, &books, Member::select(page)?)` stores each member once. For an optional relationship, each `child_to_parent` slot is `Some(index)` into the parent rows or `None` for SQL NULL. A batch of unborrowed books issues no query. A present key without a corresponding parent remains an error. Required relationships still return plain indexes.
 
+### Writing through a has-one association
+
+A member can have at most one card. Give `cards.member_id` both a foreign key to `members.id` and a unique constraint. A default of `false` on `active` lets the member activate a newly issued card later. These builders use the [shelf models](#loading-a-borrower-and-card) above.
+
+```rust
+pub mod card_changes {
+    use super::shelf::{Card, Member};
+    use pack_db::{BuildError, Delete, Id, Insert, Update};
+
+    pub fn issue(member: &Member) -> Result<Insert<Card>, BuildError> {
+        Member::card()?.insert(member)
+    }
+
+    pub fn activate(member: &Member, number: Id) -> Result<Update<Card>, BuildError> {
+        Member::card()?.update(member)?
+            .filter(Card::number()?, &number)?
+            .set(Card::active()?, &true)
+    }
+
+    pub fn revoke(member: Id, number: Id) -> Result<Delete<Card>, BuildError> {
+        Member::card()?.delete_by_key(member)?.filter(Card::number()?, &number)
+    }
+}
+```
+
+Submit each statement with `db.insert`, `db.update` or `db.delete`. For a single transaction use those methods on `tx`. The builders perform no reads.
+
+- **Issue** with `insert(&member)` when the member is loaded. A deleted member causes a foreign key error. Use `insert_by_key(id)` to copy the ID from a matching member in one statement. A missing member then returns `Ok(None)`.
+- **Handle duplicates** explicitly. An existing card causes a unique violation. To skip a duplicate and keep the current card, add `.on_conflict_do_nothing(Card::member()?)?` before execution. The caller can choose a replacement policy for specific fields via [upserts](#upserts).
+- **Edit or remove** the current card with `update(&member)` or `delete(&member)`. With only the member ID, use `update_by_key(id)` or `delete_by_key(id)`. A parent alone selects whichever card exists at execution time. Include the card number as above if the action applies only to that card. A missing or replaced card then returns `Ok(None)`.
+
+Authorize the parent in application code. The builder protects the foreign key from reassignment. Deleting the child leaves its parent intact. [Lending](../crates/db/examples/lending.rs) replaces a card inside a transaction, rejects requests for the old number and rolls back to the original active card.
+
 ## Many-to-many reads
 
 [Declare a join model](../crates/db/examples/lending.rs) with a required key to each endpoint and a composite primary key. The model owns its own data. In the lending program, removing one reading-list entry leaves the member and book untouched.
@@ -475,6 +712,47 @@ let selected = books.get(member.id);
 Here `order` is a `Select<Reading>`. Filter and order this shared page of links explicitly. The second query fetches each distinct book once. `get` returns borrowed books in first-link order, an empty vector for a member without matches, or None for an unrequested member. `targets()` exposes the distinct rows in target-query order. For the inverse, use `Book::readings()?.through(Reading::member()?)`.
 
 There are at most two SELECTs. Empty parent sets skip both. Empty link results skip the target query. These independent reads do not share a snapshot. Each query has 15 filter bindings available, including its own filters. Limit the number of distinct keys accordingly and allow space for all targets. A missing target, including one removed by a target filter, fails the load. Page limits apply to the entire batch.
+
+## Many-to-many writes
+
+A pin belongs to a member's reading list. Two people can save the same book and pin it independently. Add `pinned` to the join table with a default of `false`, foreign keys to both endpoints and a primary key on `(member_id, book_id)`. Use the [request models](#nested-preloads) above to change one entry at a time.
+
+```rust
+pub mod reading_list {
+    use super::requests::{Book, Member, Reading};
+    use pack_db::{WriteError, WriteSession};
+
+    pub fn add<S: WriteSession>(tx: &mut S, member: &Member, book: &Book)
+        -> Result<Option<Reading>, WriteError<S::Error>>
+    {
+        let list = Member::readings()?.through(Reading::book()?);
+        let entry = list.attach(member, book)?.on_conflict(list.link_key()?)?;
+        tx.insert(entry)
+    }
+
+    pub fn pin<S: WriteSession>(tx: &mut S, member: &Member, book: &Book)
+        -> Result<Option<Reading>, WriteError<S::Error>>
+    {
+        let list = Member::readings()?.through(Reading::book()?);
+        tx.update(list.update_link(member, book)?.set(Reading::pinned()?, &true)?)
+    }
+
+    pub fn remove<S: WriteSession>(tx: &mut S, member: &Member, book: &Book)
+        -> Result<Option<Reading>, WriteError<S::Error>>
+    {
+        let list = Member::readings()?.through(Reading::book()?);
+        tx.delete(list.detach(member, book)?)
+    }
+}
+```
+
+Each function issues one statement on the join table. The same `list` can build any number of writes and also works with `db.through`.
+
+- `add` returns the new entry or `None` if the pair exists. The existing pin survives a retry. Omit `on_conflict` to report a duplicate as an error. To return an existing entry, use `tx.find_or_create(list.attach(member, book)?, list.link_key()?)`.
+- `pin` and `remove` return the affected entry or `None` for a missing pair. The builder protects both foreign keys from reassignment and requires both in any conflict target. Detaching deletes only the join row.
+- Given IDs, use `attach_by_keys`, `update_link_by_keys` or `detach_by_keys` in traversal order. These bind both IDs directly. An insert with a missing endpoint fails the foreign key constraint. Authorize access to both endpoints before submitting a write. Use loaded records when possible so the compiler can catch a reversed pair of different model types.
+
+Run [Lending](../crates/db/examples/lending.rs) with `scripts/showcase lending` to check the shared book, independent pins, reverse traversal and rollback with PostgreSQL.
 
 ## Scoped deletes
 

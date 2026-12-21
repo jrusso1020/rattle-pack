@@ -1,0 +1,487 @@
+//! A typed chain of bounded child queries. Each level loads the whole frontier.
+use super::super::{BelongsTo, ForeignKey, HasMany, HasOne, PageLimit};
+use super::{
+    fetch_rows, quoted, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model,
+    Order, RawRows, ReadQuery, Select,
+};
+use std::sync::Arc;
+
+/// One record and its matching children in the child query's order.
+/// For a nested selection, each child carries its own loaded relationship.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithChildren<P, C> {
+    pub record: P,
+    pub children: Vec<C>,
+}
+
+/// One record with its matching has-one child, if present.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithChild<M, C> {
+    pub record: M,
+    pub child: Option<C>,
+}
+
+/// A child with an Arc to its parent. A nullable key gives an optional Arc.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithParent<M, P> {
+    pub record: M,
+    pub parent: P,
+}
+
+/// Built by Select::preload. Run with Database::all or Session::all.
+#[must_use]
+pub struct Preload<M: Model, Path> {
+    query: Select<M>,
+    path: Path,
+    // Set only when this selection is embedded as a child.
+    per_parent: bool,
+}
+
+/// A has-many preload with an optional nested path.
+pub type PreloadMany<P, C, K = Id, N = ()> = Preload<P, (HasMany<P, C, K>, Preload<C, N>)>;
+
+impl<M: Model> From<Select<M>> for Preload<M, ()> {
+    fn from(query: Select<M>) -> Self {
+        Self {
+            query,
+            path: (),
+            per_parent: false,
+        }
+    }
+}
+
+impl<M: Model> Select<M> {
+    /// Load a declared association. The related selection can preload another.
+    /// Has-many shares a page. Singular relations derive a cap from distinct keys.
+    pub fn preload<C: Model, R, N>(
+        self,
+        relation: R,
+        children: impl Into<Preload<C, N>>,
+    ) -> Preload<M, (R, Preload<C, N>)>
+    where
+        (R, Preload<C, N>): Attach<M>,
+    {
+        Preload {
+            query: self,
+            path: (relation, children.into()),
+            per_parent: false,
+        }
+    }
+
+    /// Load up to the child selection's limit for each parent on PostgreSQL.
+    /// Append a non-null ID unique within that parent to break ordering ties.
+    /// The actual parent count times the child limit must fit in 64 rows.
+    pub fn preload_per_parent<C: Model, K: ForeignKey, N: Attach<C>>(
+        self,
+        relation: HasMany<M, C, K>,
+        children: impl Into<Preload<C, N>>,
+        key: Column<C, Id>,
+        order: Order,
+    ) -> Result<PreloadMany<M, C, K, N>, BuildError> {
+        let mut children = children.into();
+        if key.nullable
+            || key.name == relation.foreign_column.name
+            || children
+                .query
+                .orderings
+                .iter()
+                .any(|&(name, _)| name == key.name)
+        {
+            return Err(BuildError::PreloadOrder);
+        }
+        children.query.order_by(&key, order)?;
+        children.per_parent = true;
+        Ok(self.preload(relation, children))
+    }
+
+    // With room for a sentinel, N + 1 rows suffice to expose a duplicate.
+    // At capacity, put the largest key group first so even a duplicate at
+    // the end of the user's ordering is visible inside the wire limit.
+    pub(crate) fn fetch_singular<E, F>(
+        mut self,
+        key: &Column<M, Id>,
+        count: usize,
+        execute: F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        if let Some(limit) = PageLimit::new(count as u16 + 1) {
+            self.with_limit(limit);
+            return self.fetch(execute);
+        }
+        self.with_limit(PageLimit::new(count as u16).expect("bounded parent page"));
+        let mut sql = b"SELECT ".to_vec();
+        self.render_columns(&mut sql);
+        let slot = self.render_source(&mut sql);
+        sql.extend_from_slice(b" ORDER BY COUNT(*) OVER (PARTITION BY ");
+        quoted(&mut sql, key.name);
+        sql.extend_from_slice(b") DESC, ");
+        quoted(&mut sql, key.name);
+        sql.extend_from_slice(b" LIMIT ");
+        verified::append_placeholder(&mut sql, false, slot);
+        let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
+        fetch_rows(sql, self.bind_values(), self.max_rows(), execute)
+    }
+
+    pub(crate) fn fetch_ranked<E, F>(
+        &self,
+        foreign_key: &Column<M, Id>,
+        total: u16,
+        execute: F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        // The dot in the quoted rank alias is outside the model identifier grammar.
+        let mut sql = b"SELECT ".to_vec();
+        self.render_columns(&mut sql);
+        sql.extend_from_slice(b" FROM (SELECT ");
+        self.render_columns(&mut sql);
+        sql.extend_from_slice(b", ROW_NUMBER() OVER (PARTITION BY ");
+        quoted(&mut sql, foreign_key.name);
+        self.render_order(&mut sql);
+        sql.extend_from_slice(br#") AS "pack.rank""#);
+        let slot = self.render_source(&mut sql);
+        sql.extend_from_slice(br#") AS ranked WHERE "pack.rank" <= "#);
+        verified::append_placeholder(&mut sql, false, slot);
+        sql.extend_from_slice(b" ORDER BY ");
+        quoted(&mut sql, foreign_key.name);
+        sql.extend_from_slice(br#", "pack.rank""#);
+        let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
+        fetch_rows(sql, self.bind_values(), total, execute)
+    }
+}
+
+/// Multiple relationships for one record. Destructure related in call order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithRelations<M, T> {
+    pub record: M,
+    pub related: T,
+}
+
+/// Two branches of a preload plan, both rooted at the same records.
+pub struct Siblings<A, B>(A, B);
+
+type TogetherMany<M, A, C, K, N> = Together<M, A, HasMany<M, C, K>, C, N>;
+type Together<M, A, R, C, N> = Preload<M, Siblings<A, (R, Preload<C, N>)>>;
+
+// A plain Select converts to Preload<M, ()> as a leaf. Only an existing
+// relationship can be paired with a sibling.
+pub trait Nonempty {}
+impl<R, C: Model, N> Nonempty for (R, Preload<C, N>) {}
+impl<A, B> Nonempty for Siblings<A, B> {}
+
+impl<M: Model, A: Attach<M> + Nonempty> Preload<M, A> {
+    /// Load another association on the same records in a separate query.
+    pub fn preload<C: Model, R, N>(
+        self,
+        relation: R,
+        selection: impl Into<Preload<C, N>>,
+    ) -> Together<M, A, R, C, N>
+    where
+        (R, Preload<C, N>): Attach<M>,
+    {
+        Preload {
+            query: self.query,
+            path: Siblings(self.path, (relation, selection.into())),
+            per_parent: self.per_parent,
+        }
+    }
+
+    /// Load another has-many relationship with a separate limit for each parent.
+    pub fn preload_per_parent<C: Model, K: ForeignKey, N: Attach<C>>(
+        self,
+        relation: HasMany<M, C, K>,
+        children: impl Into<Preload<C, N>>,
+        key: Column<C, Id>,
+        order: Order,
+    ) -> Result<TogetherMany<M, A, C, K, N>, BuildError> {
+        let ranked = self
+            .query
+            .preload_per_parent(relation, children, key, order)?;
+        Ok(Preload {
+            query: ranked.query,
+            path: Siblings(self.path, ranked.path),
+            per_parent: self.per_parent,
+        })
+    }
+}
+
+// A path loads one slot per borrowed record, preserving input order.
+// Only after every branch succeeds do we move the records into the output.
+pub trait Attach<M: Model>: Sized {
+    type Output;
+    type Slot;
+    fn width() -> usize {
+        1
+    }
+
+    fn finish(record: M, slot: Self::Slot) -> Self::Output;
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>;
+
+    fn attach<E, F>(
+        self,
+        records: Vec<M>,
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let slots = self.load(&records, depth, dialect, execute)?;
+        Ok(records
+            .into_iter()
+            .zip(slots)
+            .map(|(record, slot)| Self::finish(record, slot))
+            .collect())
+    }
+}
+
+impl<M: Model> Attach<M> for () {
+    type Output = M;
+    type Slot = ();
+
+    // Leaf records need neither a new output vector nor a traversal.
+    fn attach<E, F>(
+        self,
+        records: Vec<M>,
+        _: usize,
+        _: Dialect,
+        _: &mut F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        Ok(records)
+    }
+
+    fn finish(record: M, _: ()) -> M {
+        record
+    }
+    fn load<E, F>(
+        self,
+        records: &[M],
+        _: usize,
+        _: Dialect,
+        _: &mut F,
+    ) -> Result<Vec<()>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        Ok(vec![(); records.len()])
+    }
+}
+
+impl<M: Model, A: Attach<M>, B: Attach<M>> Attach<M> for Siblings<A, B> {
+    type Output = WithRelations<M, Self::Slot>;
+    type Slot = (A::Slot, B::Slot);
+    fn width() -> usize {
+        A::width() + 1
+    }
+
+    fn finish(record: M, related: Self::Slot) -> Self::Output {
+        WithRelations { record, related }
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let index = A::width();
+        let branch = |index, error| FetchError::PreloadBranch {
+            depth,
+            index,
+            error: Box::new(error),
+        };
+        // Appending a sibling nests the previous branches on the left.
+        // They have already assigned their own indices when there is more than one.
+        let left = self
+            .0
+            .load(records, depth, dialect, execute)
+            .map_err(|error| if index == 1 { branch(0, error) } else { error })?;
+        let right = self
+            .1
+            .load(records, depth, dialect, execute)
+            .map_err(|error| branch(index, error))?;
+        Ok(left.into_iter().zip(right).collect())
+    }
+}
+
+impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Attach<M>
+    for (HasMany<M, C, K>, Preload<C, N>)
+{
+    type Output = WithChildren<M, N::Output>;
+    type Slot = Vec<N::Output>;
+    fn finish(record: M, children: Self::Slot) -> Self::Output {
+        WithChildren { record, children }
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let (relation, mut children) = self;
+        children.query.with_dialect(dialect);
+        let groups = relation
+            .preload_page(records, children.query, children.per_parent, &mut *execute)
+            .map_err(|error| FetchError::Preload {
+                depth,
+                error: Box::new(error),
+            })?;
+
+        // Load descendants once for all the groups, then restore their boundaries.
+        let mut lengths = Vec::with_capacity(groups.len());
+        let mut rows = Vec::new();
+        for group in groups {
+            lengths.push(group.rows.len());
+            rows.extend(group.rows);
+        }
+        let mut loaded = children
+            .path
+            .attach(rows, depth + 1, dialect, execute)?
+            .into_iter();
+        Ok(lengths
+            .into_iter()
+            .map(|length| loaded.by_ref().take(length).collect())
+            .collect())
+    }
+}
+
+impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Attach<M>
+    for (HasOne<M, C, K>, Preload<C, N>)
+{
+    type Output = WithChild<M, N::Output>;
+    type Slot = Option<N::Output>;
+    fn finish(record: M, child: Self::Slot) -> Self::Output {
+        WithChild { record, child }
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let (relation, mut children) = self;
+        children.query.with_dialect(dialect);
+        let slots = relation
+            .preload_page(records, children.query, &mut *execute)
+            .map_err(|error| FetchError::Preload {
+                depth,
+                error: Box::new(error),
+            })?;
+        let present: Vec<_> = slots.iter().map(Option::is_some).collect();
+        let rows = slots.into_iter().flatten().collect();
+        let mut loaded = children
+            .path
+            .attach(rows, depth + 1, dialect, execute)?
+            .into_iter();
+        Ok(present
+            .into_iter()
+            .map(|found| if found { loaded.next() } else { None })
+            .collect())
+    }
+}
+
+// The association loader validates each link before we traverse descendants.
+pub trait Resolve<T>: ForeignKey {
+    type Output;
+    fn resolve(link: Self::Link, parents: &[Arc<T>]) -> Self::Output;
+}
+
+impl<T> Resolve<T> for Id {
+    type Output = Arc<T>;
+    fn resolve(index: usize, parents: &[Arc<T>]) -> Self::Output {
+        Arc::clone(&parents[index])
+    }
+}
+
+impl<T> Resolve<T> for Option<Id> {
+    type Output = Option<Arc<T>>;
+    fn resolve(link: Option<usize>, parents: &[Arc<T>]) -> Self::Output {
+        link.map(|index| Id::resolve(index, parents))
+    }
+}
+
+impl<M: Model, P: Model, K: ForeignKey, N: Attach<P>> Attach<M>
+    for (BelongsTo<M, P, K>, Preload<P, N>)
+where
+    K: Resolve<N::Output>,
+{
+    type Output = WithParent<M, K::Output>;
+    type Slot = K::Output;
+    fn finish(record: M, parent: Self::Slot) -> Self::Output {
+        WithParent { record, parent }
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let (relation, mut parents) = self;
+        parents.query.with_dialect(dialect);
+        let links = relation
+            .preload_page(records, parents.query, &mut *execute)
+            .map_err(|error| FetchError::Preload {
+                depth,
+                error: Box::new(error),
+            })?;
+        let loaded = parents
+            .path
+            .attach(links.parents, depth + 1, dialect, execute)?;
+        let shared: Vec<_> = loaded.into_iter().map(Arc::new).collect();
+        Ok(links
+            .child_to_parent
+            .into_iter()
+            .map(|link| K::resolve(link, &shared))
+            .collect())
+    }
+}
+
+impl<M: Model, N: Attach<M>> sealed::Sealed for Preload<M, N> {}
+impl<M: Model, N: Attach<M>> ReadQuery for Preload<M, N> {
+    type Output = N::Output;
+    fn run<E, F>(self, dialect: Dialect, mut execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let records = self.query.run(dialect, &mut execute)?;
+        self.path.attach(records, 1, dialect, &mut execute)
+    }
+}

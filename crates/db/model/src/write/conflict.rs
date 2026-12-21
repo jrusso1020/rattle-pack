@@ -90,6 +90,15 @@ impl<M: Model> Insert<M> {
             return Err(BuildError::DuplicateColumn);
         }
         let spec = policy.spec;
+        // The same target also scopes find-or-create's fallback read.
+        if self
+            .protected_keys
+            .iter()
+            .flatten()
+            .any(|name| !spec.keys.contains(name))
+        {
+            return Err(BuildError::ProtectedColumn);
+        }
         for &name in spec.keys.iter().chain(&spec.replacements) {
             self.check(name)?;
         }
