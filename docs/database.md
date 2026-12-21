@@ -79,7 +79,7 @@ pub mod library {
 - Declare one or two required fields per key. Fields default to `Id`. Write `keys { pub by_uuid(public_id: Uuid); pub in_project(project, public_id: Uuid); }` for alternate UUID lookups. Use a different name for each method and field.
 - Pass `Shelf::identity()?.select((library, number))?` to `db.optional`. A second result signals a uniqueness error. Use `predicate` to compose a filter, `update` to change other fields, or `delete` to remove the matching record. Updating through a key protects all its columns.
 - Pass `Shelf::volumes()?.select(&shelf, limit)?` to `db.all` and `Volume::location()?.select(&volume)?` to `db.optional`. The association pairs columns in declaration order. Its writes bind both owner columns. A child key used by `update_by_key` or `delete_by_key` must be unique within the shelf.
-- Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and a trusted `Change::Sql` for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
+- Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and [`Change::AddForeignKey`](#adding-a-foreign-key-to-existing-rows) for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
 - Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
 
 ### Reading composite associations
@@ -198,7 +198,7 @@ pub mod passes {
 - Use `PgRange::half_open(start, end)` for an inclusive start and exclusive end. For other combinations, use `PgRange::new(lower, upper)` with `std::ops::Bound::{Included, Excluded, Unbounded}`. Use `PgRange::unbounded()` for all points and `PgRange::empty()` for no points. A missing range requires `Option<PgRange<T>>`.
 - `bounds()` returns the normalized pair, or `None` for an empty range. Test a point in memory with `range.contains(&point)`. On a column, use `contains_value(&point)` for a point and `contains(&range)`, `contained_by(&range)`, `overlaps(&range)` or `adjacent(&range)` for two ranges. The database determines adjacency. Containment includes an empty subrange.
 - `PgRange::parse` accepts `empty` or two comma-separated bounds with bracket or parenthesis delimiters. Omit a bound for an open end. Use each scalar's grammar, including optional quotes around timestamps. Reversed bounds, explicit infinity values and unrepresentable successors are errors. Integer and date ranges normalize to an inclusive lower and exclusive upper when bounded. Decimal and timestamp ranges retain their endpoint choices. The input and binding each fit 8,192 bytes.
-- Use a database exclusion constraint when conflicting bookings must be impossible. A prior availability check alone can race. Run `scripts/showcase constraints` for [studio reservations](../crates/db/examples/constraints.rs) with a GiST exclusion constraint, mapped errors, adjacent bookings and [independent checks](../scripts/test-constraints) from another time zone.
+- Use a [database exclusion constraint](#named-checks-unique-keys-and-exclusions) when conflicting bookings must be impossible. A prior availability check alone can race. Run `scripts/showcase constraints` for [studio reservations](../crates/db/examples/constraints.rs) with a GiST exclusion constraint, mapped errors, adjacent bookings and [independent checks](../scripts/test-constraints) from another time zone.
 
 ### JSONB documents
 
@@ -1449,7 +1449,7 @@ Each update, delete and unlink matches the song ID **and both owner columns**. A
 | `owner(org, list?)` | Required organization and nullable list, default `MATCH SIMPLE` | Keep the organization, clear the list |
 | `owner(org?, list?)` | Two nullable fields and `MATCH FULL` | Clear both together |
 
-Place the required column first when only one component is nullable. The question marks must match the model. Add the [foreign key constraint](https://www.postgresql.org/docs/16/ddl-constraints.html) in the migration. PostgreSQL's default matching permits a half-filled nullable pair. `MATCH FULL` rejects it even for direct SQL writers. Inverse loads also reject a half-filled full pair with `BuildError::PartialKey`. Run `scripts/showcase nested` to exercise both unlink policies and recovery from a stale edit.
+Place the required column first when only one component is nullable. The question marks must match the model. Add the [foreign key constraint](#adding-a-foreign-key-to-existing-rows) in the migration. PostgreSQL's default matching permits a half-filled nullable pair. `MATCH FULL` rejects it even for direct SQL writers. Inverse loads also reject a half-filled full pair with `BuildError::PartialKey`. Run `scripts/showcase nested` to exercise both unlink policies and recovery from a stale edit.
 
 ## Removing children explicitly
 
@@ -2876,6 +2876,127 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 - Keep `Migration::new` for existing scripts. When converting a version, compare `migration.sql()` against the original bytes before applying. A change in whitespace counts as drift. The Notes and Dispatch showcases compare the stored scripts with their original SQL fixtures.
 
 **Upgrading Rust callers.** `Migration` now owns its SQL. Use `migration.sql()` in place of field access. Borrow the manifest or clone an entry when reusing it. The type implements `Clone` and no longer implements `Copy`.
+
+### Named checks, unique keys and exclusions
+
+For a single studio, two active reservations may touch at an endpoint but cannot share time. A cancelled reservation keeps its reference and releases its time. Each database rule has a stable name you can reuse when [mapping write errors](#casting-and-database-errors).
+
+```rust
+pub fn studio_schema() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::schema::{
+        Change, Check, CheckExpr, Column, Deferrable, Exclude, Exclusion,
+        ExclusionMethod, IndexPredicate, Kind, RangeType, Table, Text, Unique,
+    };
+    use pack_db::{Migration, PostgresSchema};
+
+    let studio = Table::new("reservations")
+        .add("id", Kind::Identity)
+        .add("reference", Text::new())
+        .add("during", Kind::Range(RangeType::Timestamp))
+        .column(Column::new("cancelled_at", Kind::Timestamp { default_now: false }).nullable());
+    let active = Exclusion::new(
+        "active_time", "reservations", ExclusionMethod::Gist,
+        &[Exclude::Overlaps("during")],
+    )
+    .predicate(IndexPredicate::IsNull("cancelled_at"))
+    .deferrable(Deferrable::InitiallyDeferred);
+
+    Migration::schema(1, "studio", PostgresSchema, &[
+        Change::CreateTable(studio),
+        Change::AddUnique(Unique::new("reference_key", "reservations", &["reference"])),
+        Change::AddCheck(Check::new(
+            "nonempty_time", "reservations", CheckExpr::NonEmptyRange("during"),
+        )),
+        Change::AddExclusion(active),
+    ])
+}
+```
+
+Use half-open intervals such as `[12:00, 13:00)` and `[13:00, 14:00)`. To swap them, update both reservations in one transaction. Match each ID and its previous interval. Return an error on a missing match so the first edit rolls back if the second row changed. Check the result of the transaction before reporting success. A conflict left at commit returns `TransactionError::Commit` even if both updates returned records.
+
+| Rule | Behavior |
+| --- | --- |
+| `Check` | Compare columns or compare a column with an integer or text literal. Also supports `IsNotNull` and `NonEmptyRange`. A SQL comparison with NULL can pass a check. Require a value separately. Use `not_valid()` and a later `ValidateConstraint` to [stage validation](#adding-a-foreign-key-to-existing-rows). |
+| `Unique` | Use one column or a list. NULLs are distinct by default. On PostgreSQL 15 or later, `nulls_not_distinct()` makes repeated missing values conflict within the same key. |
+| `Exclusion` | Reject a pair of rows when every listed comparison is true. Use B-tree equality or GiST range overlap. A predicate can limit the rule to rows with a NULL or non-NULL field. PostgreSQL checks operator classes. Scalar equality in GiST may require an extension. |
+
+Unique and exclusion constraints own their indexes. Use `DropConstraint` to remove them. Renaming their index also renames the constraint. Both are non-deferrable by default. Keep a non-deferrable unique key for [upserts](#upserts). [PostgreSQL](https://www.postgresql.org/docs/16/sql-createtable.html) cannot use a deferrable constraint as a conflict arbiter. Checks always apply immediately.
+
+Run `scripts/showcase constraints` for the [booking example](../crates/db/examples/constraints.rs). It starts with immediate rules so conflicts map to fields, then changes the timing in a new migration and swaps two reservations. [Independent SQL](../scripts/test-constraints) checks each reservation ID and interval.
+
+### Adding a foreign key to existing rows
+
+A poster can belong to a set list or be unassigned. Version 1 created `set_lists` with a primary key on `(org, number)` and a `posters` table with two nullable columns, `org` and `list`. Each pair below maps a child column to its parent. A renumbered set list moves its posters with it. Removing a list keeps the posters and clears both key columns.
+
+```rust
+pub fn poster_versions() -> Result<[pack_db::Migration; 2], pack_db::schema::SchemaError> {
+    use pack_db::schema::{Change, ForeignKey, ForeignKeyAction};
+    use pack_db::{Migration, PostgresSchema};
+
+    let owner = ForeignKey::new(
+        "poster_owner", "posters", "set_lists",
+        &[("org", "org"), ("list", "number")],
+    )
+    .match_full()
+    .on_update(ForeignKeyAction::Cascade)
+    .on_delete(ForeignKeyAction::SetNull)
+    .not_valid();
+
+    Ok([
+        Migration::schema(2, "protect_posters", PostgresSchema, &[
+            Change::AddForeignKey(owner),
+        ])?,
+        Migration::schema(3, "validate_posters", PostgresSchema, &[
+            Change::ValidateConstraint("posters", "poster_owner"),
+        ])?,
+    ])
+}
+```
+
+1. Append both versions to the manifest. Run `db.migrate_to(&changes, 2)` to commit protection for new writes. `not_valid()` skips the initial scan of old rows. Running both versions in one call would put them in the same transaction.
+2. Review old data and repair incomplete or missing links. With `match_full()`, either both columns must be NULL or the pair must identify a parent. Use the default simple match for a song that retains its organization when unlinked. Avoid clearing a column that also controls access.
+3. Run `db.migrate(&changes)`. If validation fails, version 2 remains in force. Correct the data and retry version 3. Check `migration_status` after an uncertain commit. Both stages still take [PostgreSQL locks](https://www.postgresql.org/docs/16/sql-altertable.html).
+
+**Checking new writes at commit** is a separate choice. The [set list example](../crates/db/examples/nested.rs) uses `.deferrable(Deferrable::InitiallyDeferred)` for songs. A statement can return an updated record and the transaction can still fail with `TransactionError::Commit`. Publish results only after a confirmed commit. The default key checks immediately and cannot be deferred. `InitiallyImmediate` allows explicit deferral in a transaction.
+
+- `on_update` and `on_delete` default to `NoAction`. Other options are `Restrict`, `Cascade`, `SetNull` and `SetDefault`. Actions affect the whole key. A delete cascade removes dependent rows. Of these parent-side actions, only the `NoAction` check can be deferred in [PostgreSQL](https://www.postgresql.org/docs/16/sql-createtable.html). `Restrict` always checks immediately.
+- Use a stable name for mapping database errors. `Change::DropConstraint("posters", "poster_owner")` removes the constraint with `RESTRICT`. Replace it in the same migration when changing the policy. Leave installed versions untouched.
+- Both tables use the same schema prefix. Preflight checks known column types for equality, treating numeric precisions as the same storage family. PostgreSQL checks the live schema and the parent key's uniqueness. Index the child columns separately when needed.
+
+Run `scripts/showcase nested` to see a partial pair rejected, an old poster repaired and a song move rolled back at commit.
+
+### Changing an existing schema
+
+Append a version and use the new names as soon as each rename takes effect. Suppose version 1 created `items` with an index `items_by_name`, a populated `name` column, an integer `cost` with a default, and an obsolete `legacy_code`. After checking that every name is present, costs fit the new precision and the old codes can be discarded, install this as version 2.
+
+```rust
+pub mod evolution {
+    use pack_db::schema::{AlterColumn, Change, ColumnType, DefaultValue, SchemaError};
+    use pack_db::{Migration, PostgresSchema};
+
+    pub fn upgrade() -> Result<Migration, SchemaError> {
+        let money = ColumnType::FixedDecimal { precision: 10, scale: 2 };
+        Migration::schema(2, "publish_offers", PostgresSchema, &[
+            Change::RenameTable { from: "items", to: "offers" },
+            Change::RenameColumn { table: "offers", from: "name", to: "title" },
+            Change::RenameIndex { from: "items_by_name", to: "offers_by_title" },
+            Change::AlterColumn("offers", "cost", AlterColumn::DropDefault),
+            Change::AlterColumn("offers", "cost", AlterColumn::Type(money)),
+            Change::AlterColumn("offers", "cost",
+                AlterColumn::SetDefault(DefaultValue::Decimal("12.50"))),
+            Change::AlterColumn("offers", "title", AlterColumn::SetNotNull),
+            Change::DropColumn("offers", "legacy_code"),
+        ])
+    }
+}
+```
+
+- An existing cost of 7 becomes 7.00. A new offer that omits cost gets 12.50. A default leaves existing NULLs alone. Plan an explicit backfill before `SetNotNull` if any are present. [Dispatch](../examples/dispatch/src/schema.rs) preserves unknown event times and sets a default for future events.
+- `Type` changes storage using PostgreSQL's assignment cast. It adds no checks such as a ban on numeric NaN. Review existing defaults and constraints separately. A custom `USING` clause requires trusted SQL. [ALTER TABLE](https://www.postgresql.org/docs/16/sql-altertable.html) can take an exclusive lock, scan or rewrite a table.
+- `DropColumn`, `DropIndex` and `DropTable` use `RESTRICT`. External dependencies can block a drop. A successful drop can still destroy data and local indexes. Plan recovery before committing. The runner has no automatic down migration.
+- Validation follows typed declarations in this version. PostgreSQL checks prior schema, data and dependencies. Update exhaustive matches on `Change` and `SchemaError` for the new schema operations, including `AddCheck`, `AddUnique`, `AddExclusion` and the `InvalidConstraint` error.
+
+Run `scripts/showcase migrations` to watch the [archive upgrade](../crates/db/examples/migrations.rs) reject a required timestamp, restore the old table and retry the unrecorded version with a nullable timestamp.
 
 ### Schema prefixes
 

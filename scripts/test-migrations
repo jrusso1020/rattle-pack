@@ -18,7 +18,7 @@ wait "$pid"
 [[ $(sort "$tmp/first" "$tmp/second") == $'Installed 0\nInstalled 1' ]]
 echo 'Read-only status and concurrent installers passed.'
 run_example
-[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4,5,6,7,8}' ]]
+[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4,5,6,7,8,9}' ]]
 [[ $(sql -At <<'SQL'
 SELECT count(*) = 2
    AND count(*) FILTER (WHERE id = 1 AND author IS NULL) = 1
@@ -82,12 +82,13 @@ echo 'Independent SQL matched every thumbnail byte and rejected a 4096-byte writ
 [[ $(sql -At <<'SQL'
 SELECT to_regclass('archive.books_by_title') IS NOT NULL
    AND to_regclass('public.books_by_title') IS NOT NULL
-   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'archive.editions'::regclass
+   AND to_regclass('archive.editions') IS NULL
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'archive.publications'::regclass
      AND confrelid = 'archive.books'::regclass AND contype = 'f')
-   AND (SELECT count(*) FROM archive.editions) = 1
-   AND EXISTS (SELECT FROM archive.editions e JOIN archive.books a ON e.book_id = a.id
+   AND (SELECT count(*) FROM archive.publications) = 1
+   AND EXISTS (SELECT FROM archive.publications e JOIN archive.books a ON e.book_id = a.id
      JOIN public.books p ON p.id = a.id
-     WHERE e.label = 'Published' AND a.title = 'Archived book' AND p.title <> a.title);
+     WHERE e.status = 'Published' AND e.recorded_at IS NULL AND a.title = 'Archived book' AND p.title <> a.title);
 SQL
 ) == t ]]
 echo 'Both schemas retained their own books, indexes and edition links.'

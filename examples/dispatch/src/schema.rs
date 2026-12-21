@@ -1,5 +1,7 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text, Uuid};
+use pack_db::schema::{
+    AlterColumn, BigInt, Change, Column, DefaultValue, Kind, SchemaError, Table, Text, Uuid,
+};
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
@@ -53,9 +55,15 @@ fn migrations() -> Result<Vec<Migration>, SchemaError> {
                 "activity",
                 Column::new("occurred_at", Kind::Timestamp { default_now: false }).nullable(),
             ),
-            Change::Sql("ALTER TABLE public.activity ALTER COLUMN occurred_at SET DEFAULT CURRENT_TIMESTAMP;
-REVOKE INSERT ON public.activity FROM dispatch_app;
-GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;"),
+            Change::AlterColumn(
+                "activity",
+                "occurred_at",
+                AlterColumn::SetDefault(DefaultValue::CurrentTimestamp),
+            ),
+            Change::Sql(
+                "REVOKE INSERT ON public.activity FROM dispatch_app;
+GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;",
+            ),
         ],
     )?;
     let identifiers = Migration::schema(

@@ -1,7 +1,8 @@
 //! PostgreSQL DDL for explicitly qualified tables. Formatting is part of migration history.
 use pack_model::schema::{
-    identifier, ArrayType, Change, Column, IndexKey, IndexPredicate, Kind, RangeType, Schema,
-    SchemaDialect, SchemaError,
+    identifier, AlterColumn, ArrayType, Change, CheckExpr, Column, ColumnType, Compare,
+    DefaultValue, Deferrable, Exclude, Exclusion, ExclusionMethod, ForeignKey, ForeignKeyAction,
+    IndexKey, IndexPredicate, Kind, RangeType, Schema, SchemaDialect, SchemaError,
 };
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
@@ -18,15 +19,9 @@ fn literal(value: &str) -> String {
     }
 }
 
-fn column(namespace: &str, c: &Column) -> String {
-    let name = c.name;
-    let ty = match c.kind {
-        Kind::Identity => {
-            return format!(
-                "{name} bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK ({name} > 0)"
-            )
-        }
-        Kind::Array(element) => match element {
+fn storage(kind: ColumnType) -> String {
+    match kind {
+        ColumnType::Array(element) => match element {
             ArrayType::Text => "text[]",
             ArrayType::Jsonb => "jsonb[]",
             ArrayType::BigInt => "bigint[]",
@@ -39,8 +34,8 @@ fn column(namespace: &str, c: &Column) -> String {
             ArrayType::LocalTimestamp => "timestamp without time zone[]",
             ArrayType::Timestamp => "timestamptz[]",
         },
-        Kind::Text(_) => "text",
-        Kind::Range(element) => match element {
+        ColumnType::Text => "text",
+        ColumnType::Range(element) => match element {
             RangeType::Integer => "int4range",
             RangeType::BigInt => "int8range",
             RangeType::Decimal => "numrange",
@@ -48,21 +43,53 @@ fn column(namespace: &str, c: &Column) -> String {
             RangeType::LocalTimestamp => "tsrange",
             RangeType::Timestamp => "tstzrange",
         },
-        Kind::Jsonb => "jsonb",
-        Kind::Binary(_) => "bytea",
-        Kind::BigInt(_) => "bigint",
-        Kind::Boolean(_) => "boolean",
-        Kind::Decimal | Kind::FixedDecimal { .. } => "numeric",
-        Kind::Date => "date",
-        Kind::Time => "time without time zone",
-        Kind::LocalTimestamp => "timestamp without time zone",
-        Kind::Timestamp { .. } | Kind::StatementTimestamp => "timestamptz",
-        Kind::Uuid(_) => "uuid",
-    };
-    let mut sql = format!("{name} {ty}");
-    if let Kind::FixedDecimal { precision, scale } = c.kind {
-        sql.push_str(&format!("({precision}, {scale})"));
+        ColumnType::Jsonb => "jsonb",
+        ColumnType::Binary => "bytea",
+        ColumnType::BigInt => "bigint",
+        ColumnType::Boolean => "boolean",
+        ColumnType::Decimal => "numeric",
+        ColumnType::FixedDecimal { precision, scale } => {
+            return format!("numeric({precision}, {scale})")
+        }
+        ColumnType::Date => "date",
+        ColumnType::Time => "time without time zone",
+        ColumnType::LocalTimestamp => "timestamp without time zone",
+        ColumnType::Timestamp => "timestamptz",
+        ColumnType::Uuid => "uuid",
     }
+    .to_owned()
+}
+
+fn alteration(action: AlterColumn) -> String {
+    match action {
+        AlterColumn::SetNotNull => "SET NOT NULL".into(),
+        AlterColumn::DropNotNull => "DROP NOT NULL".into(),
+        AlterColumn::DropDefault => "DROP DEFAULT".into(),
+        AlterColumn::Type(ty) => format!("TYPE {}", storage(ty)),
+        AlterColumn::SetDefault(value) => {
+            let sql = match value {
+                DefaultValue::Text(text) => literal(text),
+                DefaultValue::Decimal(number) => format!("{}::numeric", literal(number)),
+                DefaultValue::BigInt(n) => n.to_string(),
+                DefaultValue::Boolean(true) => "TRUE".into(),
+                DefaultValue::Boolean(false) => "FALSE".into(),
+                DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
+                DefaultValue::StatementTimestamp => "statement_timestamp()".into(),
+                DefaultValue::RandomUuid => "gen_random_uuid()".into(),
+            };
+            format!("SET DEFAULT {sql}")
+        }
+    }
+}
+
+fn column(namespace: &str, c: &Column) -> String {
+    let name = c.name;
+    if matches!(c.kind, Kind::Identity) {
+        return format!(
+            "{name} bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK ({name} > 0)"
+        );
+    }
+    let mut sql = format!("{name} {}", storage(c.kind.column_type()));
     if !c.nullable {
         sql.push_str(" NOT NULL");
     }
@@ -121,6 +148,88 @@ fn column(namespace: &str, c: &Column) -> String {
     sql
 }
 
+fn timing(value: Deferrable) -> &'static str {
+    match value {
+        Deferrable::NotDeferrable => "",
+        Deferrable::InitiallyImmediate => " DEFERRABLE INITIALLY IMMEDIATE",
+        Deferrable::InitiallyDeferred => " DEFERRABLE INITIALLY DEFERRED",
+    }
+}
+
+fn predicate_sql(test: IndexPredicate) -> String {
+    match test {
+        IndexPredicate::IsNull(field) => format!("{field} IS NULL"),
+        IndexPredicate::IsNotNull(field) => format!("{field} IS NOT NULL"),
+    }
+}
+
+fn check_sql(expr: CheckExpr) -> String {
+    let op = |compare| match compare {
+        Compare::Eq => "=",
+        Compare::Ne => "<>",
+        Compare::Lt => "<",
+        Compare::Le => "<=",
+        Compare::Gt => ">",
+        Compare::Ge => ">=",
+    };
+    match expr {
+        CheckExpr::Columns(a, cmp, b) => format!("{a} {} {b}", op(cmp)),
+        CheckExpr::Integer(a, cmp, n) => format!("{a} {} {n}", op(cmp)),
+        CheckExpr::Text(a, cmp, value) => format!("{a} {} {}", op(cmp), literal(value)),
+        CheckExpr::NonEmptyRange(name) => format!("NOT isempty({name})"),
+        CheckExpr::IsNotNull(name) => format!("{name} IS NOT NULL"),
+    }
+}
+
+fn exclusion_sql(rule: &Exclusion) -> String {
+    let method = match rule.method {
+        ExclusionMethod::BTree => "btree",
+        ExclusionMethod::Gist => "gist",
+    };
+    let keys: Vec<_> = rule
+        .keys
+        .iter()
+        .map(|k| match k {
+            Exclude::Equal(col) => format!("{col} WITH ="),
+            Exclude::Overlaps(col) => format!("{col} WITH &&"),
+        })
+        .collect();
+    let mut sql = format!("EXCLUDE USING {method} ({})", keys.join(", "));
+    if let Some(test) = rule.predicate {
+        sql.push_str(&format!(" WHERE ({})", predicate_sql(test)));
+    }
+    sql.push_str(timing(rule.deferrable));
+    sql
+}
+
+fn foreign_key_sql(namespace: &str, fk: &ForeignKey) -> String {
+    let (local, remote): (Vec<_>, Vec<_>) = fk.columns.iter().copied().unzip();
+    let mut sql = format!(
+        "ALTER TABLE {namespace}.{} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {namespace}.{} ({})",
+        fk.table, fk.name, local.join(", "), fk.parent, remote.join(", ")
+    );
+    if fk.match_full {
+        sql.push_str(" MATCH FULL");
+    }
+    for (event, action) in [(" ON DELETE ", fk.on_delete), (" ON UPDATE ", fk.on_update)] {
+        let clause = match action {
+            ForeignKeyAction::NoAction => continue,
+            ForeignKeyAction::Restrict => "RESTRICT",
+            ForeignKeyAction::Cascade => "CASCADE",
+            ForeignKeyAction::SetNull => "SET NULL",
+            ForeignKeyAction::SetDefault => "SET DEFAULT",
+        };
+        sql.push_str(event);
+        sql.push_str(clause);
+    }
+    sql.push_str(timing(fk.deferrable));
+    if fk.not_valid {
+        sql.push_str(" NOT VALID");
+    }
+    sql.push_str(";\n");
+    sql
+}
+
 fn index_sql(
     namespace: &str,
     name: &str,
@@ -132,8 +241,7 @@ fn index_sql(
     let prefix = if unique { "UNIQUE " } else { "" };
     let condition = match predicate {
         None => String::new(),
-        Some(IndexPredicate::IsNull(field)) => format!(" WHERE {field} IS NULL"),
-        Some(IndexPredicate::IsNotNull(field)) => format!(" WHERE {field} IS NOT NULL"),
+        Some(test) => format!(" WHERE {}", predicate_sql(test)),
     };
     format!("CREATE {prefix}INDEX {name} ON {namespace}.{table} ({columns}){condition};\n")
 }
@@ -181,11 +289,65 @@ impl SchemaDialect for InSchema {
                         lines.join(",\n    ")
                     ));
                 }
+                Change::AddCheck(rule) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{} ADD CONSTRAINT {} CHECK ({}){};\n",
+                    rule.table,
+                    rule.name,
+                    check_sql(rule.expression),
+                    if rule.not_valid { " NOT VALID" } else { "" }
+                )),
+                Change::AddUnique(rule) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{} ADD CONSTRAINT {} UNIQUE{} ({}){};\n",
+                    rule.table,
+                    rule.name,
+                    if rule.nulls_not_distinct {
+                        " NULLS NOT DISTINCT"
+                    } else {
+                        ""
+                    },
+                    rule.columns.join(", "),
+                    timing(rule.deferrable)
+                )),
+                Change::AddExclusion(rule) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{} ADD CONSTRAINT {} {};\n",
+                    rule.table,
+                    rule.name,
+                    exclusion_sql(rule)
+                )),
+                Change::AddForeignKey(fk) => sql.push_str(&foreign_key_sql(&namespace, fk)),
+                Change::ValidateConstraint(table, name) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{table} VALIDATE CONSTRAINT {name};\n"
+                )),
+                Change::DropConstraint(table, name) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{table} DROP CONSTRAINT {name} RESTRICT;\n"
+                )),
                 Change::AddColumn(table, c) => {
                     sql.push_str(&format!(
                         "ALTER TABLE {namespace}.{table} ADD COLUMN {};\n",
                         column(&namespace, c)
                     ));
+                }
+                Change::RenameTable { from, to } => {
+                    sql.push_str(&format!("ALTER TABLE {namespace}.{from} RENAME TO {to};\n"))
+                }
+                Change::RenameColumn { table, from, to } => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{table} RENAME COLUMN {from} TO {to};\n"
+                )),
+                Change::RenameIndex { from, to } => {
+                    sql.push_str(&format!("ALTER INDEX {namespace}.{from} RENAME TO {to};\n"))
+                }
+                Change::AlterColumn(table, name, action) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{table} ALTER COLUMN {name} {};\n",
+                    alteration(*action)
+                )),
+                Change::DropColumn(table, name) => sql.push_str(&format!(
+                    "ALTER TABLE {namespace}.{table} DROP COLUMN {name} RESTRICT;\n"
+                )),
+                Change::DropTable(table) => {
+                    sql.push_str(&format!("DROP TABLE {namespace}.{table} RESTRICT;\n"))
+                }
+                Change::DropIndex(name) => {
+                    sql.push_str(&format!("DROP INDEX {namespace}.{name} RESTRICT;\n"))
                 }
                 Change::Index {
                     name,
@@ -462,6 +624,147 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
             "    source uuid NOT NULL REFERENCES \"group\".sources(id)\n);\n",
             "CREATE INDEX logs_by_message ON \"group\".logs (lower(message COLLATE \"C\")) WHERE message IS NOT NULL;\n"
         ));
+    }
+
+    #[test]
+    fn named_constraints_keep_check_values_and_timing_separate() {
+        use pack_model::schema::{Check, Unique};
+        let sql = Migration::schema(
+            1,
+            "schedule",
+            PostgresSchema::in_schema("stage"),
+            &[
+                Change::AddCheck(
+                    Check::new(
+                        "allowed",
+                        "slots",
+                        CheckExpr::Text("label", Compare::Ne, "O'Brien"),
+                    )
+                    .not_valid(),
+                ),
+                Change::AddUnique(
+                    Unique::new("position", "slots", &["org", "rank"])
+                        .nulls_not_distinct()
+                        .deferrable(Deferrable::InitiallyDeferred),
+                ),
+                Change::AddExclusion(
+                    Exclusion::new(
+                        "reserved",
+                        "slots",
+                        ExclusionMethod::Gist,
+                        &[Exclude::Overlaps("during")],
+                    )
+                    .predicate(IndexPredicate::IsNull("cancelled_at"))
+                    .deferrable(Deferrable::InitiallyImmediate),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            sql.sql(),
+            r#"ALTER TABLE "stage".slots ADD CONSTRAINT allowed CHECK (label <> 'O''Brien') NOT VALID;
+ALTER TABLE "stage".slots ADD CONSTRAINT position UNIQUE NULLS NOT DISTINCT (org, rank) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE "stage".slots ADD CONSTRAINT reserved EXCLUDE USING gist (during WITH &&) WHERE (cancelled_at IS NULL) DEFERRABLE INITIALLY IMMEDIATE;
+"#
+        );
+    }
+
+    #[test]
+    fn foreign_keys_qualify_both_tables_and_preserve_mapping_order() {
+        let link = ForeignKey::new(
+            "song_owner",
+            "songs",
+            "lists",
+            &[("tenant", "org"), ("list_id", "id")],
+        );
+        let sql = Migration::schema(
+            1,
+            "links",
+            PostgresSchema::in_schema("music"),
+            &[
+                Change::AddForeignKey(link),
+                Change::DropConstraint("songs", "song_owner"),
+                Change::AddForeignKey(
+                    link.match_full()
+                        .on_delete(ForeignKeyAction::SetNull)
+                        .on_update(ForeignKeyAction::Cascade)
+                        .deferrable(Deferrable::InitiallyImmediate)
+                        .not_valid(),
+                ),
+                Change::ValidateConstraint("songs", "song_owner"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            sql.sql(),
+            r#"ALTER TABLE "music".songs ADD CONSTRAINT song_owner FOREIGN KEY (tenant, list_id) REFERENCES "music".lists (org, id);
+ALTER TABLE "music".songs DROP CONSTRAINT song_owner RESTRICT;
+ALTER TABLE "music".songs ADD CONSTRAINT song_owner FOREIGN KEY (tenant, list_id) REFERENCES "music".lists (org, id) MATCH FULL ON DELETE SET NULL ON UPDATE CASCADE DEFERRABLE INITIALLY IMMEDIATE NOT VALID;
+ALTER TABLE "music".songs VALIDATE CONSTRAINT song_owner;
+"#
+        );
+    }
+
+    #[test]
+    fn alterations_qualify_sources_and_escape_defaults() {
+        use AlterColumn::*;
+        let script = Migration::schema(
+            2,
+            "prices",
+            PostgresSchema::in_schema("shop"),
+            &[
+                Change::RenameTable {
+                    from: "items",
+                    to: "offers",
+                },
+                Change::RenameColumn {
+                    table: "offers",
+                    from: "name",
+                    to: "title",
+                },
+                Change::AlterColumn(
+                    "offers",
+                    "title",
+                    SetDefault(DefaultValue::Text("O'Brien; A\\B")),
+                ),
+                Change::AlterColumn("offers", "cost", DropDefault),
+                Change::AlterColumn(
+                    "offers",
+                    "cost",
+                    Type(ColumnType::FixedDecimal {
+                        precision: 8,
+                        scale: 2,
+                    }),
+                ),
+                Change::AlterColumn("offers", "cost", SetDefault(DefaultValue::Decimal("12.50"))),
+                Change::AlterColumn("offers", "cost", SetNotNull),
+                Change::AlterColumn("offers", "cost", DropNotNull),
+                Change::RenameIndex {
+                    from: "by_name",
+                    to: "by_title",
+                },
+                Change::DropIndex("by_title"),
+                Change::DropColumn("offers", "retired"),
+                Change::DropTable("staging"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            script.sql(),
+            r#"ALTER TABLE "shop".items RENAME TO offers;
+ALTER TABLE "shop".offers RENAME COLUMN name TO title;
+ALTER TABLE "shop".offers ALTER COLUMN title SET DEFAULT E'O''Brien; A\\B';
+ALTER TABLE "shop".offers ALTER COLUMN cost DROP DEFAULT;
+ALTER TABLE "shop".offers ALTER COLUMN cost TYPE numeric(8, 2);
+ALTER TABLE "shop".offers ALTER COLUMN cost SET DEFAULT '12.50'::numeric;
+ALTER TABLE "shop".offers ALTER COLUMN cost SET NOT NULL;
+ALTER TABLE "shop".offers ALTER COLUMN cost DROP NOT NULL;
+ALTER INDEX "shop".by_name RENAME TO by_title;
+DROP INDEX "shop".by_title RESTRICT;
+ALTER TABLE "shop".offers DROP COLUMN retired RESTRICT;
+DROP TABLE "shop".staging RESTRICT;
+"#
+        );
     }
 
     #[test]

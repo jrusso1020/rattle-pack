@@ -1,11 +1,13 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_db::migration::MigrationError;
 use pack_db::postgres::Error;
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
+use pack_db::schema::{
+    BigInt, Change, Column, ForeignKey, Kind, Table, Text as SqlText, Uuid as SqlUuid,
+};
 use pack_db::{
     associations, model, Binary, BuildError, Database, Id, LikePattern, Migration, Order,
-    PageLimit, Postgres, PostgresSchema, ReadQuery, Session, Text, TransactionError, Uuid,
-    WriteError, WriteSession,
+    PageLimit, Postgres, PostgresSchema, ReadQuery, Session, Text, Timestamp, TransactionError,
+    Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -492,10 +494,12 @@ fn shelves() -> Migration {
         &[
             Change::CreateTable(shelves),
             Change::CreateTable(volumes),
-            Change::Sql(
-                "ALTER TABLE public.volumes ADD FOREIGN KEY (library_id, shelf_no)
-                     REFERENCES public.shelves (library_id, number);",
-            ),
+            Change::AddForeignKey(ForeignKey::new(
+                "volume_shelf",
+                "volumes",
+                "shelves",
+                &[("library_id", "library_id"), ("shelf_no", "number")],
+            )),
         ],
     )
     .unwrap()
@@ -747,6 +751,95 @@ fn page_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+model! {
+    pub struct Publication("archive", "publications") {
+        #[generated]
+        pub id: Id,
+        pub book: Id => "book_id",
+        pub status: Text(64),
+        pub recorded: Option<Timestamp> => "recorded_at",
+    }
+}
+
+fn publications(require_history: bool) -> Migration {
+    use pack_db::schema::{AlterColumn, DefaultValue};
+    let mut changes = vec![
+        Change::RenameTable {
+            from: "editions",
+            to: "publications",
+        },
+        Change::RenameColumn {
+            table: "publications",
+            from: "label",
+            to: "status",
+        },
+        Change::AlterColumn(
+            "publications",
+            "status",
+            AlterColumn::SetDefault(DefaultValue::Text("Draft")),
+        ),
+        Change::AddColumn(
+            "publications",
+            Column::new("recorded_at", Kind::Timestamp { default_now: false }).nullable(),
+        ),
+        Change::AlterColumn(
+            "publications",
+            "recorded_at",
+            AlterColumn::SetDefault(DefaultValue::CurrentTimestamp),
+        ),
+    ];
+    // A default for future publications cannot supply a historical timestamp.
+    if require_history {
+        changes.push(Change::AlterColumn(
+            "publications",
+            "recorded_at",
+            AlterColumn::SetNotNull,
+        ));
+    }
+    Migration::schema(
+        9,
+        "publications",
+        PostgresSchema::in_schema("archive"),
+        &changes,
+    )
+    .unwrap()
+}
+
+fn evolve_archive(db: &Postgres<'_>, changes: &mut Vec<Migration>) -> Result<(), BuildError> {
+    changes.push(publications(true));
+    assert!(matches!(
+        db.migrate(changes),
+        Err(TransactionError::Operation(MigrationError::Install {
+            version: 9,
+            ..
+        }))
+    ));
+    changes.pop();
+    assert_eq!(db.migration_status(changes).unwrap().current(), 8);
+    let page = PageLimit::new(2).unwrap();
+    let original = db.all(ArchivedEdition::select(page)?).unwrap();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].label.as_bytes(), b"Published");
+
+    // Version 9 was never recorded. Correct it and retry the same upgrade.
+    changes.push(publications(false));
+    assert_eq!(db.migrate(changes).unwrap().current(), 9);
+    let rows = db.all(Publication::select(page)?).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, original[0].id);
+    assert_eq!(rows[0].book, original[0].book);
+    assert_eq!(rows[0].status, original[0].label);
+    assert!(rows[0].recorded.is_none());
+    let mut tx = db.begin().unwrap();
+    let draft = Publication::insert()?.set(Publication::book()?, &rows[0].book)?;
+    let inserted = tx.insert(draft).unwrap().unwrap();
+    assert_eq!(inserted.status.as_bytes(), b"Draft");
+    assert!(inserted.recorded.is_some());
+    tx.rollback().unwrap();
+    println!("Rejected NOT NULL restored version 8. Version 9 preserved the original publication and defaulted only the new one.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let create = Migration::new(
@@ -871,5 +964,6 @@ fn main() {
     changes.push(volume_priorities());
     assert_eq!(db.migrate(&changes).unwrap().current(), 8);
     page_shelves(&db).unwrap();
+    evolve_archive(&db, &mut changes).unwrap();
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
 }

@@ -1,6 +1,9 @@
 //! Run with scripts/showcase constraints on an empty, disposable PostgreSQL.
 use pack_db::postgres::{Error, PgTransaction};
-use pack_db::schema::{BigInt, Change, Column, Kind, RangeType, Table};
+use pack_db::schema::{
+    BigInt, Change, Check, CheckExpr, Column, Compare, Deferrable, Exclude, Exclusion,
+    ExclusionMethod, ForeignKey, Kind, RangeType, Table, Text as SqlText, Unique,
+};
 use pack_db::{
     model, BuildError, ConstraintKind, Database, Date, FieldCode, FieldError, Id, Insert,
     LocalTimestamp, Migration, PageLimit, PgRange, Postgres, PostgresSchema, SavepointError,
@@ -16,15 +19,47 @@ model! {
     }
 }
 
-const SCHEMA: &str = "
-CREATE TABLE public.rooms (id bigint PRIMARY KEY);
-INSERT INTO public.rooms VALUES (1);
-CREATE TABLE public.bookings (
-    reference text NOT NULL CONSTRAINT booking_reference UNIQUE,
-    room_id bigint NOT NULL CONSTRAINT booking_room REFERENCES public.rooms(id),
-    slot bigint NOT NULL CONSTRAINT positive_slot CHECK (slot > 0),
-    CONSTRAINT occupied_slot EXCLUDE USING btree (room_id WITH =, slot WITH =)
-);";
+model! {
+    pub struct Room("rooms") { pub id: Id }
+}
+
+fn bookings() -> Migration {
+    let rooms = Table::new("rooms")
+        .add("id", BigInt::new())
+        .primary_key(&["id"]);
+    let bookings = Table::new("bookings")
+        .add("reference", SqlText::new())
+        .add("room_id", BigInt::new())
+        .add("slot", BigInt::new());
+    Migration::schema(
+        1,
+        "bookings",
+        PostgresSchema,
+        &[
+            Change::CreateTable(rooms),
+            Change::CreateTable(bookings),
+            Change::AddUnique(Unique::new("booking_reference", "bookings", &["reference"])),
+            Change::AddForeignKey(ForeignKey::new(
+                "booking_room",
+                "bookings",
+                "rooms",
+                &[("room_id", "id")],
+            )),
+            Change::AddCheck(Check::new(
+                "positive_slot",
+                "bookings",
+                CheckExpr::Integer("slot", Compare::Gt, 0),
+            )),
+            Change::AddExclusion(Exclusion::new(
+                "occupied_slot",
+                "bookings",
+                ExclusionMethod::BTree,
+                &[Exclude::Equal("room_id"), Exclude::Equal("slot")],
+            )),
+        ],
+    )
+    .unwrap()
+}
 
 fn booking(reference: &str, room: i64, slot: i64) -> Result<Insert<Booking>, BuildError> {
     let reference = Text::parse(reference.as_bytes(), 24).unwrap();
@@ -145,10 +180,20 @@ fn schedule() -> Migration {
         .add("closes_at", Kind::Time)
         .column(Column::new("booking_cutoff", Kind::LocalTimestamp).nullable())
         .primary_key(&["room_id", "service_day"]);
-    Migration::schema(2, "room_hours", PostgresSchema, &[
-        Change::CreateTable(hours),
-        Change::Sql("ALTER TABLE public.room_hours ADD CONSTRAINT valid_hours CHECK (opens_at < closes_at);"),
-    ]).unwrap()
+    Migration::schema(
+        2,
+        "room_hours",
+        PostgresSchema,
+        &[
+            Change::CreateTable(hours),
+            Change::AddCheck(Check::new(
+                "valid_hours",
+                "room_hours",
+                CheckExpr::Columns("opens_at", Compare::Lt, "closes_at"),
+            )),
+        ],
+    )
+    .unwrap()
 }
 
 fn room_hours(db: &Postgres<'_>) -> Result<(), BuildError> {
@@ -199,6 +244,15 @@ model! {
     }
 }
 
+fn occupied_time() -> Exclusion {
+    Exclusion::new(
+        "occupied_time",
+        "reservations",
+        ExclusionMethod::Gist,
+        &[Exclude::Overlaps("during")],
+    )
+}
+
 fn reservations() -> Migration {
     // One shared studio. The database enforces exclusivity even if two
     // callers try to book the same time after both see an available slot.
@@ -211,17 +265,18 @@ fn reservations() -> Migration {
         PostgresSchema,
         &[
             Change::CreateTable(studio),
-            Change::Sql(
-                "ALTER TABLE public.reservations
-            ADD CONSTRAINT occupied_time EXCLUDE USING gist (during WITH &&),
-            ADD CONSTRAINT nonempty_time CHECK (NOT isempty(during));",
-            ),
+            Change::AddExclusion(occupied_time()),
+            Change::AddCheck(Check::new(
+                "nonempty_time",
+                "reservations",
+                CheckExpr::NonEmptyRange("during"),
+            )),
         ],
     )
     .unwrap()
 }
 
-fn studio(db: &Postgres<'_>) -> Result<(), BuildError> {
+fn studio(db: &Postgres<'_>) -> Result<(Reservation, Reservation), BuildError> {
     let start = Timestamp::parse(b"2024-02-29T12:00:00Z").unwrap();
     let handoff = Timestamp::parse(b"2024-02-29T13:00:00Z").unwrap();
     let end = Timestamp::parse(b"2024-02-29T14:00:00Z").unwrap();
@@ -262,19 +317,96 @@ fn studio(db: &Postgres<'_>) -> Result<(), BuildError> {
     matching.filter(during.contained_by(&PgRange::unbounded()))?;
     assert_eq!(db.pluck_one(matching, during).unwrap(), Some(longer));
     println!("Adjacent reservations share a handoff. The database rejected an overlap and an empty booking.");
+    Ok((morning, updated))
+}
+
+fn swaps() -> Migration {
+    // Keep booking_reference immediate for ON CONFLICT. Only the slot
+    // and time constraints need to allow temporary collisions.
+    Migration::schema(
+        4,
+        "swaps",
+        PostgresSchema,
+        &[
+            Change::DropConstraint("bookings", "occupied_slot"),
+            Change::AddUnique(
+                Unique::new("unique_slot", "bookings", &["room_id", "slot"])
+                    .deferrable(Deferrable::InitiallyDeferred),
+            ),
+            Change::DropConstraint("reservations", "occupied_time"),
+            Change::AddExclusion(occupied_time().deferrable(Deferrable::InitiallyDeferred)),
+        ],
+    )
+    .unwrap()
+}
+
+#[derive(Debug)]
+pub enum SwapFailure {
+    Write(Box<WriteError<Error>>),
+    Stale(Id),
+}
+
+fn swap_times(db: &Postgres<'_>, (a, b): (Reservation, Reservation)) -> Result<(), BuildError> {
+    use pack_db::postgres::Constraint;
+    let move_to = |row: &Reservation, target: &Reservation| {
+        Reservation::update(Reservation::id()?, &row.id)?
+            .filter(Reservation::during()?, &row.during)?
+            .set(Reservation::during()?, &target.during)
+    };
+
+    // A single move conflicts at commit, after the UPDATE returns a row.
+    assert!(matches!(db.update(move_to(&a, &b)?),
+        Err(TransactionError::Commit(Error::Constraint(v)))
+        if v.kind == Constraint::Exclusion && v.matches("public", "reservations", "occupied_time")));
+    let setup = Text::parse(b"setup", 24).unwrap();
+    let duplicate = Booking::update(Booking::reference()?, &setup)?.set(Booking::slot()?, &1)?;
+    assert!(matches!(db.update(duplicate),
+        Err(TransactionError::Commit(Error::Constraint(v)))
+        if v.kind == Constraint::Unique && v.matches("public", "bookings", "unique_slot")));
+
+    // Match the original intervals as well as the IDs. A missing or
+    // rescheduled second reservation must undo the first move.
+    let swap = |second: &Reservation| {
+        db.transaction(|tx| {
+            for (row, target) in [(&a, second), (second, &a)] {
+                let write = |e| SwapFailure::Write(Box::new(e));
+                let change = move_to(row, target)
+                    .map_err(WriteError::Build)
+                    .map_err(write)?;
+                tx.update(change)
+                    .map_err(write)?
+                    .ok_or(SwapFailure::Stale(row.id))?;
+            }
+            Ok(())
+        })
+    };
+    let stale = Reservation {
+        id: b.id,
+        during: PgRange::half_open(
+            Timestamp::parse(b"2024-02-29T15:00:00Z").unwrap(),
+            Timestamp::parse(b"2024-02-29T16:00:00Z").unwrap(),
+        )
+        .unwrap(),
+    };
+    assert!(
+        matches!(swap(&stale), Err(TransactionError::Operation(SwapFailure::Stale(id))) if id == b.id)
+    );
+    swap(&b).unwrap();
+    println!("A lone move failed at commit. Swapping both studio reservations succeeded.");
     Ok(())
 }
 
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    db.migrate(&[
-        Migration::new(1, "bookings", SCHEMA),
-        schedule(),
-        reservations(),
-    ])
-    .unwrap();
+    let changes = [bookings(), schedule(), reservations(), swaps()];
+    db.migrate_to(&changes, 3).unwrap();
+    let room = Room::insert()
+        .unwrap()
+        .set(Room::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap();
+    db.insert(room).unwrap().unwrap();
     room_hours(&db).unwrap();
-    studio(&db).unwrap();
+    let pair_of_times = studio(&db).unwrap();
     let saved = db
         .insert(booking("original", 1, 1).unwrap())
         .unwrap()
@@ -344,6 +476,8 @@ fn main() {
     });
     expect_field(pair, "slot", ConstraintKind::Exclusion);
     exercise_scopes(&db);
+    db.migrate(&changes).unwrap();
+    swap_times(&db, pair_of_times).unwrap();
     println!(
         "Unique, reference, check and exclusion errors mapped. Unmatched failures stayed private."
     );

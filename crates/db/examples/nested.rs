@@ -1,5 +1,7 @@
 //! Run scripts/showcase nested on disposable PostgreSQL.
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
+use pack_db::schema::{
+    BigInt, Change, Column, Deferrable, ForeignKey, Kind, Table, Text as SqlText, Uuid as SqlUuid,
+};
 use pack_db::{
     associations, cast, model, BuildError, ChildChange, CompositeNestedChangeset, ConstraintKind,
     Database, FieldCode, FieldError, Id, Migration, NestedCast, NestedChangeset, NestedError,
@@ -404,17 +406,74 @@ fn set_lists_migration() -> Migration {
             Change::CreateTable(lists),
             Change::CreateTable(songs),
             Change::CreateTable(posters),
-            Change::Sql(
-                "ALTER TABLE public.songs ADD FOREIGN KEY (org_id, list_number)
-            REFERENCES public.set_lists (org, number);",
-            ),
-            Change::Sql(
-                "ALTER TABLE public.posters ADD FOREIGN KEY (org, list)
-            REFERENCES public.set_lists (org, number) MATCH FULL;",
+            Change::AddForeignKey(
+                ForeignKey::new(
+                    "song_owner",
+                    "songs",
+                    "set_lists",
+                    &[("org_id", "org"), ("list_number", "number")],
+                )
+                .deferrable(Deferrable::InitiallyDeferred),
             ),
         ],
     )
     .unwrap()
+}
+
+fn install_set_lists(db: &Postgres<'_>, initial: [Migration; 3]) -> Result<(), BuildError> {
+    use pack_db::migration::MigrationError;
+    use pack_db::postgres::{Constraint, Error};
+    let mut changes = Vec::from(initial);
+    changes.push(set_lists_migration());
+    let owner = ForeignKey::new(
+        "poster_owner",
+        "posters",
+        "set_lists",
+        &[("org", "org"), ("list", "number")],
+    );
+    changes.push(
+        Migration::schema(
+            5,
+            "protect_posters",
+            PostgresSchema,
+            &[Change::AddForeignKey(owner.match_full().not_valid())],
+        )
+        .unwrap(),
+    );
+    changes.push(
+        Migration::schema(
+            6,
+            "validate_posters",
+            PostgresSchema,
+            &[Change::ValidateConstraint("posters", "poster_owner")],
+        )
+        .unwrap(),
+    );
+
+    // One old poster has only half a key. Stop at each target to commit
+    // protection for new writes before scanning the old rows.
+    db.migrate_to(&changes, 4).unwrap();
+    let partial = || Poster::insert()?.set(Poster::org()?, &Id::new(1).unwrap());
+    let legacy = db.insert(partial()?).unwrap().unwrap();
+    db.migrate_to(&changes, 5).unwrap();
+    assert!(matches!(db.insert(partial()?),
+        Err(TransactionError::Operation(WriteError::Adapter(Error::Constraint(v))))
+        if v.kind == Constraint::ForeignKey && v.matches("public", "posters", "poster_owner")));
+    assert!(matches!(db.migrate(&changes),
+        Err(TransactionError::Operation(MigrationError::Install {
+            version: 6, source: Error::Constraint(v),
+        })) if v.kind == Constraint::ForeignKey));
+    assert_eq!(db.migration_status(&changes).unwrap().current(), 5);
+
+    // No list was recorded. Retain the poster as unassigned.
+    let repair = Poster::update(Poster::id()?, &legacy.id)?.set_null(Poster::org()?)?;
+    let saved = db.update(repair).unwrap().unwrap();
+    assert_eq!(saved.id, legacy.id);
+    assert!(saved.org.is_none() && saved.list.is_none());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 6);
+    assert!(db.migrate(&changes).unwrap().applied().is_empty());
+    println!("Blocked new partial keys, repaired the original poster and validated its link.");
+    Ok(())
 }
 
 type SetEdit = CompositeNestedChangeset<SetList, Song, Text, Text, Id, Option<Id>>;
@@ -533,6 +592,14 @@ fn set_lists(db: &Postgres<'_>) -> Result<(), BuildError> {
         b"Cloud"
     );
 
+    // The UPDATE returns a row, but the missing list rejects the commit.
+    let missing_list =
+        Song::update(Song::id()?, &rows[0].record.id)?.set(Song::list()?, &Id::new(99).unwrap())?;
+    assert!(matches!(db.update(missing_list),
+        Err(TransactionError::Commit(pack_db::postgres::Error::Constraint(v)))
+        if v.kind == pack_db::postgres::Constraint::ForeignKey && v.matches("public", "songs", "song_owner")));
+    println!("A deferred foreign key rejected the move at commit.");
+
     // The same unlink operation clears both columns of a MATCH FULL link.
     let poster = db
         .insert(SetList::posters()?.insert(&edited.record)?)
@@ -562,9 +629,11 @@ fn set_lists(db: &Postgres<'_>) -> Result<(), BuildError> {
         .unwrap();
     let joined = Poster::select(page)?.left_join(Poster::owner()?)?;
     let rows = db.all(joined).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].1.is_none());
-    assert!(Poster::owner()?.select(&rows[0].0)?.is_none());
+    assert_eq!(rows.len(), 2);
+    for (poster, owner) in rows {
+        assert!(owner.is_none());
+        assert!(Poster::owner()?.select(&poster)?.is_none());
+    }
     println!("Unlink kept the organization on a song, cleared both poster keys and rejected a stale move.");
     Ok(())
 }
@@ -624,8 +693,7 @@ fn main() {
         ],
     )
     .unwrap();
-    db.migrate(&[tables, unique, credits_migration, set_lists_migration()])
-        .unwrap();
+    install_set_lists(&db, [tables, unique, credits_migration]).unwrap();
     set_lists(&db).unwrap();
     albums(&db).unwrap();
     run(&db).unwrap();
