@@ -26,7 +26,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Run named transaction steps in Notes and Dispatch. Let history writes use the typed result of the parent write. Identify the failed step and roll back both changes without altering HTTP responses. |
+| P1 | Extend [the data layer](database.md) | Support typed PostgreSQL timestamps. Read the existing Notes creation time and record Dispatch activity times. Check offsets, fractional seconds and history after upgrades. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

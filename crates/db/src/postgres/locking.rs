@@ -1,7 +1,7 @@
 //! PostgreSQL row locks can only be requested on a live transaction.
 use super::{Error, PgTransaction};
 use pack_model::database::{LockingSession, Session};
-use pack_model::{Dialect, FetchError, Model, RawRows, Select};
+use pack_model::{Dialect, FetchError, LinkSession, Model, RawRows, Select};
 
 /// The row lock and wait policy for a single typed SELECT.
 /// By default a conflicting row lock waits for release or timeout.
@@ -63,6 +63,18 @@ impl RowLock {
             let sql = format!("{sql} FOR {}{}", self.strength, self.wait);
             execute(&sql, params, cap)
         })
+    }
+}
+
+impl LinkSession for PgTransaction {
+    fn replacement_lock(&mut self) -> Result<Option<RowLock>, Error> {
+        // Check the live transaction, including any session-level defaults.
+        let rows = self.query(
+            "SELECT current_setting('transaction_isolation') = 'read committed'",
+            &[],
+            1,
+        )?;
+        Ok((rows == [vec![Some(b"t".to_vec())]]).then(RowLock::for_update))
     }
 }
 

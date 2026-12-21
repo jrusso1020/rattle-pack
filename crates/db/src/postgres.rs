@@ -69,6 +69,16 @@ impl Session for PgTransaction {
     fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
         self.0.select(sql, params, max)
     }
+    fn commit_rejected(error: &Error) -> bool {
+        matches!(
+            error,
+            Error::Constraint(_)
+                | Error::Rejected
+                | Error::SerializationFailure
+                | Error::Deadlock
+                | Error::LockNotAvailable
+        )
+    }
     fn commit(self) -> Result<(), Error> {
         self.0.commit()
     }

@@ -27,7 +27,9 @@ Each row points to a complete consumer with one library dependency. The first se
 
 Run `scripts/showcase migrations` for [schema installation, upgrade and recovery](../crates/db/examples/migrations.rs) through the public database API.
 
-For a real database, [transaction.rs](../crates/db/examples/transaction.rs) demonstrates typed reads and isolation across two PostgreSQL sessions. Run `scripts/showcase notes`.
+Run `scripts/showcase nested` to [save a playlist and its tracks](../crates/db/examples/nested.rs). Follow decoded inputs through validation, a mixed insert and update, [explicit unlinking and deletion](../docs/database.md#removing-children-explicitly) and rollback when another writer moves a track.
+
+For a real database, [transaction.rs](../crates/db/examples/transaction.rs) demonstrates typed reads, isolation across two PostgreSQL sessions and [named transaction steps](../docs/database.md#named-transaction-steps). Run `scripts/showcase notes`.
 
 ## Where does an example belong?
 

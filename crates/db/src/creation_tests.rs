@@ -174,6 +174,11 @@ fn incomplete_and_ambiguous_keys_fail_before_begin() -> Result<(), BuildError> {
     );
     rejected(
         candidate(),
+        key().if_newer(Item::id()?)?,
+        BuildError::LookupReplacement,
+    );
+    rejected(
+        candidate(),
         Conflict::on(Item::owner()?).where_not_null(Item::retired()?)?,
         BuildError::OutsidePredicate { column: "retired" },
     );

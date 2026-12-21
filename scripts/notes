@@ -31,6 +31,18 @@ notes_binary="$tmp/notes"
     ON n.id = r.note_id AND n.body = r.body AND n.version = r.version
     WHERE n.version = 1") == 2 ]]
   echo 'Upgrade preserved both notes, populated their timestamps and backfilled their histories.'
+  if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
+    docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
+    docker exec "$client" /tmp/transaction
+    [[ $(sql -Atc 'SELECT count(*) FROM public.notes') == 3 ]]
+    [[ $(sql -Atc 'SELECT count(*) FROM public.note_revisions') == 3 ]]
+    [[ $(sql -Atc "SELECT count(*) = 3 AND count(*) FILTER (WHERE n.id IN (1, 2)) = 2
+      FROM public.notes n JOIN public.note_revisions r
+      ON n.id = r.note_id AND n.version = r.version AND n.body = r.body
+      WHERE n.version = 1 AND n.body = CASE n.id WHEN 1 THEN 'original note'
+        WHEN 2 THEN 'second note' ELSE 'Callback note' END") == t ]]
+    echo 'Independent SQL confirmed both original histories and one committed note and revision after callback failure.'
+  fi
 )
 
 start_database
@@ -79,11 +91,6 @@ SQL
 )
 [[ $rows == t ]] || { echo 'Stored rows do not match HTTP responses.' >&2; exit 1; }
 echo 'PostgreSQL independently confirmed both records.'
-if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
-  docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
-  docker exec "$client" /tmp/transaction
-  [[ $(sql -At -c 'SELECT count(*) FROM public.notes') == 2 ]]
-fi
 # Roll back a valid edit if its new revision cannot be appended.
 sql -q -c 'REVOKE INSERT ON public.note_revisions FROM pack_app'
 docker exec -i "$client" python - --failed-edit <scripts/test-server.py

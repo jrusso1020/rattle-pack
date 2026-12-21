@@ -1,4 +1,5 @@
 //! Run scripts/showcase upserts against a fresh disposable PostgreSQL.
+use pack_db::postgres::PgTransaction;
 use pack_db::schema::{BigInt, Change, Column, IndexPredicate, Kind, Table, Text as SqlText};
 use pack_db::{
     count_rows, model, BuildError, Conflict, Creation, Database, Decimal, Id, Insert, Migration,
@@ -13,6 +14,7 @@ model! {
         pub sku: Text(24),
         pub reference: Text(24),
         pub cents: i64,
+        pub version: Id => "catalog_version",
         pub retired: Option<Id> => "retired_in",
     }
 }
@@ -48,7 +50,17 @@ fn install(db: &Postgres<'_>) {
         ],
     )
     .unwrap();
-    db.migrate(&[migration]).unwrap();
+    let versions = Migration::schema(
+        2,
+        "catalog_versions",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "prices",
+            Column::new("catalog_version", BigInt::new().positive().default_value(1)),
+        )],
+    )
+    .unwrap();
+    db.migrate(&[migration, versions]).unwrap();
 }
 
 fn price(
@@ -207,10 +219,28 @@ fn resolve_existing(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn wait_for_writer(first: &mut PgTransaction) {
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    loop {
+        let rows = first.query(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            &[], 1
+        ).unwrap();
+        if rows == [vec![Some(b"t".to_vec())]] {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "no blocked writer observed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 // Hold one uncommitted insertion until PostgreSQL confirms another session
 // is waiting on this transaction. No timing assumption decides the winner.
 fn concurrent_quote(db: &Postgres<'_>, supplier: Id, commit: bool) -> Result<(), BuildError> {
-    use std::time::{Duration, Instant};
     let mut first = db.begin().unwrap();
     let Creation::Created(leader) = first
         .create_or_find(active(supplier, "gear", "leader", 200)?, current()?)
@@ -228,21 +258,7 @@ fn concurrent_quote(db: &Postgres<'_>, supplier: Id, commit: bool) -> Result<(),
             )
             .unwrap()
     });
-    let started = Instant::now();
-    loop {
-        let rows = first.query(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
-            &[], 1
-        ).unwrap();
-        if rows == [vec![Some(b"t".to_vec())]] {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "no blocked writer observed"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_writer(&mut first);
     if commit {
         first.commit().unwrap();
     } else {
@@ -492,6 +508,69 @@ fn cheapest_by_archive(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// Suppliers can deliver older catalog snapshots after a newer one.
+fn versioned_quotes(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let supplier = Id::new(5).unwrap();
+    let incoming = |sku: &str, reference: &str, cents, version| {
+        let policy = current()?
+            .replace(Price::cents()?)?
+            .if_newer(Price::version()?)?;
+        price(supplier, sku, reference, cents)?
+            .set(Price::version()?, &Id::new(version).unwrap())?
+            .on_conflict(policy)
+    };
+    let original = db
+        .insert(incoming("wire", "first", 80, 2)?)
+        .unwrap()
+        .unwrap();
+    // Version 3 beats the visible version 2. The database must compare it
+    // against version 4 after the competing writer commits.
+    let mut first = db.begin().unwrap();
+    let saved = first
+        .insert(incoming("wire", "second", 90, 4)?)
+        .unwrap()
+        .unwrap();
+    let delayed = incoming("wire", "delayed", 1, 3)?;
+    let waiting = std::thread::spawn(move || {
+        let db = Postgres::new(5432, "pack", "postgres").unwrap();
+        db.insert(delayed).unwrap()
+    });
+    wait_for_writer(&mut first);
+    first.commit().unwrap();
+    assert!(waiting.join().unwrap().is_none());
+    assert_eq!(saved.id, original.id);
+    assert_eq!(saved.reference, original.reference);
+    assert_eq!((saved.version.get(), saved.cents), (4, 90));
+    for version in [4, 3] {
+        assert!(db
+            .insert(incoming("wire", "retry", 1, version)?)
+            .unwrap()
+            .is_none());
+    }
+
+    let count = db
+        .insert_all(vec![
+            incoming("wire", "late", 2, 1)?,
+            incoming("washer", "new", 30, 3)?,
+        ])
+        .unwrap();
+    assert_eq!(count, 1);
+    let updated = db
+        .insert_all_returning(
+            vec![
+                incoming("wire", "duplicate", 3, 4)?,
+                incoming("washer", "latest", 40, 4)?,
+            ],
+            PageLimit::new(1).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].sku.as_bytes(), b"washer");
+    assert_eq!((updated[0].version.get(), updated[0].cents), (4, 40));
+    println!("Stale and repeated quotes were skipped. Only the newer washer price was returned.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
@@ -506,4 +585,5 @@ fn main() {
     repeated_quotes(&db).unwrap();
     cheapest_quotes(&db).unwrap();
     cheapest_by_archive(&db).unwrap();
+    versioned_quotes(&db).unwrap();
 }

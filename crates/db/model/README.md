@@ -94,6 +94,11 @@ Column descriptors are copyable. Keep the value returned by `nullable`,
 - Build [child writes](../../../docs/database.md#writing-through-a-has-many-association)
   from a declared `has_many`. Use `insert` with a parent or `insert_by_key`
   with its unique ID. Use `update_by_key` or `delete_by_key` to test both keys.
+- Use [nested changesets](../../../docs/database.md#nested-changesets) to cast
+  a parent and a bounded collection. A supplied child ID must match a preloaded
+  row under that parent. Omitted children stay untouched.
+  [Unlinking and deletion](../../../docs/database.md#removing-children-explicitly)
+  require separate opt-ins. Inspect the submitted operations with `ChildChange`.
 - For a [has-one write](../../../docs/database.md#writing-through-a-has-one-association),
   the unique foreign key identifies the current child. Use `insert`, `update`
   or `delete` with the parent, or their `_by_key` variants with its ID.
@@ -142,6 +147,9 @@ Column descriptors are copyable. Keep the value returned by `nullable`,
   With a [join entity](../../../docs/database.md#many-to-many-writes), use
   `attach`, `update_link` and `detach` to write the join row. Back the pair
   with a unique key. Use `link_key` for a conflict target covering both IDs.
+  [Replace the complete set](../../../docs/database.md#replacing-a-reading-list)
+  with `replace` or `replace_by_keys`. Use `replace_in` on a `LinkSession`
+  to compose the change with other writes in one transaction.
 - Association loads validate every returned key using the model accessors
   supplied at declaration time. `BelongsTo` accepts up to 64 children. Both
   directions of the standalone `preload_many` method reserve one filter binding per distinct parent, within the
@@ -159,5 +167,13 @@ adapter and application's responsibility.
 ## Connect a driver
 
 The [Database and Session traits](src/database.rs) expose typed reads, explicit associations and transaction callbacks without a driver dependency. The [PostgreSQL adapter](../src/postgres.rs) is a complete example. See [adding another driver](../../../docs/database.md#adding-a-driver) for the expected wire representation and tests.
+
+[Transaction callbacks](../../../docs/database.md#transaction-callbacks) on
+`CallbackTransaction` transfer with released savepoints. `TransactionReport`
+separates callback errors from the database result.
+
+[Named plans](../../../docs/database.md#named-transaction-steps) use the ordinary
+transaction runner. Each step runs at most once. A failed step retains
+its name and cause in `PlanError::Step`. Explicit levels use `TransactionIsolation`.
 
 The same Database trait exposes [migration status and forward upgrades](../../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering.

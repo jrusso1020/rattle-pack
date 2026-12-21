@@ -11,10 +11,10 @@ docker exec "$client" /tmp/lending
 [[ $(sql -Atc 'SELECT id FROM members ORDER BY id') == $'1\n2' ]]
 [[ $(sql -Atc 'SELECT member_id, number, active FROM cards') == '1|1|t' ]]
 [[ $(sql -Atc 'SELECT id, holder_id, version FROM books ORDER BY id') == $'1|1|1\n2||1' ]]
-[[ $(sql -Atc 'SELECT member_id, book_id, pinned FROM reading_list ORDER BY member_id') == $'1|2|f\n2|1|t' ]]
+[[ $(sql -Atc 'SELECT member_id, book_id, pinned FROM reading_list ORDER BY member_id, book_id') == $'1|2|f\n2|1|t\n2|2|f' ]]
 [[ $(sql -Atc 'SELECT m.id,b.id FROM members m LEFT JOIN books b ON b.holder_id=m.id ORDER BY m.id,b.id') == $'1|1\n2|' ]]
 [[ $(sql -Atc 'SELECT m.id,b.id,r.member_id FROM members m
   LEFT JOIN books b ON b.holder_id=m.id AND b.holder_id=1
   LEFT JOIN reading_list r ON r.book_id=b.id AND r.member_id=2
   ORDER BY m.id,b.id') == $'1|1|2\n2||' ]]
-echo 'Independent SQL confirmed both members, the original active card, two list entries, one pin and two surviving books.'
+echo 'Independent SQL confirmed both members, the original active card, three list entries, one pin and two surviving books.'

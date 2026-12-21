@@ -1,8 +1,8 @@
 //! The application owns its record shape and which fields a caller can set.
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    associations, model, BuildError, Database, Id, Order, PageLimit, Postgres, Select, Session,
-    Text, TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Database, Id, Order, PageLimit, PlanError, Postgres, Select,
+    Session, Text, TransactionError, WriteError, WriteSession,
 };
 
 const BODY_LIMIT: u16 = 256;
@@ -53,20 +53,26 @@ impl From<WriteError<Error>> for StorageError {
     }
 }
 
-fn atomic<F: FnOnce(&mut PgTransaction) -> Result<Note, StorageError>>(
+fn write_note(
     db: &Postgres<'_>,
-    op: F,
+    name: &'static str,
+    write: impl FnOnce(&mut PgTransaction) -> Result<Note, StorageError>,
 ) -> Result<Note, StorageError> {
-    db.transaction(op).map_err(|error| match error {
-        TransactionError::Operation(reason) => reason,
-        _ => StorageError::Failure,
-    })
+    db.plan(name, write)
+        .tap("append_revision", |tx, note| note.record(tx))
+        .run()
+        .map_err(|failure| match failure {
+            TransactionError::Operation(PlanError::Step { name: step, error }) if step == name => {
+                error
+            }
+            _ => StorageError::Failure,
+        })
 }
 
 impl Note {
-    fn record(self, tx: &mut PgTransaction) -> Result<Self, StorageError> {
+    fn record(&self, tx: &mut PgTransaction) -> Result<(), StorageError> {
         let insert = Self::revisions()?
-            .insert(&self)?
+            .insert(self)?
             .set(Revision::version()?, &self.version)?
             .set(Revision::body()?, &self.body)?;
         let revision = tx.insert(insert)?.ok_or(StorageError::Failure)?;
@@ -76,17 +82,17 @@ impl Note {
         {
             return Err(StorageError::Failure);
         }
-        Ok(self)
+        Ok(())
     }
 
     pub fn create(db: &Postgres<'_>, change: NewNote) -> Result<Self, StorageError> {
-        atomic(db, |tx| {
+        write_note(db, "create_note", |tx| {
             let insert = Self::insert()?.set(Self::body()?, &change.0)?;
             let note = tx.insert(insert)?.ok_or(StorageError::Failure)?;
             if note.body != change.0 || note.version.get() != 1 {
                 return Err(StorageError::Failure);
             }
-            note.record(tx)
+            Ok(note)
         })
     }
 
@@ -96,7 +102,7 @@ impl Note {
         expected: Id,
         change: NewNote,
     ) -> Result<Self, StorageError> {
-        atomic(db, |tx| {
+        write_note(db, "revise_note", |tx| {
             let update = Self::update(Self::id()?, &id)?
                 .optimistic_lock(Self::version()?, expected)?
                 .set(Self::body()?, &change.0)?;
@@ -116,7 +122,7 @@ impl Note {
             {
                 return Err(StorageError::Failure);
             }
-            note.record(tx)
+            Ok(note)
         })
     }
 

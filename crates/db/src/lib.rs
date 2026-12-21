@@ -2,6 +2,40 @@
 //! read typed records with [Select] and run transactions through [Database].
 //! PostgreSQL is the first driver. See [postgres] for driver-specific types.
 //!
+//! Each [TransactionPlan] step consumes the exact output type of the previous
+//! step with [TransactionPlan::then] or borrows it with [TransactionPlan::tap].
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{Database, Id, Postgres, Text};
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let plan = db.plan("create", |_| Ok::<_, ()>(Id::new(1).unwrap()));
+//! let _ = plan.then("label", |_, id| {
+//!     let text: Text = id;
+//!     Ok(text)
+//! });
+//! ```
+//!
+//! Running a plan consumes it. Calling [TransactionPlan::run] twice is a type error.
+//!
+//! ```compile_fail,E0382
+//! use pack_db::{Database, Postgres};
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let plan = db.plan("write", |_| Ok::<_, ()>(()));
+//! let _ = plan.run();
+//! let _ = plan.run();
+//! ```
+//!
+//! Callbacks can capture values from a write. They cannot retain the session.
+//!
+//! ```compile_fail,E0521
+//! use pack_db::{Database, Postgres, Session};
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let _ = db.transaction_with_callbacks(|tx| {
+//!     tx.after_commit(|| tx.query("SELECT 1", &[], 1).map(|_| ()));
+//!     Ok::<_, ()>(())
+//! });
+//! ```
+//!
 //! Choose isolation for one transaction with [TransactionIsolation].
 //! Savepoints inside it use the same snapshot rules.
 //!
@@ -191,6 +225,28 @@
 //! let _ = delete.set(Book::id().unwrap(), &id);
 //! ```
 //!
+//! A [nested changeset](HasMany::nested) requires the child model's identity.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Album("albums") { pub id: Id } }
+//! model! { pub struct Song("songs") { pub id: Id, pub album_id: Id } }
+//! associations! { pub has_many Album::songs(id) => Song::owner(album_id); }
+//! let songs = Album::songs().unwrap();
+//! let _ = songs.nested(Album::id().unwrap(), PageLimit::new(8).unwrap());
+//! ```
+//!
+//! Only a nullable foreign key can opt into unlinking in a [Nested] form.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Album("albums") { pub id: Id } }
+//! model! { pub struct Song("songs") { pub id: Id, pub album_id: Id } }
+//! associations! { pub has_many Album::songs(id) => Song::owner(album_id); }
+//! let scope = Album::songs().unwrap().nested(Song::id().unwrap(), PageLimit::new(8).unwrap()).unwrap();
+//! let _ = scope.allow_unlink();
+//! ```
+//!
 //! The optional marker must agree with the model declaration.
 //!
 //! ```compile_fail,E0308
@@ -343,20 +399,23 @@ pub mod postgres;
 
 mod savepoint;
 pub use pack_model::database::{
-    Database, LockingSession, SavepointError, SavepointSession, Session, TransactionError,
-    TransactionIsolation,
+    CallbackError, CallbackTransaction, Database, LockingSession, PlanError, PlanResult, PlanSteps,
+    SavepointError, SavepointSession, Session, TransactionError, TransactionIsolation,
+    TransactionPlan, TransactionReport,
 };
 pub use pack_model::{
     associations, cast, count_rows, migration, model, schema, validate, Aggregate, Aggregates,
     BatchCursor, BelongsTo, BindValue, BuildError, BulkResult, BulkSession, BulkStatement,
-    CastValue, Changeset, Column, Conflict, ConstraintKind, Creation, CreationResult, CursorKey,
-    Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, Fields, ForeignKey,
-    GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys, Left,
-    LikePattern, Loaded, LoadedParents, LoadedThrough, Migration, Model, OptionalColumn, Order,
-    PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection,
-    Query, RawRow, RawRows, ReadQuery, ReturningResult, ReturningSession, Row, RowError, Select,
-    Siblings, Table, Text, Through, Update, WithChild, WithChildren, WithParent, WithRelations,
-    WriteError, WriteResult, WriteSession, WriteStatement,
+    CastValue, Changeset, ChildChange, Column, Conflict, ConstraintKind, Creation, CreationResult,
+    CursorKey, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, Fields,
+    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys,
+    Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough, Migration,
+    Model, Nested, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
+    OptionalColumn, Order, PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError,
+    PreloadMany, Projection, Query, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult,
+    ReturningResult, ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through,
+    Update, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
+    WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 
@@ -374,3 +433,16 @@ mod projection_tests;
 
 #[cfg(test)]
 mod join_tests;
+
+#[cfg(test)]
+mod callback_tests;
+#[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
+mod test_session;
+
+#[cfg(test)]
+mod nested_tests;
+
+#[cfg(test)]
+mod link_tests;

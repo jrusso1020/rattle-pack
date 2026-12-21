@@ -1,0 +1,501 @@
+//! Cast one collection against a trusted, preloaded ownership scope.
+use super::super::database::{Database, TransactionError};
+use super::super::select::MAX_COLUMNS;
+use super::super::{
+    BindValue, BuildError, Changeset, Column, ConstraintKind, Entity, FieldCode, FieldError,
+    ForeignKey, Id, Insert, Model, PageLimit, Update, WithChildren, WriteError, WriteSession,
+};
+use super::{HasMany, MAX_CHILDREN};
+
+/// A failed association cast. Child indexes always refer to submitted rows.
+/// Snapshot indexes refer to the caller's preloaded collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NestedError {
+    Parent(FieldError),
+    Child { index: usize, error: FieldError },
+    TooMany { limit: u16 },
+    InvalidSnapshot { index: usize },
+}
+
+const REMOVE: &str = "_remove";
+
+/// A validated child operation in its original submission position.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChildChange<B> {
+    Insert(B),
+    Update(Id, B),
+    Delete(Id),
+    Unlink(Id),
+}
+
+impl<B> ChildChange<B> {
+    /// The child key is assigned by the database for new records.
+    pub fn id(&self) -> Option<Id> {
+        match self {
+            Self::Insert(_) => None,
+            Self::Update(id, _) | Self::Delete(id) | Self::Unlink(id) => Some(*id),
+        }
+    }
+}
+
+/// One declared association, a child identity and a limit on submitted children.
+pub struct Nested<P: Model, C: Model, K: ForeignKey = Id> {
+    relation: HasMany<P, C, K>,
+    key: Column<C, Id>,
+    limit: PageLimit,
+    delete: bool,
+    unlink: bool,
+}
+
+/// A fully cast parent and ordered child changes. An absent identity means insert.
+#[must_use]
+pub struct NestedChangeset<P: Model, C: Model, A, B, K: ForeignKey = Id> {
+    scope: Nested<P, C, K>,
+    owner: Option<Id>,
+    parent: A,
+    children: Vec<ChildChange<B>>,
+}
+
+impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
+    /// Use a non-null generated child identity, unique within the parent.
+    /// Choose a limit for the submitted rows. See [Nested::cast] for the input format.
+    pub fn nested(
+        self,
+        key: Column<C, Id>,
+        limit: PageLimit,
+    ) -> Result<Nested<P, C, K>, BuildError> {
+        if key.name == self.foreign_column.name
+            || key.field == self.foreign_column.field
+            || [
+                key.field,
+                key.name,
+                self.foreign_column.field,
+                self.foreign_column.name,
+            ]
+            .contains(&REMOVE)
+        {
+            return Err(BuildError::ProtectedColumn);
+        }
+        if key.nullable || self.parent_column.nullable {
+            return Err(BuildError::NullKey);
+        }
+        if !C::table()?.columns.contains(&key.name) {
+            return Err(BuildError::UnknownColumn);
+        }
+        if key.reader.is_none() {
+            return Err(BuildError::MissingReader);
+        }
+        Ok(Nested {
+            relation: self,
+            key,
+            limit,
+            delete: false,
+            unlink: false,
+        })
+    }
+}
+
+fn field_errors(mut errors: Vec<FieldError>) -> Vec<FieldError> {
+    if errors.is_empty() {
+        errors.push(FieldError {
+            field: "form",
+            code: FieldCode::InvalidValue,
+        });
+    }
+    errors
+}
+
+impl<P: Model, C: Model> Nested<P, C, Option<Id>> {
+    /// Accept a loaded child ID and `_remove=unlink` to clear the foreign key.
+    /// This permission does not enable deletion.
+    #[must_use]
+    pub fn allow_unlink(mut self) -> Self {
+        self.unlink = true;
+        self
+    }
+}
+
+impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
+    /// Accept a loaded child ID and `_remove=delete` to delete that row.
+    /// This permission does not enable unlinking.
+    #[must_use]
+    pub fn allow_delete(mut self) -> Self {
+        self.delete = true;
+        self
+    }
+
+    fn snapshot(
+        &self,
+        current: Option<&WithChildren<P, C>>,
+    ) -> Result<(Option<Id>, Vec<Id>), NestedError> {
+        let Some(snapshot) = current else {
+            return Ok((None, Vec::new()));
+        };
+        let owner = (self.relation.parent_key)(&snapshot.record);
+        let mut allowed = Vec::new();
+        for (index, row) in snapshot.children.iter().enumerate() {
+            let link: Option<Id> = (self.relation.child_key)(row).into();
+            let id = self
+                .key
+                .original(row)
+                .ok()
+                .flatten()
+                .copied()
+                .ok_or(NestedError::InvalidSnapshot { index })?;
+            if index >= MAX_CHILDREN || link != Some(owner) || allowed.contains(&id) {
+                return Err(NestedError::InvalidSnapshot { index });
+            }
+            allowed.push(id);
+        }
+        Ok((Some(owner), allowed))
+    }
+
+    fn key_error(&self, code: FieldCode) -> FieldError {
+        FieldError {
+            field: self.key.field,
+            code,
+        }
+    }
+
+    fn existing_id(
+        &self,
+        raw: &[u8],
+        allowed: &[Id],
+        seen: &mut Vec<Id>,
+    ) -> Result<Id, FieldError> {
+        let id = self.key.cast(raw)?;
+        if seen.contains(&id) {
+            return Err(self.key_error(FieldCode::Conflict));
+        }
+        seen.push(id);
+        if !allowed.contains(&id) {
+            return Err(self.key_error(FieldCode::InvalidId));
+        }
+        Ok(id)
+    }
+
+    fn removal<B>(
+        &self,
+        id: Id,
+        action: &[u8],
+        pairs: usize,
+    ) -> Result<ChildChange<B>, FieldError> {
+        // Only the identity and action may be present. Repeated controls fail too.
+        match (pairs, action) {
+            (2, b"delete") if self.delete => Ok(ChildChange::Delete(id)),
+            (2, b"unlink") if self.unlink && self.relation.foreign_column.nullable => {
+                Ok(ChildChange::Unlink(id))
+            }
+            _ => Err(FieldError {
+                field: REMOVE,
+                code: FieldCode::InvalidValue,
+            }),
+        }
+    }
+
+    fn reserved(&self, name: &[u8]) -> bool {
+        let foreign = self.relation.foreign_column;
+        name == foreign.field.as_bytes()
+            || name == foreign.name.as_bytes()
+            || name == self.key.name.as_bytes()
+    }
+
+    /// Pass None for a new parent. For edits, preload the rows the caller may edit.
+    /// The child callback receives decoded pairs without the routing key.
+    /// Use cast! to whitelist fields. Omitted records are left alone.
+    /// Each row may contain at most 64 decoded pairs, including its ID.
+    /// The reserved `_remove` field requires a separate opt-in per action.
+    /// A removal accepts only the ID and action and skips the child callback.
+    pub fn cast<A, B, R, N, V>(
+        self,
+        current: Option<&WithChildren<P, C>>,
+        parent: Changeset<A>,
+        rows: &[R],
+        mut child: impl FnMut(&[(&[u8], &[u8])]) -> Changeset<B>,
+    ) -> Result<NestedChangeset<P, C, A, B, K>, Vec<NestedError>>
+    where
+        R: AsRef<[(N, V)]>,
+        N: AsRef<[u8]>,
+        V: AsRef<[u8]>,
+    {
+        let mut errors = Vec::new();
+        let parent = match parent {
+            Ok(value) => Some(value),
+            Err(fields) => {
+                errors.extend(field_errors(fields).into_iter().map(NestedError::Parent));
+                None
+            }
+        };
+        if rows.len() > usize::from(self.limit.get()) {
+            errors.push(NestedError::TooMany {
+                limit: self.limit.get(),
+            });
+            return Err(errors);
+        }
+        let (owner, allowed) = match self.snapshot(current) {
+            Ok(scope) => scope,
+            Err(error) => {
+                errors.push(error);
+                return Err(errors);
+            }
+        };
+
+        let mut seen = Vec::new();
+        let mut children = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let at = |error| NestedError::Child { index, error };
+            let pairs = row.as_ref();
+            if pairs.len() > MAX_COLUMNS {
+                errors.push(at(FieldError {
+                    field: "form",
+                    code: FieldCode::TooLong,
+                }));
+                continue;
+            }
+            let mut fields = Vec::with_capacity(pairs.len());
+            let mut route = None;
+            let mut removal = None;
+            for (name, value) in pairs {
+                let name = name.as_ref();
+                if name == self.key.field.as_bytes() {
+                    if route.is_some() {
+                        errors.push(at(self.key_error(FieldCode::InvalidValue)));
+                    } else {
+                        route = Some(value.as_ref());
+                    }
+                } else if name == REMOVE.as_bytes() {
+                    removal = Some(value.as_ref());
+                } else if self.reserved(name) {
+                    errors.push(at(FieldError {
+                        field: "form",
+                        code: FieldCode::InvalidValue,
+                    }));
+                } else {
+                    fields.push((name, value.as_ref()));
+                }
+            }
+            let id = route.and_then(|raw| match self.existing_id(raw, &allowed, &mut seen) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    errors.push(at(error));
+                    None
+                }
+            });
+            if let Some(action) = removal {
+                if route.is_none() {
+                    errors.push(at(self.key_error(FieldCode::Required)));
+                }
+                if let Some(id) = id {
+                    match self.removal(id, action, pairs.len()) {
+                        Ok(change) => children.push(change),
+                        Err(error) => errors.push(at(error)),
+                    }
+                }
+                continue;
+            }
+            match child(&fields) {
+                Ok(value) => children.push(match id {
+                    Some(id) => ChildChange::Update(id, value),
+                    None => ChildChange::Insert(value),
+                }),
+                Err(fields) => errors.extend(field_errors(fields).into_iter().map(at)),
+            }
+        }
+        match parent {
+            Some(parent) if errors.is_empty() => Ok(NestedChangeset {
+                scope: self,
+                owner,
+                parent,
+                children,
+            }),
+            _ => Err(errors),
+        }
+    }
+}
+
+impl<P: Model, C: Model, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
+    /// Number of submitted children, excluding omitted records.
+    pub fn len(&self) -> usize {
+        self.children.len()
+    }
+    /// True when no children were submitted. The parent still gets saved.
+    pub fn is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+    /// Validated input to the parent assignment callback.
+    pub fn parent(&self) -> &A {
+        &self.parent
+    }
+    /// Inspect every submitted operation in execution order, including removals.
+    pub fn children(&self) -> &[ChildChange<B>] {
+        &self.children
+    }
+}
+
+/// A missing or unexpectedly relinked RETURNING row aborts the write.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NestedWriteError<E> {
+    Parent(WriteError<E>),
+    ParentMismatch,
+    Child { index: usize, error: WriteError<E> },
+    ChildMismatch { index: usize },
+}
+
+pub type NestedResult<P, C, E> =
+    Result<WithChildren<P, C>, TransactionError<NestedWriteError<E>, E>>;
+
+enum Action<M: Model> {
+    Insert(Insert<M>),
+    Update(Update<M>),
+}
+
+/// Assign fields to an already scoped operation. Routing columns are protected.
+#[must_use]
+pub struct NestedWrite<M: Model>(Action<M>);
+
+impl<M: Entity> NestedWrite<M> {
+    fn new(
+        key: Column<M, Id>,
+        id: Option<Id>,
+        owner: Option<(Column<M, Id>, Id)>,
+    ) -> Result<Self, BuildError> {
+        let foreign = owner.map(|(column, _)| column.name);
+        Ok(Self(match id {
+            Some(id) => {
+                let mut update = Update::new(M::table()?, key, &id)?;
+                if let Some((column, value)) = owner {
+                    update = update.filter(column, &value)?;
+                }
+                Action::Update(update.protect_keys(key.name, foreign))
+            }
+            None => {
+                let mut insert = Insert::new(M::table()?);
+                if let Some((column, value)) = owner {
+                    insert = insert.set(column, &value)?;
+                }
+                Action::Insert(insert.protect_keys(key.name, foreign))
+            }
+        }))
+    }
+
+    /// True for a row without an existing identity.
+    pub fn is_insert(&self) -> bool {
+        matches!(self.0, Action::Insert(_))
+    }
+
+    pub fn set<T: BindValue>(self, column: Column<M, T>, value: &T) -> Result<Self, BuildError> {
+        Ok(Self(match self.0 {
+            Action::Insert(insert) => Action::Insert(insert.set(column, value)?),
+            Action::Update(update) => Action::Update(update.set(column, value)?),
+        }))
+    }
+
+    pub fn set_null<T>(self, column: Column<M, T>) -> Result<Self, BuildError> {
+        Ok(Self(match self.0 {
+            Action::Insert(insert) => Action::Insert(insert.set_null(column)?),
+            Action::Update(update) => Action::Update(update.set_null(column)?),
+        }))
+    }
+
+    /// Attach an immediate, named database constraint to an application field.
+    pub fn constraint<T>(
+        self,
+        kind: ConstraintKind,
+        column: Column<M, T>,
+        name: &'static str,
+    ) -> Result<Self, BuildError> {
+        Ok(Self(match self.0 {
+            Action::Insert(insert) => Action::Insert(insert.constraint(kind, column, name)?),
+            Action::Update(update) => Action::Update(update.constraint(kind, column, name)?),
+        }))
+    }
+
+    fn execute<S: WriteSession>(self, tx: &mut S) -> Result<Option<M>, WriteError<S::Error>> {
+        match self.0 {
+            Action::Insert(insert) => tx.insert(insert),
+            Action::Update(update) => tx.update(update),
+        }
+    }
+}
+
+impl<P: Entity, C: Entity, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
+    /// Commit the parent and submitted children together. The result contains
+    /// inserted and updated children in input order. Never retries a failed commit.
+    pub fn save<D: Database>(
+        self,
+        db: &D,
+        parent: impl FnOnce(NestedWrite<P>, A) -> Result<NestedWrite<P>, BuildError>,
+        child: impl FnMut(NestedWrite<C>, B) -> Result<NestedWrite<C>, BuildError>,
+    ) -> NestedResult<P, C, D::Error>
+    where
+        D::Tx: WriteSession,
+    {
+        db.transaction(|tx| self.apply(tx, parent, child))
+    }
+
+    /// Compose within a caller-owned transaction. Propagate any error out of
+    /// its callback so earlier writes roll back. Use save for automatic rollback.
+    pub fn apply<S: WriteSession>(
+        self,
+        tx: &mut S,
+        parent: impl FnOnce(NestedWrite<P>, A) -> Result<NestedWrite<P>, BuildError>,
+        mut child: impl FnMut(NestedWrite<C>, B) -> Result<NestedWrite<C>, BuildError>,
+    ) -> Result<WithChildren<P, C>, NestedWriteError<S::Error>> {
+        let relation = self.scope.relation;
+        let key = self.scope.key;
+        let record = NestedWrite::new(relation.parent_column, self.owner, None)
+            .and_then(|write| parent(write, self.parent))
+            .map_err(WriteError::Build)
+            .and_then(|write| write.execute(tx))
+            .map_err(NestedWriteError::Parent)?
+            .ok_or(NestedWriteError::ParentMismatch)?;
+        let owner = (relation.parent_key)(&record);
+        if self.owner.is_some_and(|expected| expected != owner) {
+            return Err(NestedWriteError::ParentMismatch);
+        }
+
+        let mut children = Vec::with_capacity(self.children.len());
+        for (index, change) in self.children.into_iter().enumerate() {
+            let id = change.id();
+            let foreign = relation.foreign_column;
+            let keep = matches!(change, ChildChange::Insert(_) | ChildChange::Update(_, _));
+            // DELETE returns the old owner, unlinking returns the new NULL.
+            let expected_link = if matches!(change, ChildChange::Unlink(_)) {
+                None
+            } else {
+                Some(owner)
+            };
+            let row = match change {
+                ChildChange::Delete(id) => relation
+                    .delete_by_key(owner, key, &id)
+                    .map_err(WriteError::Build)
+                    .and_then(|delete| tx.delete(delete)),
+                ChildChange::Unlink(id) => C::table()
+                    .and_then(|table| {
+                        Update::new(table, key, &id)?
+                            .filter(foreign, &owner)?
+                            .set_null(foreign)
+                    })
+                    .map_err(WriteError::Build)
+                    .and_then(|update| tx.update(update)),
+                ChildChange::Insert(value) | ChildChange::Update(_, value) => {
+                    NestedWrite::new(key, id, Some((foreign, owner)))
+                        .and_then(|write| child(write, value))
+                        .map_err(WriteError::Build)
+                        .and_then(|write| write.execute(tx))
+                }
+            }
+            .map_err(|error| NestedWriteError::Child { index, error })?
+            .ok_or(NestedWriteError::ChildMismatch { index })?;
+            let link: Option<Id> = (relation.child_key)(&row).into();
+            let returned = key.original(&row).ok().flatten().copied();
+            if link != expected_link || returned.is_none() || (id.is_some() && id != returned) {
+                return Err(NestedWriteError::ChildMismatch { index });
+            }
+            if keep {
+                children.push(row);
+            }
+        }
+        Ok(WithChildren { record, children })
+    }
+}

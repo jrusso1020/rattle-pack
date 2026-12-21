@@ -1,6 +1,6 @@
 //! Conflict targets and the explicit subset of inserted fields to replace.
 use super::super::schema::IndexPredicate;
-use super::{BuildError, Column, Insert, Model, Name};
+use super::{BuildError, Column, FieldCode, Id, Insert, Model, Name};
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
@@ -17,6 +17,7 @@ pub(super) struct ConflictSpec {
     pub(super) keys: Vec<Name>,
     pub(super) predicate: Option<IndexPredicate>,
     pub(super) replacements: Vec<Name>,
+    newer: Option<Name>,
 }
 
 impl<M: Model> Conflict<M> {
@@ -27,6 +28,7 @@ impl<M: Model> Conflict<M> {
                 keys: vec![key.name],
                 predicate: None,
                 replacements: Vec::new(),
+                newer: None,
             },
             model: PhantomData,
         }
@@ -62,6 +64,21 @@ impl<M: Model> Conflict<M> {
             return Err(BuildError::ProtectedColumn);
         }
         self.spec.predicate = Some(predicate);
+        Ok(self)
+    }
+
+    /// Update only for a strictly newer incoming version. Also copy that
+    /// version from EXCLUDED. Require a positive, non-null version on every row.
+    /// Equal or older inputs yield no returned row and no affected count.
+    pub fn if_newer(mut self, version: Column<M, Id>) -> Result<Self, BuildError> {
+        if self.spec.newer.is_some() {
+            return Err(BuildError::DuplicatePredicate);
+        }
+        if version.nullable {
+            return Err(BuildError::NullKey);
+        }
+        self = self.replace(version)?;
+        self.spec.newer = Some(version.name);
         Ok(self)
     }
 
@@ -114,6 +131,24 @@ impl<M: Model> Insert<M> {
         self.on_conflict(Conflict::on(key))
     }
 
+    // A manual column descriptor can address the same SQL name with a
+    // different type or nullability. Validate the actual bound value too.
+    pub(super) fn check_version(&self) -> Result<(), BuildError> {
+        if let Some(column) = self.action.conflict.as_ref().and_then(|spec| spec.newer) {
+            let (_, binding) = self
+                .fields
+                .iter()
+                .find(|(name, _)| *name == column)
+                .ok_or(BuildError::MissingAssignment { column })?;
+            let bytes = binding.as_deref().ok_or(BuildError::NullKey)?;
+            Id::parse(bytes).ok_or(BuildError::InvalidValue {
+                column,
+                code: FieldCode::InvalidId,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn conflict_clause(&self) -> Result<String, BuildError> {
         let Some(spec) = &self.action.conflict else {
             return Ok(String::new());
@@ -140,6 +175,7 @@ impl<M: Model> Insert<M> {
                 return Err(BuildError::MissingAssignment { column: name });
             }
         }
+        self.check_version()?;
         let updates: Vec<_> = spec
             .replacements
             .iter()
@@ -148,8 +184,16 @@ impl<M: Model> Insert<M> {
         sql.push_str(" DO UPDATE SET ");
         sql.push_str(&updates.join(", "));
         // A full unique index with the same keys can also arbitrate a conflict.
-        if let Some(test) = predicate {
+        if let Some(test) = &predicate {
             sql.push_str(&format!(" WHERE pack_target.{test} AND EXCLUDED.{test}"));
+        }
+        if let Some(column) = spec.newer {
+            sql.push_str(if predicate.is_some() {
+                " AND "
+            } else {
+                " WHERE "
+            });
+            sql.push_str(&format!(r#"EXCLUDED."{column}" > pack_target."{column}""#));
         }
         Ok(sql)
     }

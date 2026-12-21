@@ -81,7 +81,13 @@ fn snapshots(db: &Postgres<'_>) {
 // Both responders see a colleague available. Their changes touch different rows.
 // If both transactions committed, the team would have nobody on call.
 fn handoff(db: &Postgres<'_>) {
-    let result = db.transaction_at(Isolation::Serializable, |first| {
+    let rolled_back = std::cell::Cell::new(false);
+    let report = db.transaction_with_callbacks_at(Isolation::Serializable, |first| {
+        first.after_commit(|| panic!("conflicting handoff committed"));
+        first.after_rollback(|| {
+            rolled_back.set(true);
+            Ok::<_, ()>(())
+        });
         let mut second = db.begin_at(Isolation::Serializable).unwrap();
         check_level(first, b"serializable");
         check_level(&mut second, b"serializable");
@@ -93,9 +99,10 @@ fn handoff(db: &Postgres<'_>) {
         Ok::<_, WriteError<Error>>(())
     });
     assert_eq!(
-        result,
+        report.result,
         Err(TransactionError::Commit(Error::SerializationFailure))
     );
+    assert!(rolled_back.get() && report.callback_errors.is_empty());
     println!("Serializable rejected the second commit and kept responder 1 on call.");
 }
 
