@@ -6,7 +6,7 @@ use pack_db::schema::{
 use pack_db::validate::decimal;
 use pack_db::{
     count_rows, model, BuildError, Conflict, Creation, Database, Decimal, Id, Insert, Migration,
-    Order, PageLimit, Postgres, PostgresSchema, Select, Session, Text, TransactionError,
+    Order, PageLimit, PlanKind, Postgres, PostgresSchema, Select, Session, Text, TransactionError,
     WriteError, WriteSession,
 };
 
@@ -364,6 +364,34 @@ fn catalog(supplier: Id) -> Result<Select<Price>, BuildError> {
     Ok(page)
 }
 
+// Compare a projected catalog plan across parameter values without reading
+// any prices. The server receives the same placeholders on both connections.
+fn inspect_catalog(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let offer = |supplier, sku: &[u8]| {
+        let mut page = catalog(supplier)?;
+        page.eq(&Price::sku()?, &Text::parse(sku, 24).unwrap())?;
+        page.project((Price::id()?, Price::cents()?))
+    };
+    let plan = db.explain(offer(Id::new(1).unwrap(), b"bolt")?).unwrap();
+    assert_eq!(plan.kind, PlanKind::Limit);
+    assert!(plan
+        .nodes()
+        .any(|node| node.relation.as_deref() == Some("prices")));
+
+    let mut tx = db.begin().unwrap();
+    let other = tx
+        .explain(offer(Id::new(2).unwrap(), b"private'; $1")?)
+        .unwrap();
+    assert_eq!(plan, other);
+    assert_eq!(tx.count(catalog(Id::new(1).unwrap())?).unwrap(), 2);
+    tx.commit().unwrap();
+    println!(
+        "Catalog plan root {:?}, estimated row count {}. Changing supplier and SKU kept the generic plan.",
+        plan.kind, plan.rows
+    );
+    Ok(())
+}
+
 fn report(db: &Postgres<'_>) -> Result<(), BuildError> {
     let first = Id::new(1).unwrap();
     let page = db
@@ -495,7 +523,7 @@ fn archive_totals(db: &Postgres<'_>) -> Result<(), BuildError> {
 }
 
 fn price_windows(db: &Postgres<'_>) -> Result<(), BuildError> {
-    use pack_db::{FrameBound::*, FrameMode, Window};
+    use pack_db::{FrameBound::*, FrameExclusion, FrameMode, Window};
 
     let first = Id::new(1).unwrap();
     let second = Id::new(2).unwrap();
@@ -549,6 +577,65 @@ fn price_windows(db: &Postgres<'_>) -> Result<(), BuildError> {
             ((second, 150), (1, 1, 1, Some(150), Some(325), None)),
         ]
     );
+
+    // Compare each offer with nearby prices in the same catalog, including
+    // archived offers. The two prices at 50 are peers. The one at 80 is
+    // exactly 30 cents away, so it belongs to both of their distance frames.
+    let nearby = Window::new().partition_by(supplier)?.range_by(
+        cents,
+        Order::Asc,
+        Preceding(30),
+        Following(30),
+    )?;
+    let history = peers.order_by(id, Order::Asc)?.frame(
+        FrameMode::Rows,
+        UnboundedPreceding,
+        UnboundedFollowing,
+    )?;
+    let missing = Id::new(9).unwrap();
+    let mut offers = Price::select(PageLimit::new(6).unwrap())?;
+    offers
+        .where_in(&supplier, &[first, second])?
+        .order_by(&supplier, Order::Asc)?
+        .order_by(&cents, Order::Asc)?
+        .order_by(&id, Order::Asc)?;
+    let report = offers.window(
+        cents,
+        (
+            history.lag_by(Price::retired()?, 1, Some(&missing))?,
+            history.lead(cents),
+            history.nth_value(cents, 2)?,
+            nearby
+                .clone()
+                .exclude(FrameExclusion::Ties)
+                .over(cents.sum()),
+            nearby
+                .clone()
+                .exclude(FrameExclusion::Group)
+                .over(count_rows()),
+            nearby.exclude(FrameExclusion::CurrentRow).over(cents.sum()),
+        ),
+    )?;
+    // Only a missing predecessor gets the fallback. An active predecessor
+    // has a SQL NULL retirement version and stays None.
+    assert_eq!(
+        tx.all(report).unwrap(),
+        [
+            (
+                50,
+                (Some(missing), Some(50), Some(50), Some(130), 1, Some(130))
+            ),
+            (50, (None, Some(80), Some(50), Some(130), 1, Some(130))),
+            (80, (None, Some(125), Some(50), Some(180), 2, Some(100))),
+            (125, (Some(first), None, Some(50), Some(125), 0, None)),
+            (
+                150,
+                (Some(missing), Some(175), Some(175), Some(325), 1, Some(175))
+            ),
+            (175, (None, None, Some(175), Some(325), 1, Some(150))),
+        ]
+    );
+    println!("Compared six prices within 30 cents. Tied offers, empty frames and missing neighbors stayed distinct.");
     tx.rollback().unwrap();
     println!(
         "Tied prices shared rank. Moving sums crossed the page boundary and reset per supplier."
@@ -863,6 +950,7 @@ fn main() {
     exercise(&db).unwrap();
     resolve_existing(&db).unwrap();
     report(&db).unwrap();
+    inspect_catalog(&db).unwrap();
     concurrent_quote(&db, Id::new(3).unwrap(), true).unwrap();
     concurrent_quote(&db, Id::new(4).unwrap(), false).unwrap();
     top_suppliers(&db).unwrap();

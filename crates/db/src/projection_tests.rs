@@ -49,6 +49,50 @@ impl Session for Reader {
     }
 }
 
+impl StreamingSession for Reader {
+    fn stream_select<B>(
+        &mut self,
+        sql: &str,
+        params: &[&[u8]],
+        size: PageLimit,
+        mut visit: impl FnMut(RawRow) -> std::ops::ControlFlow<B>,
+    ) -> Result<std::ops::ControlFlow<B>, ()> {
+        let rows = self.select(sql, params, size.get() as usize)?;
+        Ok(rows.into_iter().try_for_each(&mut visit))
+    }
+}
+
+#[test]
+fn streaming_keeps_scope_and_reports_the_absolute_failing_row() -> Result<(), BuildError> {
+    use std::ops::ControlFlow::Continue;
+    let mut session = reader(vec![
+        vec![val("1"), val("one")],
+        vec![val("2"), val("two")],
+        vec![val("3"), val("too long")],
+        vec![val("4"), val("four")],
+    ]);
+    let mut seen = Vec::new();
+    let result = session.stream_fields(page(), (Quote::id()?, Quote::label()?), |(id, _)| {
+        seen.push(id.get());
+        Continue::<()>(())
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::Decode {
+            row: 2,
+            error: RowError::Invalid { column: 1, .. }
+        })
+    ));
+    assert_eq!(seen, [1, 2]);
+    assert_eq!(session.cap, 2);
+    assert_eq!(
+        session.sql,
+        r#"SELECT "id", "sku" FROM "public"."quotes" WHERE "sku" = $1 ORDER BY "id" DESC"#
+    );
+    assert_eq!(session.bindings, [b"x'$1"]);
+    Ok(())
+}
+
 fn page() -> Select<Quote> {
     let mut q = Quote::select(PageLimit::new(2).unwrap()).unwrap();
     q.eq(&Quote::label().unwrap(), &Text::parse(b"x'$1", 4).unwrap())
@@ -386,6 +430,122 @@ fn windows_validate_frame_scopes_and_share_the_filter_budget() -> Result<(), Bui
         full.window(Quote::id()?, bounded.over(count_rows())).err(),
         Some(BuildError::TooManyBindings)
     );
+    Ok(())
+}
+
+#[test]
+fn window_navigation_preserves_mapped_validation_and_parameter_order() -> Result<(), BuildError> {
+    use FrameBound::*;
+    let name = Quote::label()?;
+    let fallback = Text::parse(b"'$2", 4).unwrap();
+    let w = Window::new().order_by(Quote::id()?, Order::Asc)?;
+    let near = Window::new()
+        .range_by(Quote::price()?, Order::Desc, Preceding(25), CurrentRow)?
+        .exclude(FrameExclusion::Ties);
+    let report = || {
+        page().window(
+            Quote::id()?,
+            (
+                w.lag_by(name, 2, Some(&fallback))?,
+                near.nth_value(name, 1)?,
+            ),
+        )
+    };
+    let mut r = reader(vec![vec![val("1"), val("'$2"), None]]);
+    let rows = r.all(report()?).unwrap();
+    assert_eq!(rows[0].1, (Some(fallback.clone()), None));
+    assert!(r
+        .sql
+        .contains(r#"LAG("sku", $1, $2) OVER (ORDER BY "id" ASC)"#));
+    assert!(r.sql.contains(r#"NTH_VALUE("sku", $3) OVER (ORDER BY "price" DESC RANGE BETWEEN $4 PRECEDING AND CURRENT ROW EXCLUDE TIES)"#));
+    assert!(r
+        .sql
+        .ends_with(r#"WHERE "sku" = $5 ORDER BY "id" DESC LIMIT $6"#));
+    assert_eq!(
+        r.bindings,
+        [b"2".as_slice(), b"'$2", b"1", b"25", b"x'$1", b"2"]
+    );
+    r.reply = Ok(vec![vec![val("1"), None, val("oversized")]]);
+    assert!(matches!(
+        r.all(report()?),
+        Err(FetchError::Decode {
+            row: 0,
+            error: RowError::Invalid {
+                column: 2,
+                code: FieldCode::TooLong
+            }
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn window_distances_and_navigation_require_valid_arguments() -> Result<(), BuildError> {
+    use FrameBound::*;
+    let w = Window::new().order_by(Quote::id()?, Order::Asc)?;
+    assert_eq!(
+        w.nth_value(Quote::price()?, 0).err(),
+        Some(BuildError::WindowFrame)
+    );
+    let long = Text::parse(b"longer", 8).unwrap();
+    assert_eq!(
+        w.lead_by(Quote::label()?, 1, Some(&long)).err(),
+        Some(BuildError::InvalidValue {
+            column: "sku",
+            code: FieldCode::TooLong
+        })
+    );
+    let hidden = Column::<Quote, Id>::new("missing")?;
+    assert_eq!(
+        page().window(Quote::id()?, w.first_value(hidden)).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    let range = |window: Window<Quote>, offset| {
+        window.range_by(Quote::price()?, Order::Asc, Preceding(offset), CurrentRow)
+    };
+    assert_eq!(
+        range(Window::new(), -1).err(),
+        Some(BuildError::WindowFrame)
+    );
+    assert_eq!(range(w.clone(), 1).err(), Some(BuildError::WindowFrame));
+    assert_eq!(
+        range(Window::new(), 1)?
+            .order_by(Quote::id()?, Order::Asc)
+            .err(),
+        Some(BuildError::WindowFrame)
+    );
+    let mut full = base(2);
+    full.where_in(&Quote::id()?, &[Id::new(1).unwrap(); 14])?;
+    assert_eq!(
+        full.window(Quote::id()?, w.lead_by(Quote::price()?, 1, Some(&0))?)
+            .err(),
+        Some(BuildError::TooManyBindings)
+    );
+    Ok(())
+}
+
+#[test]
+fn window_intervals_bind_the_unit_and_reject_calendar_offsets_on_clocks() -> Result<(), BuildError>
+{
+    use FrameBound::*;
+    use RangeInterval::*;
+    let daily =
+        Window::new().range_by(Hours::day()?, Order::Asc, Preceding(Days(7)), CurrentRow)?;
+    let clock =
+        |offset| Window::new().range_by(Hours::opens()?, Order::Asc, CurrentRow, Following(offset));
+    assert_eq!(clock(Months(1)).err(), Some(BuildError::WindowFrame));
+    assert_eq!(
+        clock(Microseconds(u64::MAX)).err(),
+        Some(BuildError::WindowFrame)
+    );
+    let values = (
+        daily.over(count_rows()),
+        clock(Microseconds(25))?.first_value(Hours::cutoff()?),
+    );
+    let q = Hours::select(PageLimit::new(3).unwrap())?.window(Hours::day()?, values)?;
+    let mut r = reader(vec![]);
+    r.all(q).unwrap();
+    assert_eq!(r.bindings, [b"7 days".as_slice(), b"25 microseconds", b"3"]);
     Ok(())
 }
 
@@ -1012,6 +1172,101 @@ fn distinct_on_checks_the_whole_composite_key_before_the_winner() -> Result<(), 
         ));
     }
 
+    Ok(())
+}
+
+#[test]
+fn optional_cursor_keeps_null_ties_and_owns_text_checkpoints() -> Result<(), BuildError> {
+    let keys = (Quote::retired()?.optional(), Quote::label()?, Quote::id()?);
+    let order = (Order::DescNullsFirst, Order::Asc, Order::Desc);
+    let label = Text::parse(b"A'$1", 4).unwrap();
+    let after = (None, label.clone(), Id::new(9).unwrap());
+    let mut scan = base(2).batches(keys, order, Some(after.clone()))?;
+    let mut r = reader(vec![
+        vec![val("8"), val("A'$1"), val("10"), None],
+        vec![val("6"), val("z"), val("10"), val("5")],
+    ]);
+    assert_eq!(r.next_batch(&mut scan).unwrap().unwrap().len(), 2);
+    assert!(r.sql.contains(r#""retired_in" IS NOT NULL OR ("retired_in" IS NULL AND ("sku" COLLATE "C" > $1 OR ("sku" COLLATE "C" = $2 AND "id" < $3)))"#));
+    assert!(r.sql.ends_with(
+        r#"ORDER BY "retired_in" DESC NULLS FIRST, "sku" COLLATE "C" ASC, "id" DESC LIMIT $4"#
+    ));
+    assert_eq!(r.bindings, [label.as_bytes(), label.as_bytes(), b"9", b"2"]);
+    let checkpoint = scan.last_seen();
+    assert_eq!(
+        checkpoint,
+        Some((
+            Id::new(5),
+            Text::parse(b"z", 4).unwrap(),
+            Id::new(6).unwrap()
+        ))
+    );
+    // The second row jumps back into the exhausted NULL group.
+    r.reply = Ok(vec![
+        vec![val("1"), val("B"), val("1"), val("4")],
+        vec![val("7"), val("Z"), val("1"), None],
+    ]);
+    assert_eq!(
+        r.next_batch(&mut scan).err(),
+        Some(FetchError::InvalidCursor { row: 1 })
+    );
+    assert_eq!(scan.last_seen(), checkpoint);
+    assert_eq!(r.bindings.len(), 6);
+    let page = base(2).page_by(keys, order, Some(after))?;
+    r.reply = Ok(vec![]);
+    assert!(r.last(page).unwrap().is_none());
+    assert!(r.sql.ends_with(
+        r#"ORDER BY "retired_in" ASC NULLS LAST, "sku" COLLATE "C" DESC, "id" ASC LIMIT $4"#
+    ));
+    Ok(())
+}
+
+#[test]
+fn optional_cursor_inclusive_bounds_negate_only_two_valued_comparisons() -> Result<(), BuildError> {
+    // IDs are unique, so a nullable final field is safe. Starting at NULL
+    // with NULLS FIRST leaves no earlier value within the same ID.
+    let first = Id::new(1).unwrap();
+    let last = Id::new(3).unwrap();
+    let mut scan = base(2).batches_in(
+        (Quote::id()?, Quote::retired()?.optional()),
+        (Order::Asc, Order::AscNullsFirst),
+        (first, None)..=(last, Some(first)),
+        None,
+    )?;
+    let mut r = reader(vec![vec![val("3"), val("abc"), val("2"), None]]);
+    assert_eq!(r.next_batch(&mut scan).unwrap().unwrap().len(), 1);
+    assert!(r
+        .sql
+        .contains(r#"NOT (("id" < $1 OR ("id" = $2 AND FALSE)))"#));
+    assert!(r
+        .sql
+        .contains(r#"NOT (("id" > $3 OR ("id" = $4 AND ("retired_in" > $5) IS TRUE)))"#));
+    assert_eq!(scan.last_seen(), Some((last, None)));
+    Ok(())
+}
+
+#[test]
+fn optional_cursor_requires_null_order_and_reserves_the_largest_seek() -> Result<(), BuildError> {
+    let id = Quote::id()?;
+    let keys = (Quote::retired()?.optional(), id);
+    let order = (Order::AscNullsLast, Order::Asc);
+    assert_eq!(
+        base(2).page_by(keys, (Order::Asc, Order::Asc), None).err(),
+        Some(BuildError::MissingNullOrder)
+    );
+    assert_eq!(
+        base(2)
+            .page_by((Quote::price()?.optional(), id), order, None)
+            .err(),
+        Some(BuildError::NotNullable)
+    );
+    let mut full = base(2);
+    full.where_in(&id, &[Id::new(1).unwrap(); 13])?;
+    assert_eq!(
+        full.batches(keys, order, Some((None, Id::new(2).unwrap())))
+            .err(),
+        Some(BuildError::TooManyBindings)
+    );
     Ok(())
 }
 

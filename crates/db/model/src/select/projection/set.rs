@@ -1,6 +1,6 @@
 //! Bounded PostgreSQL set expressions. Every node is a page.
 use super::super::{
-    render_orderings, sealed, verified, Column, Dialect, Order, PageLimit, Param, ReadQuery,
+    render_orderings, sealed, verified, Column, Dialect, Order, PageLimit, Param, ReadQuery, Sort,
     MAX_FILTERS, MAX_ORDERINGS,
 };
 use super::{
@@ -34,7 +34,7 @@ pub struct SetPair<L, R> {
     right: R,
     operation: Operation,
     all: bool,
-    orderings: Vec<(&'static str, Order)>,
+    orderings: Vec<(&'static str, Sort)>,
     limit: PageLimit,
 }
 
@@ -51,8 +51,8 @@ pub trait Operand {
     type Output;
     fn names(&self) -> &[&'static str];
     fn limit(&self) -> PageLimit;
-    fn orderings(&self) -> &[(&'static str, Order)];
-    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Order)>;
+    fn orderings(&self) -> &[(&'static str, Sort)];
+    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Sort)>;
     fn body(&self, sql: &mut Vec<u8>, bindings: &mut Vec<Vec<u8>>);
 
     fn finish(&self, sql: &mut Vec<u8>, bindings: &mut Vec<Vec<u8>>) {
@@ -102,10 +102,10 @@ impl<M: Model, P: Projection<M, Fields>> Operand for FieldPage<M, P> {
         self.query.limit
     }
 
-    fn orderings(&self) -> &[(&'static str, Order)] {
+    fn orderings(&self) -> &[(&'static str, Sort)] {
         &self.query.orderings
     }
-    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Order)> {
+    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Sort)> {
         &mut self.query.orderings
     }
 
@@ -132,10 +132,10 @@ impl<L: Operand, R: Operand<Output = L::Output>> Operand for SetPair<L, R> {
         self.limit
     }
 
-    fn orderings(&self) -> &[(&'static str, Order)] {
+    fn orderings(&self) -> &[(&'static str, Sort)] {
         &self.orderings
     }
-    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Order)> {
+    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Sort)> {
         &mut self.orderings
     }
 
@@ -263,7 +263,9 @@ impl<L: Operand> Projected<L> {
         if self.source.orderings().len() == MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
         }
-        self.source.orderings_mut().push((column.name, order));
+        self.source
+            .orderings_mut()
+            .push((column.name, order.into()));
         Ok(self)
     }
 }

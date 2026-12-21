@@ -4,8 +4,8 @@ use pack_db::validate::inclusion;
 use pack_db::{
     model, BatchCursor, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode,
     FieldError, Id, Insert, Isolation, Migration, Order, PageLimit, Postgres, PostgresSchema,
-    ReadQuery, ReturningSession, RowError, Select, Session, Text, Timestamp, TransactionError,
-    TransactionIsolation, Uuid, WriteError, WriteSession,
+    ReadQuery, ReturningSession, RowError, Select, Session, StreamingSession, Text, Timestamp,
+    TransactionError, TransactionIsolation, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -390,6 +390,101 @@ fn stock_batches(
     query.batches(Stock::id()?, direction, after)
 }
 
+// SKU is unique, including among items without an assigned aisle.
+fn aisle_pages(db: &Postgres<'_>, depot: Id) -> Result<(), BuildError> {
+    let mut tx = db.begin().unwrap();
+    tx.insert(item("Bolt", depot, Some("A"))?).unwrap().unwrap();
+    tx.insert(item("Zinc", depot, Some("a"))?).unwrap().unwrap();
+    let keys = (Stock::aisle()?.optional(), Stock::sku()?);
+    let order = (Order::AscNullsLast, Order::Desc);
+    let scope = || {
+        let mut query = Stock::select(PageLimit::new(8).unwrap())?;
+        query.eq(&Stock::depot()?, &depot)?;
+        Ok::<_, BuildError>(query)
+    };
+    let mut scan = scope()?.batches(keys, order, None)?;
+    let first = tx.next_batch(&mut scan).unwrap().unwrap();
+    let checkpoint = scan.last_seen().unwrap();
+    assert_eq!(checkpoint.0, None);
+    let mut resumed = scope()?.batches(keys, order, Some(checkpoint))?;
+    let mut ids: Vec<_> = first.iter().map(|s| s.id.get().to_string()).collect();
+    while let Some(page) = tx.next_batch(&mut resumed).unwrap() {
+        ids.extend(page.iter().map(|s| s.id.get().to_string()));
+    }
+    let expected = tx.query(
+        r#"SELECT string_agg(id::text, ',' ORDER BY aisle COLLATE "C" ASC NULLS LAST, sku COLLATE "C" DESC) FROM stock WHERE depot_id=$1"#,
+        &[depot.get().to_string().as_bytes()], 1,
+    ).unwrap();
+    assert_eq!(expected[0][0].as_deref(), Some(ids.join(",").as_bytes()));
+    tx.rollback().unwrap();
+    println!(
+        "Resumed inside the unassigned aisle. All {} IDs matched PostgreSQL byte order.",
+        ids.len()
+    );
+    Ok(())
+}
+
+// A single cursor keeps the declaration's snapshot even at Read Committed.
+// A later statement in the same transaction can see the new arrival.
+fn stream_stock(db: &Postgres<'_>, depot: Id) -> Result<(), BuildError> {
+    use std::ops::ControlFlow::{Break, Continue};
+
+    let mut tx = db.begin_at(Isolation::ReadCommitted).unwrap();
+    let mut late = None;
+    let mut count = 0;
+    let mut previous: Option<Text> = None;
+    let mut shipment = Some(item("zz-late", depot, None)?);
+    let end = tx
+        .stream_all(inventory(depot)?, |stock| {
+            assert_eq!(stock.depot, depot);
+            if let Some(last) = &previous {
+                assert!(last.as_bytes() < stock.sku.as_bytes());
+            }
+            previous = Some(stock.sku);
+            count += 1;
+            if let Some(row) = shipment.take() {
+                late = Some(db.insert(row).unwrap().unwrap().id);
+            }
+            Continue::<()>(())
+        })
+        .unwrap();
+    assert_eq!(end, Continue(()));
+    assert_eq!(count, 71);
+    assert_eq!(tx.count_all(inventory(depot)?).unwrap(), 72);
+
+    // Stop in the middle of the second fetch and return a typed result.
+    let mut seen = 0;
+    let found = tx
+        .stream_fields(
+            inventory(depot)?,
+            (Stock::sku()?, Stock::aisle()?.optional()),
+            |(sku, aisle)| {
+                seen += 1;
+                if sku.as_bytes() == b"part-2" {
+                    Break(aisle)
+                } else {
+                    Continue(())
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(found, Break(None));
+    assert_eq!(seen, 13);
+    let open = tx
+        .query(
+            "SELECT count(*) FROM pg_cursors WHERE name = 'pack_stream'",
+            &[],
+            1,
+        )
+        .unwrap();
+    assert_eq!(open[0][0].as_deref(), Some(b"0".as_slice()));
+    let remove = Stock::delete(Stock::id()?, &late.unwrap())?.filter(Stock::depot()?, &depot)?;
+    tx.delete(remove).unwrap().unwrap();
+    tx.commit().unwrap();
+    println!("Streamed 71 scoped rows across a concurrent insert. Stopped at row 13 and committed after cursor cleanup.");
+    Ok(())
+}
+
 fn audit(db: &Postgres<'_>, depot: Id) -> Result<(), BuildError> {
     // The first page fixes the snapshot. A second connection adds a record
     // that sorts after every existing ID and would enter a fresh scan.
@@ -554,6 +649,8 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     println!("Imported 71 rows. Only one new SKU counted on replay.");
 
     audit(db, north)?;
+    aisle_pages(db, north)?;
+    stream_stock(db, north)?;
     depot_runs(db)?;
     depot_shortlists(db, north, south)?;
     arrival_sample(db, north)?;

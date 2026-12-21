@@ -1,4 +1,6 @@
 //! PostgreSQL sessions, migration rendering and errors for local development.
+mod explain;
+pub use explain::{ExplainError, PlanKind, QueryPlan};
 mod locking;
 mod migration;
 mod schema;
@@ -7,11 +9,11 @@ pub use schema::PostgresSchema;
 
 use super::savepoint;
 use pack_model::database::{
-    Database, SavepointError, SavepointSession, Session, TransactionIsolation,
+    Database, SavepointError, SavepointSession, Session, StreamingSession, TransactionIsolation,
 };
 use pack_model::{
-    BulkSession, BulkStatement, ConstraintKind, Dialect, RawRows, ReturningSession, WriteSession,
-    WriteStatement,
+    BulkSession, BulkStatement, ConstraintKind, Dialect, PageLimit, RawRow, RawRows,
+    ReturningSession, WriteSession, WriteStatement,
 };
 pub use pack_pg_wire::{Constraint, Error, Isolation, Violation};
 use pack_pg_wire::{LocalRepo, Transaction};
@@ -84,6 +86,19 @@ impl Session for PgTransaction {
     }
     fn rollback(self) -> Result<(), Error> {
         self.0.rollback()
+    }
+}
+
+impl StreamingSession for PgTransaction {
+    fn stream_select<B>(
+        &mut self,
+        sql: &str,
+        params: &[&[u8]],
+        size: PageLimit,
+        visit: impl FnMut(RawRow) -> std::ops::ControlFlow<B>,
+    ) -> Result<std::ops::ControlFlow<B>, Error> {
+        self.0
+            .stream_select(sql, params, size.get() as usize, visit)
     }
 }
 

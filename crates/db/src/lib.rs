@@ -172,6 +172,16 @@
 //! let _ = db.lock(jobs, RowLock::for_update());
 //! ```
 //!
+//! Stream only inside a transaction, which owns the server cursor.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{model, Id, PageLimit, Postgres, StreamingSession};
+//! model! { pub struct Job("jobs") { pub id: Id } }
+//! let mut db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let jobs = Job::select(PageLimit::new(8).unwrap()).unwrap();
+//! let _ = db.stream_all(jobs, |job| std::ops::ControlFlow::Break(job.id));
+//! ```
+//!
 //! The [model!] declaration ties a filter to both its model and its value type.
 //! A title cannot be bound to an ID column.
 //!
@@ -394,6 +404,24 @@
 //! let books = Book::select(page).unwrap()
 //!     .preload(Book::owner().unwrap(), Author::select(page).unwrap());
 //! let _ = books.with_inverse();
+//! ```
+//!
+//! Date distances need an explicit interval unit.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Date, FrameBound::*, Order, Window};
+//! model! { pub struct Sale("sales") { pub day: Date } }
+//! let _ = Window::new().range_by(Sale::day().unwrap(), Order::Asc, Preceding(1), CurrentRow);
+//! ```
+//!
+//! A composite self association requires the whole starting key.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Section("sections") { pub library: Id, pub number: Id, pub parent: Option<Id> } }
+//! associations! { pub has_many Section::children(library, number) => Section::owner(library, parent?); }
+//! let sections = Section::select(PageLimit::new(8).unwrap()).unwrap();
+//! let _ = sections.recursive(Section::children().unwrap(), Id::new(1).unwrap(), 3);
 //! ```
 //!
 //! A correlated comparison requires the same column value type on both sides.
@@ -674,30 +702,33 @@ pub mod postgres;
 mod savepoint;
 pub use pack_model::database::{
     CallbackError, CallbackTransaction, Database, LockingSession, PlanError, PlanResult, PlanSteps,
-    SavepointError, SavepointSession, Session, TransactionError, TransactionIsolation,
-    TransactionPlan, TransactionReport,
+    SavepointError, SavepointSession, Session, StreamingSession, TransactionError,
+    TransactionIsolation, TransactionPlan, TransactionReport,
 };
 pub use pack_model::{
     associations, cast, count_rows, db_enum, embed, migration, model, schema, validate, Aggregate,
-    Aggregates, ArrayElement, AssociationKey, BatchCursor, BelongsTo, Binary, BindValue,
+    Aggregates, ArrayElement, AssociationKey, AtDepth, BatchCursor, BelongsTo, Binary, BindValue,
     BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, ChildChange, Column,
     CompositeBelongsTo, CompositeHasMany, CompositeNested, CompositeNestedChangeset, Conflict,
     ConstraintKind, Correlation, Creation, CreationResult, Cte, CtePage, CursorKey, CustomField,
     Date, Decimal, Delete, Dialect, Edit, EmbedChange, EmbedError, EmbedField, EmbedListError,
     EmbedPatch, EmbedSegment, EmbedValue, Embedded, EmbeddedRecord, Entity, FetchError, FieldCode,
-    FieldError, FieldPage, FieldWrite, Fields, ForeignKey, FrameBound, FrameMode, GroupBy,
-    GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Inverse, Join, JoinKeys, JoinPath,
-    JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left, LikePattern, LinkChanges,
-    LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested,
-    NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite,
-    NestedWriteError, OptionalColumn, Order, Over, PageLimit, Param, Params, PathFields, PgArray,
-    PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projected, Projection, Query,
-    RangeElement, Ranking, RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult,
-    ReturningResult, ReturningSession, Row, RowError, Select, SetPair, Siblings, Subquery, Table,
-    Text, Through, Time, Timestamp, Update, Uuid, Window, WindowQuery, WithChild, WithChildren,
-    WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
+    FieldError, FieldPage, FieldWrite, Fields, ForeignKey, FrameBound, FrameExclusion, FrameMode,
+    GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Inverse, Join, JoinKeys,
+    JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left, LikePattern,
+    LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration,
+    Model, Navigation, Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult,
+    NestedScope, NestedWrite, NestedWriteError, OptionalColumn, Order, Over, PageLimit, Param,
+    Params, PathFields, PgArray, PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany,
+    Projected, Projection, Query, RangeElement, RangeInterval, Ranking, RawRow, RawRows, ReadQuery,
+    RecordKey, Recursive, ReplaceError, ReplaceResult, ReturningResult, ReturningSession, Row,
+    RowError, Select, SetPair, Siblings, SingleQuery, Subquery, Table, Text, Through, Time,
+    Timestamp, Update, Uuid, Window, WindowQuery, WithChild, WithChildren, WithParent,
+    WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
 };
-pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
+pub use postgres::{
+    ExplainError, Isolation, PlanKind, Postgres, PostgresSchema, QueryPlan, RowLock,
+};
 
 #[cfg(test)]
 mod association_tests;
