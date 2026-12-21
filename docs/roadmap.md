@@ -28,7 +28,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Add typed JSONB fields. Verify bound containment and key queries, round trips and distinct SQL NULL and JSON null values. |
+| P1 | Extend [the data layer](database.md) | Filter parent rows by the presence or absence of matching children through declared associations. Verify scope, binding order and pagination. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

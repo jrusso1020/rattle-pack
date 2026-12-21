@@ -90,6 +90,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
 | Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
 | Reuse a row or create it by unique key | `find_or_create`, `create_or_find`, `Creation` | [Concurrent writers](../../docs/database.md#find-or-create) |
+| Accept only newer, cheaper bids across SKU spellings | `and_lower`, `if_newer`, `replace_if_lower` | [Conditional bids](../../docs/database.md#conditional-bids) |
 | Skip stale or repeated supplier quotes | `Conflict::if_newer` | [Versioned upserts](../../docs/database.md#accepting-only-newer-versions) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |

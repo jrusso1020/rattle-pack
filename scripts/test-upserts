@@ -58,3 +58,6 @@ best=$(sql -Atc 'SELECT sku, supplier_id, cents FROM (SELECT *, row_number() OVE
 echo 'Independent SQL confirmed supplier totals, nullable groups and the cheapest active quotes.'
 echo 'Independent SQL confirmed the ordered subtotal, average, historical totals and active scope.'
 echo 'Independent SQL confirmed all seven active prices, both race winners and the unchanged archive.'
+bids=$(sql -Atc 'SELECT supplier_id, sku, cents, version, retired_in, label FROM bids ORDER BY supplier_id, retired_in NULLS FIRST')
+[[ $bids == $'1|O\'Ring|80|3||\n1|O\'Ring|45|1|1|\n2|o\'ring|75|1||' ]]
+echo 'Independent SQL confirmed the winning bid, original case, unchanged history and separate supplier.'

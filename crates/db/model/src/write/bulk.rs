@@ -59,7 +59,7 @@ impl<M: Model> Insert<M> {
                     .ok_or(BuildError::InconsistentBatch { row: index + 1 })?;
                 row.fields.swap(slot, at);
             }
-            row.check_version()?;
+            row.check_conflict_values()?;
         }
 
         if first.action.defaults {

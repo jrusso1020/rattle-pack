@@ -1,6 +1,9 @@
 //! Resolve a unique insert without replacing a concurrent winner.
-use super::super::schema::IndexPredicate;
 use super::super::{database::TransactionError, PageLimit, Select};
+use super::super::{
+    schema::{IndexKey, IndexPredicate},
+    Text,
+};
 use super::{
     run, BindValue, BuildError, Column, Conflict, Insert, Model, Table, WriteError, WriteSession,
     WriteStatement,
@@ -60,9 +63,18 @@ impl<M: Model> Lookup<M> {
                 .map(|(_, value)| value.as_deref())
                 .ok_or(BuildError::MissingAssignment { column })
         };
-        for &column in &target.keys {
+        for &key in &target.keys {
+            let column = key.column();
             let bytes = assignment(column)?.ok_or(BuildError::NullKey)?;
-            query.eq(&Column::new(column)?, &Key(bytes))?;
+            match key {
+                IndexKey::Column(_) => {
+                    query.eq(&Column::new(column)?, &Key(bytes))?;
+                }
+                IndexKey::Lower(_) => {
+                    let text = super::conflict::key_text(column, bytes)?;
+                    query.filter(Column::<M, Text>::new(column)?.eq_lower(&text))?;
+                }
+            }
         }
         if let Some(predicate) = target.predicate {
             let column = predicate.column();

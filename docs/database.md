@@ -1313,7 +1313,7 @@ PostgreSQL inserts a new row or replaces just the current price in one statement
 
 `where_null` and `where_not_null` correspond to `IndexPredicate::IsNull` and `IsNotNull`. These are the supported partial conditions. [PostgreSQL can infer a full unique index](https://www.postgresql.org/docs/16/sql-insert.html#SQL-ON-CONFLICT) with the same key columns. On conflict, both the stored row and proposed row must satisfy the partial condition for replacement to proceed. A skipped row yields None for a single insert and contributes zero to a batch. The condition does not restrict new rows that have no conflict. Keep database constraints and authorization checks in force.
 
-For `insert_all`, use the same policy on each row and one proposal per target. Insertions and updates both count. Before splitting a replacement batch into statements, the library rejects repeated non-NULL key tuples with identical bound bytes. `DuplicateConflictKey { row }` gives the zero-based index of the repeat. Explicitly out-of-scope proposals are excluded from this check. Omitted predicate values are conservatively included because the database supplies defaults. Database-specific equivalences from collations, triggers or custom types can differ from byte equality. PostgreSQL can reject collisions within a statement or apply them sequentially across statements. Normalize inputs accordingly.
+For `insert_all`, use the same policy on each row and one proposal per target. Insertions and updates both count. Before splitting a replacement batch into statements, the library rejects repeated non-NULL key tuples by comparing bound bytes after any [explicit lowercase transformations](#conditional-bids). `DuplicateConflictKey { row }` gives the zero-based index of the repeat. Explicitly out-of-scope proposals are excluded from this check. Omitted predicate values are conservatively included because the database supplies defaults. Database-specific equivalences from collations, triggers or custom types can differ from byte equality. PostgreSQL can reject collisions within a statement or apply them sequentially across statements. Normalize inputs accordingly.
 
 ### Accepting only newer versions
 
@@ -1371,6 +1371,64 @@ pub mod catalog_cache {
 ```
 
 Run `scripts/showcase upserts` to see a late version 3 wait for version 4 and then skip the update.
+
+### Conditional bids
+
+The [bid example](../crates/db/examples/upserts.rs) treats `O'Ring` and `o'ring` as the same product within one supplier's active catalog. The unique index determines which row matches. The two replacement conditions decide whether that row can change. A new product can always be inserted if it satisfies the database constraints.
+
+```rust
+pub mod bids {
+    use pack_db::{model, BuildError, Conflict, Id, Text};
+    use pack_db::schema::{Change, IndexKey, IndexPredicate};
+
+    model! {
+        pub struct Bid("bids") {
+            pub id: Id,
+            #[insert_only]
+            pub supplier: Id => "supplier_id",
+            pub code: Text(24) => "sku",
+            pub cents: i64,
+            pub version: Id,
+            pub retired: Option<Id> => "retired_in",
+            pub label: Option<Text>(24),
+        }
+    }
+
+    pub fn active_index() -> Change {
+        Change::ExpressionIndex {
+            name: "active_bid",
+            table: "bids",
+            keys: &[IndexKey::Column("supplier_id"), IndexKey::Lower("sku")],
+            unique: true,
+            predicate: Some(IndexPredicate::IsNull("retired_in")),
+        }
+    }
+
+    pub fn active_bid() -> Result<Conflict<Bid>, BuildError> {
+        Conflict::on(Bid::supplier()?)
+            .and_lower(Bid::code()?)?
+            .where_null(Bid::retired()?)
+    }
+
+    pub fn better_bid() -> Result<Conflict<Bid>, BuildError> {
+        active_bid()?
+            .if_newer(Bid::version()?)?
+            .replace_if_lower(Bid::cents()?)
+    }
+}
+```
+
+Include `active_index()` after creating the bids table in a migration. Pass `better_bid()?` to the insert's `on_conflict` method. PostgreSQL copies both the version and cents only when **both** conditions hold. A later, more expensive bid leaves the stored version alone. Use `active_bid()?` without replacements for either find-or-create method and explicitly set the retirement field to NULL.
+
+| Method | Required change for the whole update |
+| --- | --- |
+| `replace_if_lower` | Incoming value is strictly lower |
+| `replace_if_higher` | Incoming value is strictly higher |
+| `replace_if_changed` | Values differ, including transitions to or from NULL |
+
+Each method also selects its field for replacement. The two ordered comparisons use PostgreSQL ordering and skip updates when either value is NULL. Two NULLs are unchanged. A skipped update yields no returned row and adds zero to the affected count.
+
+Use `on_lower` for a leading text expression or `and_lower` after another key. Indexes, conflict targets and `column.eq_lower(&value)` all use PostgreSQL `lower` with C collation. Batch detection folds printable ASCII on those keys only. The stored spelling is preserved on a conflict. Keep ownership columns as exact keys. This API has no Unicode case-folding or arbitrary SQL expression support.
 
 ## Find or create
 

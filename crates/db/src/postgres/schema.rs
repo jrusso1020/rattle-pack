@@ -1,6 +1,7 @@
 //! PostgreSQL DDL for the public schema. Formatting is part of migration history.
 use pack_model::schema::{
-    ArrayType, Change, Column, IndexPredicate, Kind, RangeType, Schema, SchemaDialect, SchemaError,
+    ArrayType, Change, Column, IndexKey, IndexPredicate, Kind, RangeType, Schema, SchemaDialect,
+    SchemaError,
 };
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
@@ -120,6 +121,22 @@ fn column(c: &Column) -> String {
     sql
 }
 
+fn index_sql(
+    name: &str,
+    table: &str,
+    columns: &str,
+    unique: bool,
+    predicate: Option<IndexPredicate>,
+) -> String {
+    let prefix = if unique { "UNIQUE " } else { "" };
+    let condition = match predicate {
+        None => String::new(),
+        Some(IndexPredicate::IsNull(field)) => format!(" WHERE {field} IS NULL"),
+        Some(IndexPredicate::IsNotNull(field)) => format!(" WHERE {field} IS NOT NULL"),
+    };
+    format!("CREATE {prefix}INDEX {name} ON public.{table} ({columns}){condition};\n")
+}
+
 impl SchemaDialect for PostgresSchema {
     fn render(&self, schema: &Schema) -> Result<String, SchemaError> {
         let mut sql = String::new();
@@ -149,17 +166,34 @@ impl SchemaDialect for PostgresSchema {
                     unique,
                     predicate,
                 } => {
-                    let prefix = if *unique { "UNIQUE " } else { "" };
-                    let condition = match predicate {
-                        None => String::new(),
-                        Some(IndexPredicate::IsNull(field)) => format!(" WHERE {field} IS NULL"),
-                        Some(IndexPredicate::IsNotNull(field)) => {
-                            format!(" WHERE {field} IS NOT NULL")
-                        }
-                    };
-                    sql.push_str(&format!(
-                        "CREATE {prefix}INDEX {name} ON public.{table} ({}){condition};\n",
-                        columns.join(", ")
+                    sql.push_str(&index_sql(
+                        name,
+                        table,
+                        &columns.join(", "),
+                        *unique,
+                        *predicate,
+                    ));
+                }
+                Change::ExpressionIndex {
+                    name,
+                    table,
+                    keys,
+                    unique,
+                    predicate,
+                } => {
+                    let columns: Vec<_> = keys
+                        .iter()
+                        .map(|key| match key {
+                            IndexKey::Column(name) => name.to_string(),
+                            IndexKey::Lower(name) => format!(r#"lower({name} COLLATE "C")"#),
+                        })
+                        .collect();
+                    sql.push_str(&index_sql(
+                        name,
+                        table,
+                        &columns.join(", "),
+                        *unique,
+                        *predicate,
                     ));
                 }
                 Change::Sql(raw) => {

@@ -262,3 +262,25 @@ fn null_checks_share_term_limit_and_report_absolute_decode_errors() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn lower_equality_keeps_join_aliases_and_bind_order() -> Result<(), BuildError> {
+    let mut books = Book::select(two())?;
+    books.filter(Book::name()?.eq_lower(&Text::parse(b"O'RING", 8).unwrap()))?;
+    let mut query = books.inner_join(Book::author()?)?;
+    query.on(Author::name()?.eq_lower(&Text::parse(b"Ada", 8).unwrap()))?;
+    query
+        .run(Dialect::Postgres, |sql, params, _| {
+            assert!(
+                sql.ends_with(concat!(
+                    r#"AND lower(r."name" COLLATE "C") = lower($1::text COLLATE "C") "#,
+                    r#"WHERE lower(l."name" COLLATE "C") = lower($2::text COLLATE "C") LIMIT $3"#,
+                )),
+                "{sql}"
+            );
+            assert_eq!(params, [b"Ada".as_slice(), b"O'RING", b"2"]);
+            Ok::<_, ()>(vec![])
+        })
+        .unwrap();
+    Ok(())
+}
