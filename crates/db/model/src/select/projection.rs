@@ -44,8 +44,12 @@ use private::{Shape, Term};
 
 mod group;
 mod keys;
+mod set;
+mod window;
 pub use group::{GroupBy, GroupedRows, Having};
 pub use keys::Pluck;
+pub use set::{Cte, CtePage, FieldPage, Projected, SetPair};
+pub use window::{FrameBound, FrameMode, Over, Ranking, Window, WindowQuery};
 
 impl Term {
     fn name(&self) -> Option<&'static str> {
@@ -267,7 +271,16 @@ pub fn count_rows<M: Model>() -> Aggregate<M, (), u64> {
     }
 }
 
+const COUNT_DISTINCT: &[u8] = b"COUNT(DISTINCT ";
+
 impl<M: Model, T, R> Aggregate<M, T, R> {
+    fn window_term(&self) -> Result<Term, BuildError> {
+        if self.function == COUNT_DISTINCT {
+            return Err(BuildError::WindowDistinct);
+        }
+        Ok(self.term())
+    }
+
     fn term(&self) -> Term {
         match &self.column {
             Some(column) => Term::Call(self.function, column.name),
@@ -308,7 +321,7 @@ impl<M: Model, T> Column<M, T> {
     }
     /// Count different non-NULL values.
     pub fn count_distinct(self) -> Aggregate<M, T, u64> {
-        self.aggregate(b"COUNT(DISTINCT ")
+        self.aggregate(COUNT_DISTINCT)
     }
 }
 
@@ -421,8 +434,15 @@ impl<M: Model> Table<M> {
         &self,
         fields: &P,
     ) -> Result<Vec<&'static str>, BuildError> {
+        Self::field_names_for(self.columns, fields)
+    }
+
+    fn field_names_for<P: Projection<M, Fields>>(
+        columns: &[&str],
+        fields: &P,
+    ) -> Result<Vec<&'static str>, BuildError> {
         let mut names = Vec::new();
-        for term in self.terms::<Fields, P>(fields)? {
+        for term in Self::terms_for::<Fields, P>(columns, fields)? {
             let name = term.name().expect("field projections only contain columns");
             if names.contains(&name) {
                 return Err(BuildError::DuplicateColumn);
@@ -442,10 +462,10 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        self.project(b"SELECT ".to_vec(), fields, execute)
+        self.fetch_projected(b"SELECT ".to_vec(), fields, execute)
     }
 
-    fn project<P: Projection<M, Fields>, E, F>(
+    fn fetch_projected<P: Projection<M, Fields>, E, F>(
         &self,
         mut sql: Vec<u8>,
         fields: P,

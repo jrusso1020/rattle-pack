@@ -5,8 +5,8 @@ use super::super::{
     PgRange, RangeElement,
 };
 use super::{
-    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
-    MAX_FILTERS,
+    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, Order, PhantomData,
+    Select, Text, MAX_FILTERS,
 };
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,25 @@ enum Operator {
     JsonPathEqual,
 }
 
+#[derive(Clone, Copy)]
+enum Comparison {
+    In,
+    Equal,
+    Greater,
+    Less,
+}
+
+#[derive(Clone)]
+enum Output {
+    Exists(Vec<JoinPart>),
+    Compare {
+        outer: &'static str,
+        op: Comparison,
+        inner: &'static str,
+        orderings: Vec<(&'static str, Order)>,
+    },
+}
+
 #[derive(Clone)]
 enum Expression {
     Pairs([(&'static str, bool); 2]),
@@ -41,11 +60,16 @@ enum Expression {
         op: Operator,
         slots: usize,
     },
-    Exists {
+    Outer {
+        inner: &'static str,
+        comparison: &'static [u8],
+        outer: &'static str,
+    },
+    Subquery {
         schema: &'static str,
         table: &'static str,
-        parts: Vec<JoinPart>,
-        condition: Option<Box<Self>>,
+        output: Box<Output>,
+        filters: Vec<Self>,
     },
     And(Box<(Self, Self)>),
     Or(Box<(Self, Self)>),
@@ -97,7 +121,181 @@ impl<M: Model, T> Column<M, T> {
     }
 }
 
+/// A condition on an inner table and its immediate outer record.
+/// Close it with [Self::exists] before using it as a filter.
+#[must_use]
+pub struct Correlation<I: Entity, O: Model> {
+    condition: Predicate<I>,
+    outer: PhantomData<O>,
+}
+
+impl<I: Entity, O: Model> From<Predicate<I>> for Correlation<I, O> {
+    fn from(condition: Predicate<I>) -> Self {
+        Self {
+            condition,
+            outer: PhantomData,
+        }
+    }
+}
+
+impl<I: Entity, O: Model> Correlation<I, O> {
+    /// Require another comparison or a local condition on the same inner row.
+    pub fn and(self, other: impl Into<Self>) -> Result<Self, BuildError> {
+        Ok(self.condition.and(other.into().condition)?.into())
+    }
+
+    /// Accept either condition on the same inner row.
+    pub fn or(self, other: impl Into<Self>) -> Result<Self, BuildError> {
+        Ok(self.condition.or(other.into().condition)?.into())
+    }
+
+    /// Negate the inner condition. To exclude matching rows, negate after exists.
+    pub fn negate(self) -> Self {
+        self.condition.negate().into()
+    }
+
+    /// Test whether at least one inner row satisfies the condition.
+    pub fn exists(self) -> Result<Predicate<O>, BuildError> {
+        Predicate::subquery(Vec::new(), Some(self.condition))
+    }
+}
+
+impl<I: Entity, T: BindValue> Column<I, T> {
+    fn compare_outer<O: Model>(
+        &self,
+        comparison: &'static [u8],
+        outer: Column<O, T>,
+    ) -> Correlation<I, O> {
+        Predicate {
+            expr: Expression::Outer {
+                inner: self.name,
+                comparison,
+                outer: outer.name,
+            },
+            terms: 1,
+            bindings: Vec::new(),
+            model: PhantomData,
+        }
+        .into()
+    }
+
+    /// Compare this inner column with an equal value on the outer row.
+    pub fn eq_outer<O: Model>(&self, outer: Column<O, T>) -> Correlation<I, O> {
+        self.compare_outer(b" = ", outer)
+    }
+
+    /// Require this inner column to be greater than the outer column.
+    pub fn gt_outer<O: Model>(&self, outer: Column<O, T>) -> Correlation<I, O> {
+        self.compare_outer(b" > ", outer)
+    }
+
+    /// Require this inner column to be less than the outer column.
+    pub fn lt_outer<O: Model>(&self, outer: Column<O, T>) -> Correlation<I, O> {
+        self.compare_outer(b" < ", outer)
+    }
+}
+
+/// An inner page scoped to a particular outer model. Build with
+/// [Select::correlate] or pass a plain Select for an independent page.
+#[must_use]
+pub struct Subquery<I: Model, O: Model> {
+    page: Select<I>,
+    outer: PhantomData<O>,
+}
+
+impl<I: Model, O: Model> From<Select<I>> for Subquery<I, O> {
+    fn from(page: Select<I>) -> Self {
+        Self {
+            page,
+            outer: PhantomData,
+        }
+    }
+}
+
+impl<I: Entity> Select<I> {
+    /// Restrict this page using the enclosing row before ordering and limiting.
+    pub fn correlate<O: Model>(
+        mut self,
+        condition: Correlation<I, O>,
+    ) -> Result<Subquery<I, O>, BuildError> {
+        self.filter(condition.condition)?;
+        Ok(self.into())
+    }
+}
+
 impl<M: Model, T: BindValue> Column<M, T> {
+    /// Test membership in a one-column page. SQL NULL semantics apply.
+    pub fn in_query<I: Model>(
+        &self,
+        query: impl Into<Subquery<I, M>>,
+        field: Column<I, T>,
+    ) -> Result<Predicate<M>, BuildError> {
+        self.compare_query(query.into().page, field, Comparison::In)
+    }
+
+    /// Compare for equality with a scalar page limited to one row.
+    pub fn eq_query<I: Model>(
+        &self,
+        query: impl Into<Subquery<I, M>>,
+        field: Column<I, T>,
+    ) -> Result<Predicate<M>, BuildError> {
+        self.compare_query(query.into().page, field, Comparison::Equal)
+    }
+
+    /// Require a value greater than the result of a one-row page.
+    pub fn gt_query<I: Model>(
+        &self,
+        query: impl Into<Subquery<I, M>>,
+        field: Column<I, T>,
+    ) -> Result<Predicate<M>, BuildError> {
+        self.compare_query(query.into().page, field, Comparison::Greater)
+    }
+
+    /// Require a value less than the result of a one-row page.
+    pub fn lt_query<I: Model>(
+        &self,
+        query: impl Into<Subquery<I, M>>,
+        field: Column<I, T>,
+    ) -> Result<Predicate<M>, BuildError> {
+        self.compare_query(query.into().page, field, Comparison::Less)
+    }
+
+    fn compare_query<I: Model>(
+        &self,
+        page: Select<I>,
+        field: Column<I, T>,
+        op: Comparison,
+    ) -> Result<Predicate<M>, BuildError> {
+        page.check_column(field.name)?;
+        if !matches!(op, Comparison::In) && page.max_rows() != 1 {
+            return Err(BuildError::ScalarLimit);
+        }
+        // The inner LIMIT uses a slot in the outer filter budget.
+        page.check_filter_room(1, 1)?;
+        let bindings = page.bind_values();
+        let terms = 1 + page
+            .filters
+            .iter()
+            .map(|filter| filter.terms)
+            .sum::<usize>();
+        Ok(Predicate {
+            expr: Expression::Subquery {
+                schema: page.table.schema,
+                table: page.table.name,
+                output: Box::new(Output::Compare {
+                    outer: self.name,
+                    op,
+                    inner: field.name,
+                    orderings: page.orderings,
+                }),
+                filters: page.filters.into_iter().map(|filter| filter.expr).collect(),
+            },
+            terms,
+            bindings,
+            model: PhantomData,
+        })
+    }
+
     pub fn eq(&self, value: &T) -> Predicate<M> {
         self.test(Operator::Equal, vec![value.to_bind_bytes()])
     }
@@ -293,34 +491,36 @@ impl<M: Model> Predicate<M> {
         keys: JoinKeys<M, R>,
         condition: Option<Predicate<R>>,
     ) -> Result<Self, BuildError> {
+        Self::subquery(keys.parts, condition)
+    }
+
+    fn subquery<R: Entity>(
+        parts: Vec<JoinPart>,
+        condition: Option<Predicate<R>>,
+    ) -> Result<Self, BuildError> {
         let target = R::table()?;
-        if keys
-            .parts
+        if parts
             .iter()
             .any(|part| !target.columns.contains(&part.right))
         {
             return Err(BuildError::UnknownColumn);
         }
-        let (condition, terms, bindings) = match condition {
+        let (filters, terms, bindings) = match condition {
             Some(filter) => {
                 filter.check_columns(target.columns)?;
                 if filter.terms >= MAX_FILTERS {
                     return Err(BuildError::TooManyFilters);
                 }
-                (
-                    Some(Box::new(filter.expr)),
-                    filter.terms + 1,
-                    filter.bindings,
-                )
+                (vec![filter.expr], filter.terms + 1, filter.bindings)
             }
-            None => (None, 1, Vec::new()),
+            None => (Vec::new(), 1, Vec::new()),
         };
         Ok(Self {
-            expr: Expression::Exists {
+            expr: Expression::Subquery {
                 schema: target.schema,
                 table: target.name,
-                parts: keys.parts,
-                condition,
+                output: Box::new(Output::Exists(parts)),
+                filters,
             },
             terms,
             bindings,
@@ -400,7 +600,7 @@ impl<M: Model> Predicate<M> {
 enum Scope<'a> {
     Table(&'static str),
     Join(&'a [u8]),
-    Related(usize, &'a [u8]),
+    Related(usize, &'a [u8], &'a Scope<'a>),
 }
 
 impl Scope<'_> {
@@ -411,7 +611,7 @@ impl Scope<'_> {
                 sql.push(b'.');
             }
             Self::Join(prefix) => sql.extend_from_slice(prefix),
-            Self::Related(_, alias) => {
+            Self::Related(_, alias, _) => {
                 sql.extend_from_slice(alias);
                 sql.push(b'.');
             }
@@ -424,33 +624,92 @@ impl Expression {
         match self {
             Self::Pairs(parts) => parts.iter().all(|(name, _)| columns.contains(name)),
             Self::Test { column, .. } => columns.contains(column),
-            Self::Exists { parts, .. } => parts.iter().all(|part| columns.contains(&part.left)),
+            Self::Outer { inner, .. } => columns.contains(inner),
+            Self::Subquery {
+                output, filters, ..
+            } => {
+                let visible = match output.as_ref() {
+                    Output::Exists(parts) => parts.iter().all(|part| columns.contains(&part.left)),
+                    Output::Compare { outer, .. } => columns.contains(outer),
+                };
+                visible && filters.iter().all(|expr| expr.outer_allowed(columns))
+            }
             Self::Not(expr) => expr.allowed(columns),
             Self::And(pair) | Self::Or(pair) => pair.0.allowed(columns) && pair.1.allowed(columns),
         }
     }
 
+    // Stop at each nested query. Its outer references were checked against
+    // the immediate enclosing table when that subquery was constructed.
+    fn outer_allowed(&self, columns: &[&str]) -> bool {
+        match self {
+            Self::Outer { outer, .. } => columns.contains(outer),
+            Self::Not(expr) => expr.outer_allowed(columns),
+            Self::And(pair) | Self::Or(pair) => {
+                pair.0.outer_allowed(columns) && pair.1.outer_allowed(columns)
+            }
+            Self::Test { .. } | Self::Pairs(_) | Self::Subquery { .. } => true,
+        }
+    }
+
     fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8, scope: Scope<'_>) {
         match self {
-            Self::Exists {
+            Self::Outer {
+                inner,
+                comparison,
+                outer,
+            } => {
+                let Scope::Related(_, _, parent) = scope else {
+                    unreachable!("correlations are only rendered inside subqueries")
+                };
+                scope.qualify(sql);
+                quoted(sql, inner);
+                sql.extend_from_slice(comparison);
+                parent.qualify(sql);
+                quoted(sql, outer);
+            }
+            Self::Subquery {
                 schema,
                 table,
-                parts,
-                condition,
+                output,
+                filters,
             } => {
                 let depth = match scope {
-                    Scope::Related(n, _) => n + 1,
+                    Scope::Related(n, _, _) => n + 1,
                     _ => 1,
                 };
                 let alias = format!(r#""pack.{depth}""#);
-                let child = Scope::Related(depth, alias.as_bytes());
-                sql.extend_from_slice(b"EXISTS (SELECT 1 FROM ");
+                let child = Scope::Related(depth, alias.as_bytes(), &scope);
+                let parts: &[JoinPart] = match output.as_ref() {
+                    Output::Exists(parts) => {
+                        sql.extend_from_slice(b"EXISTS (SELECT 1");
+                        parts
+                    }
+                    Output::Compare {
+                        outer, op, inner, ..
+                    } => {
+                        scope.qualify(sql);
+                        quoted(sql, outer);
+                        sql.extend_from_slice(match op {
+                            Comparison::In => b" IN (SELECT ",
+                            Comparison::Equal => b" = (SELECT ",
+                            Comparison::Greater => b" > (SELECT ",
+                            Comparison::Less => b" < (SELECT ",
+                        });
+                        child.qualify(sql);
+                        quoted(sql, inner);
+                        &[]
+                    }
+                };
+                sql.extend_from_slice(b" FROM ");
                 quoted(sql, schema);
                 sql.push(b'.');
                 quoted(sql, table);
                 sql.extend_from_slice(b" AS ");
                 sql.extend_from_slice(alias.as_bytes());
-                sql.extend_from_slice(b" WHERE ");
+                if !parts.is_empty() || !filters.is_empty() {
+                    sql.extend_from_slice(b" WHERE ");
+                }
                 for (i, part) in parts.iter().enumerate() {
                     if i > 0 {
                         sql.extend_from_slice(b" AND ");
@@ -461,9 +720,17 @@ impl Expression {
                     scope.qualify(sql);
                     quoted(sql, part.left);
                 }
-                if let Some(condition) = condition {
-                    sql.extend_from_slice(b" AND ");
+                for (i, condition) in filters.iter().enumerate() {
+                    if i > 0 || !parts.is_empty() {
+                        sql.extend_from_slice(b" AND ");
+                    }
                     condition.render(sql, sqlite, number, child);
+                }
+                if let Output::Compare { orderings, .. } = output.as_ref() {
+                    super::render_orderings(sql, orderings);
+                    sql.extend_from_slice(b" LIMIT ");
+                    verified::append_placeholder(sql, sqlite, *number);
+                    *number += 1;
                 }
                 sql.push(b')');
             }

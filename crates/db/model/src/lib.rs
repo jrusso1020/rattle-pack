@@ -60,11 +60,12 @@ pub use association::{
     NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
 };
 pub use select::{
-    count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
-    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Inverse, Join, JoinPath,
-    JoinedFields, JoinedPage, JoinedPageFields, Left, LikePattern, OptionalColumn, Order,
-    PathFields, Pluck, Predicate, Preload, PreloadMany, Projection, ReadQuery, Select, Siblings,
-    Table, WithChild, WithChildren, WithParent, WithRelations,
+    count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, Correlation,
+    Cte, CtePage, CursorKey, Dialect, Entity, FieldPage, Fields, FrameBound, FrameMode, GroupBy,
+    GroupedRows, Having, Inner, Inverse, Join, JoinPath, JoinedFields, JoinedPage,
+    JoinedPageFields, Left, LikePattern, OptionalColumn, Order, Over, PathFields, Pluck, Predicate,
+    Preload, PreloadMany, Projected, Projection, Ranking, ReadQuery, Select, SetPair, Siblings,
+    Subquery, Table, Window, WindowQuery, WithChild, WithChildren, WithParent, WithRelations,
 };
 
 use std::marker::PhantomData;

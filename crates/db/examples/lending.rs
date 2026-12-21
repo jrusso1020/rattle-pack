@@ -602,6 +602,54 @@ fn issue_card(db: &Postgres<'_>, ada: &Member, grace: &Member) -> Result<(), Bui
     Ok(())
 }
 
+// The first book is on loan. The second is available and has two requests.
+fn reading_sets(db: &Postgres<'_>, first: Id, second: Id) -> Result<(), BuildError> {
+    let page = PageLimit::new(8).unwrap();
+    let one = PageLimit::new(1).unwrap();
+    let book = Book::id()?;
+    let requested = Reading::book_id()?;
+    let requests = |limit| {
+        let mut rows = Reading::select(limit)?;
+        rows.order_by(&requested, Order::Desc)?;
+        rows.project(requested)
+    };
+    let loans = || {
+        let mut books = Book::select(page)?;
+        books.filter(Book::holder()?.is_not_null())?;
+        books.project(book)
+    };
+    let available = || {
+        let mut books = Book::select(page)?;
+        books.filter(Book::holder()?.is_null())?;
+        books.project(book)
+    };
+
+    // DISTINCT answers which titles are unavailable. ALL accounts for one
+    // physical copy per request, so a second reader still has to wait.
+    let unavailable = requests(page)?.except(available()?, page)?;
+    assert_eq!(db.all(unavailable).unwrap(), [first]);
+    let mut waiting = requests(page)?.except_all(available()?, page)?;
+    waiting.order_by(&requested, Order::Asc)?;
+    assert_eq!(db.all(waiting).unwrap(), [first, second]);
+
+    let mut titles = loans()?.union(requests(page)?, PageLimit::new(2).unwrap())?;
+    titles.order_by(&book, Order::Desc)?;
+    assert_eq!(db.all(titles).unwrap(), [second, first]);
+    let latest = requests(one)?.intersect(loans()?, page)?;
+    assert!(db.all(latest).unwrap().is_empty());
+
+    // The intersection applies to the whole combined page. Retain both
+    // requests for the second book, but count the first book only once.
+    let activity = loans()?.union_all(requests(page)?, page)?;
+    let mut matches = activity.intersect_all(requests(page)?, page)?;
+    matches.order_by(&book, Order::Asc)?;
+    assert_eq!(db.all(matches).unwrap(), [first, second, second]);
+    println!(
+        "One unavailable title and two waiting readers. Set pages preserved repeated requests."
+    );
+    Ok(())
+}
+
 fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let page = PageLimit::new(10).unwrap();
     let one = PageLimit::new(1).unwrap();
@@ -724,7 +772,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     println!(
         "Foreign key, multi-row abort, explicit rollback, stale deletion and RETURNING passed."
     );
-    Ok(())
+    reading_sets(db, books[0].id, books[1].id)
 }
 
 // Count real SELECTs with a full page of members and loans. Keep the

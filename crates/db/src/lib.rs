@@ -396,6 +396,34 @@
 //! let _ = books.with_inverse();
 //! ```
 //!
+//! A correlated comparison requires the same column value type on both sides.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(64) } }
+//! let _ = Book::id().unwrap().eq_outer(Book::title().unwrap());
+//! ```
+//!
+//! Both sides of a set operation must project matching types in order.
+//!
+//! ```compile_fail,E0271
+//! use pack_db::{model, Id, PageLimit, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(64) } }
+//! let page = PageLimit::new(2).unwrap();
+//! let ids = Book::select(page).unwrap().project(Book::id().unwrap()).unwrap();
+//! let titles = Book::select(page).unwrap().project(Book::title().unwrap()).unwrap();
+//! let _ = ids.union(titles, page);
+//! ```
+//!
+//! A membership subquery must project the type being compared.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, PageLimit, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(64) } }
+//! let books = Book::select(PageLimit::new(5).unwrap()).unwrap();
+//! let _ = Book::id().unwrap().in_query(books, Book::title().unwrap());
+//! ```
+//!
 //! Joined fields stay on their declared side of the join.
 //!
 //! ```compile_fail,E0277
@@ -654,19 +682,20 @@ pub use pack_model::{
     Aggregates, ArrayElement, AssociationKey, BatchCursor, BelongsTo, Binary, BindValue,
     BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, ChildChange, Column,
     CompositeBelongsTo, CompositeHasMany, CompositeNested, CompositeNestedChangeset, Conflict,
-    ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal, Delete,
-    Dialect, Edit, EmbedChange, EmbedError, EmbedField, EmbedListError, EmbedPatch, EmbedSegment,
-    EmbedValue, Embedded, EmbeddedRecord, Entity, FetchError, FieldCode, FieldError, FieldWrite,
-    Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Inverse,
-    Join, JoinKeys, JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left,
-    LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp,
-    Migration, Model, Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult,
-    NestedScope, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
-    PathFields, PgArray, PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection,
-    Query, RangeElement, RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult,
-    ReturningResult, ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time,
-    Timestamp, Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError,
-    WriteResult, WriteSession, WriteStatement,
+    ConstraintKind, Correlation, Creation, CreationResult, Cte, CtePage, CursorKey, CustomField,
+    Date, Decimal, Delete, Dialect, Edit, EmbedChange, EmbedError, EmbedField, EmbedListError,
+    EmbedPatch, EmbedSegment, EmbedValue, Embedded, EmbeddedRecord, Entity, FetchError, FieldCode,
+    FieldError, FieldPage, FieldWrite, Fields, ForeignKey, FrameBound, FrameMode, GroupBy,
+    GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Inverse, Join, JoinKeys, JoinPath,
+    JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left, LikePattern, LinkChanges,
+    LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested,
+    NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite,
+    NestedWriteError, OptionalColumn, Order, Over, PageLimit, Param, Params, PathFields, PgArray,
+    PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projected, Projection, Query,
+    RangeElement, Ranking, RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult,
+    ReturningResult, ReturningSession, Row, RowError, Select, SetPair, Siblings, Subquery, Table,
+    Text, Through, Time, Timestamp, Update, Uuid, Window, WindowQuery, WithChild, WithChildren,
+    WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

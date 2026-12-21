@@ -442,6 +442,139 @@ fn related_filters_check_both_projections_and_share_outer_limits() -> Result<(),
 }
 
 #[test]
+fn correlated_filters_resolve_the_immediate_alias_and_keep_local_binds() -> Result<(), BuildError> {
+    let name = Text::parse(b"Ada's $1", 8).unwrap();
+    let earlier = Book::writer()?.eq_outer(Book::writer()?).and(
+        Book::id()?
+            .lt_outer(Book::id()?)
+            .or(Book::name()?.eq(&name))?,
+    )?;
+    let mut writers = Author::select(two())?;
+    writers.filter(Author::books()?.exists_where(earlier.exists()?.negate())?)?;
+    let mut joined = writers.inner_join(Author::books()?)?;
+    joined.on(Author::name()?
+        .eq_outer(Book::name()?)
+        .and(Author::key()?.gt(&Id::new(4).unwrap()))?
+        .exists()?)?;
+    joined.run(Dialect::Postgres, |sql, params, _| {
+        assert!(sql.contains(concat!(
+            r#"AND EXISTS (SELECT 1 FROM "library"."authors" AS "pack.1" WHERE "#,
+            r#"("pack.1"."name" = r."name" AND "pack.1"."author_id" > $1)) "#,
+            r#"WHERE EXISTS (SELECT 1 FROM "public"."books" AS "pack.1" WHERE "pack.1"."author_id" = l."author_id" "#,
+            r#"AND NOT (EXISTS (SELECT 1 FROM "public"."books" AS "pack.2" WHERE "#,
+            r#"("pack.2"."author_id" = "pack.1"."author_id" AND ("pack.2"."id" < "pack.1"."id" OR "pack.2"."name" = $2))))) LIMIT $3"#
+        )), "{sql}");
+        assert_eq!(params, [b"4".as_slice(), b"Ada's $1", b"2"]);
+        Ok::<_, ()>(vec![])
+    }).unwrap();
+    Ok(())
+}
+
+#[test]
+fn correlations_validate_each_scope_before_changing_the_query() -> Result<(), BuildError> {
+    let hidden = Column::<Book, Id>::new("absent")?;
+    assert_eq!(
+        hidden.eq_outer(Author::key()?).exists().err(),
+        Some(BuildError::UnknownColumn)
+    );
+    let mut query = Select::new(
+        Table::<Author>::new("library", "authors", &["name"])?,
+        two(),
+    );
+    let before = query.sql();
+    let wrong = Book::name()?
+        .eq_outer(Author::name()?)
+        .or(Book::writer()?.eq_outer(Author::key()?).negate())?
+        .exists()?;
+    assert_eq!(query.filter(wrong).err(), Some(BuildError::UnknownColumn));
+    assert_eq!(query.sql(), before);
+    let mut matched = Book::name()?.eq_outer(Author::name()?);
+    for _ in 1..64 {
+        matched = matched.and(Book::id()?.gt_outer(Author::key()?))?;
+    }
+    assert_eq!(matched.exists().err(), Some(BuildError::TooManyFilters));
+    Ok(())
+}
+
+#[test]
+fn projected_subqueries_share_parameters_and_qualify_correlated_rows() -> Result<(), BuildError> {
+    let mut matches = Book::select(two())?;
+    matches
+        .eq(&Book::name()?, &Text::parse(b"$2", 8).unwrap())?
+        .order_by(&Book::id()?, Order::Desc)?;
+    let latest = matches.correlate(Book::writer()?.eq_outer(Author::key()?))?;
+    let mut authors = Author::select(two())?;
+    authors
+        .gt(&Author::key()?, &Id::new(1).unwrap())?
+        .filter(Author::name()?.in_query(latest, Book::name()?)?)?
+        .lt(&Author::key()?, &Id::new(7).unwrap())?;
+    assert_eq!(
+        authors.sql(),
+        concat!(
+            r#"SELECT "author_id", "name", "mentor_id" FROM "library"."authors" WHERE "author_id" > $1 "#,
+            r#"AND "authors"."name" IN (SELECT "pack.1"."name" FROM "public"."books" AS "pack.1" "#,
+            r#"WHERE "pack.1"."name" = $2 AND "pack.1"."author_id" = "authors"."author_id" "#,
+            r#"ORDER BY "id" DESC LIMIT $3) AND "author_id" < $4 LIMIT $5"#
+        )
+    );
+    assert_eq!(
+        authors.bind_values(),
+        [
+            b"1".to_vec(),
+            b"$2".to_vec(),
+            b"2".to_vec(),
+            b"7".to_vec(),
+            b"2".to_vec()
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn projected_subqueries_check_width_columns_and_limit_bindings() -> Result<(), BuildError> {
+    let id = Book::id()?;
+    let key = Author::key()?;
+    assert_eq!(
+        key.eq_query(Book::select(two())?, id).err(),
+        Some(BuildError::ScalarLimit)
+    );
+    let narrow = Select::new(Table::<Book>::new("public", "books", &["name"])?, two());
+    assert_eq!(
+        key.in_query(narrow, id).err(),
+        Some(BuildError::UnknownColumn)
+    );
+    let mut inner = Book::select(two())?;
+    inner.where_in(&id, &[Id::new(1).unwrap(); 15])?;
+    assert_eq!(
+        key.in_query(inner, id).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut outer = Select::new(
+        Table::<Author>::new("library", "authors", &["name"])?,
+        two(),
+    );
+    let linked = Book::select(two())?.correlate(Book::writer()?.eq_outer(key))?;
+    assert_eq!(
+        outer
+            .filter(Author::name()?.in_query(linked, Book::name()?)?)
+            .err(),
+        Some(BuildError::UnknownColumn)
+    );
+    let mut inner = Book::select(PageLimit::new(1).unwrap())?;
+    inner.where_in(&id, &[Id::new(1).unwrap(); 14])?;
+    let mut query = Author::select(two())?;
+    query.filter(key.gt_query(inner, id)?)?;
+    assert!(query.sql().ends_with("LIMIT $15) LIMIT $16"));
+    assert_eq!(
+        query
+            .filter(key.lt_query(Book::select(PageLimit::new(1).unwrap())?, id)?)
+            .err(),
+        Some(BuildError::TooManyBindings)
+    );
+    Ok(())
+}
+
+#[test]
 fn projected_join_binds_on_before_where_and_checks_hidden_keys() -> Result<(), BuildError> {
     let mut source = Book::select(two())?.page_by(Book::id()?, Order::Asc, Id::new(4))?;
     source.filter(Book::name()?.eq(&Text::parse(b"$1'", 8).unwrap()))?;
