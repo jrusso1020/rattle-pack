@@ -3,8 +3,8 @@ use pack_db::schema::{BigInt, Change, Column, Table, Text as SqlText};
 use pack_db::validate::inclusion;
 use pack_db::{
     model, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode, FieldError, Id,
-    Insert, Migration, PageLimit, Postgres, PostgresSchema, ReturningSession, RowError, Text,
-    TransactionError, WriteError,
+    Insert, Migration, Order, PageLimit, Postgres, PostgresSchema, ReturningSession, RowError,
+    Select, Session, Text, TransactionError, WriteError,
 };
 
 model! {
@@ -154,6 +154,14 @@ fn returned_stock(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn inventory(depot: Id) -> Result<Select<Stock>, BuildError> {
+    let mut query = Stock::select(PageLimit::new(10).unwrap())?;
+    query
+        .eq(&Stock::depot()?, &depot)?
+        .order_by(&Stock::sku()?, Order::Asc)?;
+    Ok(query)
+}
+
 fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let north = Id::new(1).unwrap();
     let south = Id::new(2).unwrap();
@@ -179,6 +187,20 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(db.insert_all(vec![skip("extra")?]).unwrap(), 0);
     println!("Imported 71 rows. Only one new SKU counted on replay.");
 
+    assert_eq!(db.count(inventory(north)?).unwrap(), 10);
+    assert_eq!(db.count_all(inventory(north)?).unwrap(), 71);
+    assert_eq!(db.count_all(inventory(south)?).unwrap(), 1);
+    assert!(db.exists(inventory(north)?).unwrap());
+    assert_eq!(
+        db.first(inventory(north)?).unwrap().unwrap().sku.as_bytes(),
+        b"extra"
+    );
+    assert_eq!(
+        db.last(inventory(north)?).unwrap().unwrap().sku.as_bytes(),
+        b"part-9"
+    );
+    println!("Ten rows on the page, 71 in the depot. First and last use SKU text order.");
+
     // Three bindings per row fit five rows per statement. The sixth conflicts.
     let mut invalid = Vec::new();
     for n in 1..=5 {
@@ -198,9 +220,14 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
         let changed = tx.update_all(change)?;
         let removed = tx.delete_all(Stock::delete(Stock::depot()?, &north)?)?;
         assert_eq!((changed, removed), (1, 71));
+        assert!(!tx.exists(inventory(north)?).unwrap());
+        assert_eq!(tx.count_all(inventory(north)?).unwrap(), 0);
+        assert!(tx.last(inventory(north)?).unwrap().is_none());
+        assert_eq!(db.count_all(inventory(north)?).unwrap(), 71);
         tx.insert_all(vec![item("south", north, None)?])
     });
     assert_eq!(undo.unwrap_err(), duplicate);
+    assert_eq!(db.count_all(inventory(north)?).unwrap(), 71);
 
     let publish = || {
         Stock::update(Stock::depot()?, &north)?
@@ -216,6 +243,9 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     };
     assert_eq!(db.delete_all(clear()?).unwrap(), 71);
     assert_eq!(db.delete_all(clear()?).unwrap(), 0);
+    assert_eq!(db.count(inventory(north)?).unwrap(), 0);
+    assert!(!db.exists(inventory(north)?).unwrap());
+    assert!(db.first(inventory(north)?).unwrap().is_none());
     println!("Updated and deleted 71 scoped rows. Stale and repeated operations affected zero.");
     Ok(())
 }

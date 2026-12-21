@@ -3,8 +3,9 @@ use crate::input::{Filters, Move, NewTicket};
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::validate::inclusion;
 use pack_db::{
-    associations, model, BuildError, Column, ConstraintKind, Database, FieldError, Id, Model,
-    Order, PageLimit, Postgres, Select, Session, Text, TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Column, ConstraintKind, Database, FieldError, Id, LikePattern,
+    Model, Order, PageLimit, Postgres, Predicate, Select, Session, Text, TransactionError,
+    WriteError, WriteSession,
 };
 
 model! {
@@ -101,8 +102,26 @@ fn project_page(after: Option<Id>) -> ResultOf<Select<Project>> {
     page(Project::select(limit())?, Project::id()?, after)
 }
 
+impl Ticket {
+    fn focus() -> ResultOf<Predicate<Self>> {
+        let priority = Self::priority()?;
+        let status = Self::status()?;
+        let high = priority.cast(b"high").map_err(|_| Problem::Storage)?;
+        let doing = status.cast(b"doing").map_err(|_| Problem::Storage)?;
+        let done = status.cast(b"done").map_err(|_| Problem::Storage)?;
+        let active = priority.eq(&high).or(status.eq(&doing))?;
+        Ok(active.and(status.eq(&done).negate())?)
+    }
+}
+
 fn ticket_page(filters: Filters) -> ResultOf<Select<Ticket>> {
     let mut query = page(Ticket::select(limit())?, Ticket::id()?, filters.after)?;
+    if filters.focus {
+        query.filter(Ticket::focus()?)?;
+    }
+    if let Some(term) = filters.title_contains {
+        query.ilike(&Ticket::title()?, LikePattern::Contains(&term))?;
+    }
     if let Some(status) = filters.status {
         query.eq(&Ticket::status()?, &status)?;
     }
@@ -247,9 +266,9 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
             .set(Ticket::status()?, &change.status)?;
         let Some(ticket) = tx.update(update)? else {
             let existing = tx
-                .all(ticket_by_id(project, id)?)
+                .exists(ticket_by_id(project, id)?)
                 .map_err(|_| Problem::Storage)?;
-            return Err(if existing.is_empty() {
+            return Err(if !existing {
                 Problem::Missing
             } else {
                 Problem::Conflict

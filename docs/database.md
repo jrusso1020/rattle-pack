@@ -25,6 +25,65 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 
 The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body and version from a table that also has a timestamp. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
 
+## Grouped filters
+
+Build a condition on a typed column. Combine conditions with `and`, `or` and `negate`. A reusable scope is a function returning a `Predicate` for one model. The [Dispatch focus view](../examples/dispatch/src/store.rs) uses this rule for both the project board and the cross-project inbox.
+
+```text
+let priority = Ticket::priority()?;
+let status = Ticket::status()?;
+let active = priority.eq(&high).or(status.eq(&doing))?;
+let focus = active.and(status.eq(&done).negate())?;
+query.filter(focus)?;
+```
+
+This reads as `(priority = high OR status = doing) AND NOT (status = done)`. Each `filter` intersects the entire expression with any cursor, search or association filters, regardless of when they were added. Always include the project scope for project-specific reads. The inbox intentionally spans projects.
+
+Use `eq`, `gt`, `is_in`, `is_null`, `is_not_null`, `like` or `ilike` on a column. Values are copied into bindings, so the predicate can outlive its inputs. Pass `scope.clone()` to reuse it in another query. A predicate cannot mix record types. Each query checks every referenced column against its projection and accepts up to 64 comparisons and 15 filter bindings across all groups. Adding an invalid group leaves the query unchanged.
+
+SQL negation preserves unknown results. The [books example](../crates/db/examples/migrations.rs) uses `author.eq(&name).negate().or(author.is_null())?` to include books without an author. The negated equality alone excludes them.
+
+## Counts and single records
+
+Run `scripts/showcase bulk` for the [inventory example](../crates/db/examples/bulk.rs). The northern depot has 71 records. The `inventory` function returns a fresh query filtered by depot, ordered by the unique SKU and limited to ten rows.
+
+```text
+let page_size = db.count(inventory(north)?)?;      // 10
+let total = db.count_all(inventory(north)?)?;     // 71
+let present = db.exists(inventory(north)?)?;      // true
+let earliest = db.first(inventory(north)?)?;
+let latest = db.last(inventory(north)?)?;
+```
+
+These five methods work on both `Database` and `Session`. Each executes one statement and returns at most one row. Separate calls can observe different snapshots.
+
+- `count` returns the number of rows the page would contain, including the effect of its limit. `count_all` removes the limit. Both retain every filter, including a keyset cursor. For the total across pages, start from a query without a cursor. Counts are unsigned 64-bit integers and an empty selection counts as zero.
+- `exists` returns a boolean using SQL EXISTS. [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs) check for a match after a conditional update affects zero rows. The check runs in the same transaction and retains the ticket's project filter. A concurrent change between statements can affect that diagnosis.
+- `first` and `last` return an optional record across the full filtered range. Both replace the page limit with one. `last` reverses every ordering term. For a deterministic answer include a unique key as the final term. Missing ordering returns `FetchError::MissingOrder` before execution. Use `db.optional` for a lookup that should reject a second matching row.
+
+Counts and existence checks validate one non-NULL scalar without decoding models. A missing response row is `FetchError::MissingScalar`. A malformed field is a decode failure. Counting many matches can still require a scan.
+
+## Text search
+
+Use `LikePattern::Contains` for search boxes. For example, the [Dispatch store](../examples/dispatch/src/store.rs) searches ticket titles while keeping the same filters, cursor and association scope.
+
+```text
+let mut query = Ticket::select(limit)?;
+query.ilike(&Ticket::title()?, LikePattern::Contains(&term))?;
+```
+
+Both `like` and PostgreSQL `ilike` take a text column and one pattern. Use `like` for case-sensitive matches and `ilike` for case-insensitive matches under the database locale. The input is a validated `Text`. A NULL column never matches.
+
+| Pattern for input `50%` | What matches |
+| --- | --- |
+| `Literal` | Exactly `50%` |
+| `StartsWith` | `50% complete` |
+| `EndsWith` | `Save 50%` |
+| `Contains` | `Save 50% today` |
+| `Wildcards` | Anything starting with `50`, including `500` |
+
+Only `Wildcards` interprets `%` as any sequence and `_` as one character. The builder uses a fixed `ESCAPE '!'` clause. Exclamation marks and backslashes in input always match themselves. Each pattern occupies one binding. The builder rejects patterns over 8192 bytes after escaping and adding wildcards. A result limit bounds rows returned. Substring matching may still scan the table.
+
 ## Typed writes and associations
 
 [Notes](../examples/notes/src/model.rs) declares both directions of a relationship in one line.
@@ -338,7 +397,7 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 1. Keep transport code independent of the model. Connect it through a driver module in `pack_db`. Implement [Database and Session](../crates/db/model/src/database.rs). Use [the PostgreSQL adapter](../crates/db/src/postgres.rs) as a reference. Keep application tables and model types in the consumer.
 2. Choose numbered placeholders with `Dialect`. The SELECT renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
-4. Implement transaction reads and writes on one session. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
+4. Implement transaction reads and writes on one session. Driver authors upgrading from a custom `Session::all` implementation now supply `Session::dialect` and `Session::select`. The default read methods use those hooks to run trusted generated SELECTs. Enforce the supplied result cap in the driver. Keep `Session::query` for trusted static statements. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
 5. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
 6. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 

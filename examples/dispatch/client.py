@@ -69,13 +69,22 @@ def display(ticket):
 
 def selected(args):
     filters = {}
-    for token in args.split():
+    while parts := args.split(maxsplit=1):
+        token = parts[0]
+        args = parts[1] if len(parts) == 2 else ""
+        if token == "--":
+            if not args:
+                raise ValueError("Enter a title search after --")
+            filters["q"] = args
+            break
         if token in ("open", "doing", "done"):
             key = "status"
         elif token in ("high", "normal"):
             key = "priority"
+        elif token == "focus":
+            key = "view"
         else:
-            raise ValueError("Choose open, doing, done, high or normal")
+            raise ValueError("Choose focus, open, doing, done, high, normal or -- TEXT")
         if key in filters:
             raise ValueError(f"Duplicate {key}")
         filters[key] = token
@@ -91,7 +100,8 @@ def inbox(args):
 
 def board(project, args=""):
     tickets = list(pages(f"/projects/{project}/tickets", filters=selected(args)))
-    print(f"\nProject {project}    {len(tickets)} tickets")
+    label = "ticket" if len(tickets) == 1 else "tickets"
+    print(f"\nProject {project}    {len(tickets)} {label}")
     for status in ("open", "doing", "done"):
         group = [t for t in tickets if t["status"] == status]
         print(f"{status.upper():<8} {len(group)}")
@@ -118,8 +128,10 @@ def seed():
 HELP = """projects                      list projects
 new NAME                      create and select a project
 use PROJECT                   select a project
-board [STATUS] [PRIORITY]     show the current project
-inbox [STATUS] [PRIORITY]     list tickets across projects
+board [focus] [STATUS] [PRIORITY]   show the current project
+inbox [focus] [STATUS] [PRIORITY]   list tickets across projects
+  focus shows unfinished high-priority or in-progress tickets
+  append -- TEXT to board or inbox to search ticket titles
 add high|normal TITLE         create a ticket
 move TICKET VERSION STATUS    open -> doing -> done -> open
 history TICKET                decode the framed activity log

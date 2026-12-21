@@ -53,17 +53,21 @@ filters and ordering. The type `T` controls which value may be bound to that
 column. For example, `Column::<Ticket, Id>::new("project_id")` takes an `Id`
 filter and can be used only with a `Select<Ticket>`.
 
-`Select` combines equality, strictly greater-than, IN and NULL filters with AND.
-Use `query.is_null(&author)?` for missing authors or `query.is_not_null(&author)?`
-for present authors, including empty strings. Both require a projected column
-and consume no bindings. A query accepts up to 64 filter terms, including
-association filters. A further term returns `BuildError::TooManyFilters`
-without changing the query. See the [PostgreSQL example](../examples/migrations.rs).
+`Select` combines equality, strictly greater-than, IN, pattern and NULL filters with AND.
+Build a [Predicate](../../../docs/database.md#grouped-filters) on a column and combine
+it with `and`, `or` and `negate`. Each `filter` call adds a whole group with AND.
+Use [LikePattern](../../../docs/database.md#text-search) with `like` or PostgreSQL `ilike` for text.
+The SQLite placeholder setting does not translate PostgreSQL operators.
+Use `is_null` and `is_not_null` to test absence or presence without a binding.
+Both require a projected column. Each association filter also counts toward
+the term limit. Exceeding it returns `BuildError::TooManyFilters` without
+changing the query. See the [PostgreSQL example](../examples/migrations.rs).
 
 Append order terms with `order_by`. Use a unique final ordering key for
-repeatable paging. Each SELECT includes a required page limit and supplies it
-as the final binding. There are up to 15 filter bindings, plus the limit,
-and up to eight ordering terms.
+repeatable paging. Each record query binds its page limit last.
+[Counts and existence checks](../../../docs/database.md#counts-and-single-records)
+return one scalar. Only the bounded count needs the limit binding. A query supports up to 64 filter terms, 15 filter bindings
+plus the limit, and eight ordering terms.
 
 `Dialect::Postgres` uses `$1`, `$2` and so on. Select
 `Dialect::Sqlite` with `with_dialect` for `?1`, `?2` and so on; a caller

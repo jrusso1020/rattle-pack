@@ -26,7 +26,9 @@ pub use association::{
     BelongsTo, ForeignKey, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, PreloadError,
     Through,
 };
-pub use select::{BindValue, BuildError, Column, Dialect, Order, Select, Table};
+pub use select::{
+    BindValue, BuildError, Column, Dialect, LikePattern, Order, Predicate, Select, Table,
+};
 
 use std::marker::PhantomData;
 
@@ -210,6 +212,10 @@ pub type RawRows = Vec<RawRow>;
 /// Failure while executing and decoding a typed query.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FetchError<E> {
+    /// A first or last lookup requires an explicit ordering.
+    MissingOrder,
+    /// A scalar SELECT returned no row, even though it must always return one.
+    MissingScalar,
     Adapter(E),
     TooManyRows {
         limit: u16,

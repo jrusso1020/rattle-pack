@@ -349,3 +349,250 @@ fn zero_binding_terms_still_have_column_and_count_limits() {
     assert_eq!(prior, query.sql());
     assert_eq!(query.bind_values().len(), 16);
 }
+
+#[test]
+fn patterns_bind_escaped_literals_and_explicit_wildcards_in_order() -> Result<(), BuildError> {
+    let table = Table::<Ticket>::new("public", "tickets", &["id", "title"])?;
+    let mut query = Select::new(table, PageLimit::new(4).unwrap());
+    let title = Column::new("title")?;
+    let term = Text::parse(br"Ada's $1!%_\", 32).unwrap();
+    query
+        .is_not_null(&title)?
+        .where_in(&Column::new("id")?, &[id(2), id(3)])?
+        .like(&title, LikePattern::Literal(&term))?
+        .ilike(&title, LikePattern::Contains(&term))?
+        .like(&title, LikePattern::StartsWith(&term))?
+        .like(&title, LikePattern::EndsWith(&term))?
+        .like(&title, LikePattern::Wildcards(&term))?;
+    assert_eq!(
+        query.sql(),
+        r#"SELECT "id", "title" FROM "public"."tickets" WHERE "title" IS NOT NULL AND "id" IN ($1, $2) AND "title" LIKE $3 ESCAPE '!' AND "title" ILIKE $4 ESCAPE '!' AND "title" LIKE $5 ESCAPE '!' AND "title" LIKE $6 ESCAPE '!' AND "title" LIKE $7 ESCAPE '!' LIMIT $8"#
+    );
+    assert_eq!(
+        query.bind_values(),
+        [
+            b"2".to_vec(),
+            b"3".to_vec(),
+            br"Ada's $1!!!%!_\".to_vec(),
+            br"%Ada's $1!!!%!_\%".to_vec(),
+            br"Ada's $1!!!%!_\%".to_vec(),
+            br"%Ada's $1!!!%!_\".to_vec(),
+            br"Ada's $1!!%_\".to_vec(),
+            b"4".to_vec(),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_patterns_preserve_query_and_binding_limits() -> Result<(), BuildError> {
+    let table = Table::<Ticket>::new("public", "tickets", &["id", "title"])?;
+    let mut query = Select::new(table, PageLimit::new(1).unwrap());
+    let title = Column::new("title")?;
+    let term = Text::parse(&[b'%'; 4095], 4095).unwrap();
+    query.like(&title, LikePattern::Contains(&term))?;
+    assert_eq!(query.bind_values()[0].len(), 8192);
+    let before = (query.sql(), query.bind_values());
+    let big = Text::parse(&[b'!'; 4096], 4096).unwrap();
+    assert_eq!(
+        query.ilike(&title, LikePattern::StartsWith(&big)).err(),
+        Some(BuildError::InvalidBinding)
+    );
+    assert_eq!(
+        query
+            .like(&Column::new("missing")?, LikePattern::Literal(&term))
+            .err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!((query.sql(), query.bind_values()), before);
+    query.where_in(&Column::new("id")?, &[id(1); 14])?;
+    let before = (query.sql(), query.bind_values());
+    assert_eq!(
+        query.like(&title, LikePattern::Literal(&term)).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    assert_eq!((query.sql(), query.bind_values()), before);
+    Ok(())
+}
+
+#[test]
+fn grouped_scopes_keep_cursor_and_parent_constraints_outside_or() -> Result<(), BuildError> {
+    let key = Column::<Ticket, Id>::new("id")?;
+    let parent = Column::<Ticket, Id>::new("project_id")?;
+    let scope = key
+        .is_in(&[id(4), id(7)])?
+        .or(parent.is_null().and(key.gt(&id(9)))?)?
+        .and(parent.eq(&id(8)).negate())?;
+    let mut query = ticket_query(6);
+    query.gt(&key, &id(3))?.filter(scope.clone())?;
+    has_many().preload_many(&[Project(id(5))], query, |sql, params, _| {
+        assert!(sql.ends_with(r#"WHERE "id" > $1 AND (("id" IN ($2, $3) OR ("project_id" IS NULL AND "id" > $4)) AND NOT ("project_id" = $5)) AND "project_id" IN ($6) LIMIT $7"#));
+        assert_eq!(params, [b"3", b"4", b"7", b"9", b"8", b"5", b"6"]);
+        Ok::<RawRows, ()>(vec![])
+    }).unwrap();
+    let mut other = ticket_query(2);
+    other
+        .filter(scope.negate().negate())?
+        .with_dialect(Dialect::Sqlite);
+    assert!(other.sql().ends_with(r#"WHERE (("id" IN (?1, ?2) OR ("project_id" IS NULL AND "id" > ?3)) AND NOT ("project_id" = ?4)) LIMIT ?5"#));
+    assert_eq!(other.bind_values(), [b"4", b"7", b"9", b"8", b"2"]);
+    Ok(())
+}
+
+#[test]
+fn predicates_reject_invalid_groups_without_changing_the_query() -> Result<(), BuildError> {
+    let key = Column::<Ticket, Id>::new("id")?;
+    let missing = Column::<Ticket, Id>::new("missing")?;
+    let mut query = ticket_query(3);
+    query.where_in(&key, &[id(1); 14])?;
+    let before = (query.sql(), query.bind_values());
+    let unknown = key.is_null().or(missing.eq(&id(2)))?.negate();
+    assert_eq!(query.filter(unknown).err(), Some(BuildError::UnknownColumn));
+    let pair = key.eq(&id(1)).or(key.eq(&id(2)))?;
+    assert_eq!(query.filter(pair).err(), Some(BuildError::TooManyBindings));
+    assert_eq!(key.is_in(&[]).err(), Some(BuildError::EmptyFilter));
+    assert_eq!(
+        key.is_in(&[id(2); 16]).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    assert_eq!(
+        key.is_in(&[id(2); 15])?.and(key.eq(&id(1))).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut group = key.is_null();
+    for _ in 1..64 {
+        group = group.or(key.is_not_null())?.negate();
+    }
+    assert_eq!(
+        group.clone().and(key.is_null()).err(),
+        Some(BuildError::TooManyFilters)
+    );
+    assert_eq!(
+        query.filter(group.clone()).err(),
+        Some(BuildError::TooManyFilters)
+    );
+    assert_eq!((query.sql(), query.bind_values()), before);
+    let mut full = ticket_query(1);
+    full.filter(group)?;
+    assert_eq!(full.sql().matches(" IS ").count(), 64);
+    assert_eq!(full.bind_values(), [b"1"]);
+    Ok(())
+}
+
+#[test]
+fn summaries_preserve_scope_and_send_only_relevant_bindings() -> Result<(), BuildError> {
+    let mut query = ticket_query(3);
+    let key = Column::new("id")?;
+    let project = Column::new("project_id")?;
+    query
+        .gt(&key, &id(1))?
+        .filter(project.eq(&id(8)).or(project.is_null())?)?
+        .order_by(&key, Order::Desc)?;
+    let source = r#" FROM "public"."tickets" WHERE "id" > $1 AND ("project_id" = $2 OR "project_id" IS NULL)"#;
+    let page = query
+        .fetch_count(true, |sql, params, cap| {
+            assert_eq!(
+                sql,
+                format!("SELECT COUNT(*) FROM (SELECT 1{source} LIMIT $3) AS page")
+            );
+            assert_eq!(params, [b"1", b"8", b"3"]);
+            assert_eq!(cap, 1);
+            Ok::<_, ()>(vec![project_row(b"3")])
+        })
+        .unwrap();
+    assert_eq!(page, 3);
+    let total = query
+        .fetch_count(false, |sql, params, cap| {
+            assert_eq!(sql, format!("SELECT COUNT(*){source}"));
+            assert_eq!(params, [b"1", b"8"]);
+            assert_eq!(cap, 1);
+            Ok::<_, ()>(vec![project_row(b"100")])
+        })
+        .unwrap();
+    assert_eq!(total, 100);
+    let any = query
+        .fetch_exists(|sql, params, cap| {
+            assert_eq!(sql, format!("SELECT EXISTS (SELECT 1{source})"));
+            assert_eq!(params, [b"1", b"8"]);
+            assert_eq!(cap, 1);
+            Ok::<_, ()>(vec![project_row(b"t")])
+        })
+        .unwrap();
+    assert!(any);
+    Ok(())
+}
+
+#[test]
+fn summaries_require_exactly_one_well_formed_scalar() {
+    let q = project_query(2);
+    let count = |rows| q.fetch_count(true, |_, _, _| Ok::<_, ()>(rows));
+    assert_eq!(count(vec![]), Err(FetchError::MissingScalar));
+    assert_eq!(count(vec![project_row(b"0")]), Ok(0));
+    assert_eq!(
+        count(vec![project_row(b"0"); 2]),
+        Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: 2
+        })
+    );
+    for row in [
+        project_row(b"-1"),
+        project_row(b"3"),
+        project_row(b"bogus"),
+        vec![None],
+        vec![],
+        ticket_row(b"1", b"2"),
+    ] {
+        assert!(matches!(
+            count(vec![row]),
+            Err(FetchError::Decode { row: 0, .. })
+        ));
+    }
+    assert_eq!(
+        q.fetch_exists(|_, _, _| Ok::<_, ()>(vec![project_row(b"f")])),
+        Ok(false)
+    );
+    assert!(matches!(
+        q.fetch_exists(|_, _, _| Ok::<_, ()>(vec![project_row(b"yes")])),
+        Err(FetchError::Decode { .. })
+    ));
+    assert_eq!(
+        q.fetch_exists(|_, _, _| Err("offline")),
+        Err(FetchError::Adapter("offline"))
+    );
+}
+
+#[test]
+fn summary_limits_use_the_final_slot_only_when_needed() -> Result<(), BuildError> {
+    let key = Column::<Project, Id>::new("id")?;
+    let mut query = project_query(64);
+    let ids: Vec<_> = (1..=15).map(id).collect();
+    query.filter(key.is_in(&ids)?)?;
+    let values: Vec<_> = (1..=15).map(|i| i.to_string().into_bytes()).collect();
+    let page = query
+        .fetch_count(true, |sql, params, cap| {
+            assert!(sql.ends_with("$14, $15) LIMIT $16) AS page"));
+            assert_eq!(&params[..15], values);
+            assert_eq!(params[15], b"64");
+            assert_eq!(cap, 1);
+            Ok::<_, ()>(vec![project_row(b"15")])
+        })
+        .unwrap();
+    assert_eq!(page, 15);
+    let total = query
+        .fetch_count(false, |sql, params, _| {
+            assert!(sql.ends_with("$14, $15)"));
+            assert_eq!(params, values);
+            Ok::<_, ()>(vec![project_row(b"15")])
+        })
+        .unwrap();
+    assert_eq!(total, 15);
+    assert!(query
+        .fetch_exists(|sql, params, _| {
+            assert!(sql.ends_with("$14, $15))"));
+            assert_eq!(params, values);
+            Ok::<_, ()>(vec![project_row(b"t")])
+        })
+        .unwrap());
+    Ok(())
+}

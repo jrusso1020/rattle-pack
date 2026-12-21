@@ -24,7 +24,7 @@ The [supplier catalog](../crates/db/examples/upserts.rs) replaces selected field
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Search literal ticket titles with typed LIKE and ILIKE, escaping wildcard characters and preserving project scope. |
+| P1 | Extend [the data layer](database.md) | Recover from a rejected statement with a savepoint and verify the outer transaction can still commit or roll back. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

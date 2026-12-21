@@ -33,10 +33,11 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] Bound equality, greater-than and IN filters, ordered keyset pages and optional single-row reads. [Query example](../crates/db/model/examples/typed_query.rs)
 - [x] Explicit transactions, isolation, rollback and uncertain commit handling. [Transaction example](../crates/db/examples/transaction.rs)
 - [x] NULL and non-NULL predicates with stable [association bindings](../crates/db/model/src/select_tests.rs) and [live reads](../crates/db/examples/migrations.rs).
-- [ ] Pattern matching with LIKE, ILIKE and explicit wildcard escaping.
-- [ ] Composable predicates with OR, negation, reusable scopes and safe dynamic expressions.
+- [x] Pattern matching with LIKE, ILIKE and explicit wildcard escaping. [Builder tests](../crates/db/model/src/select_tests.rs), [books](../crates/db/examples/migrations.rs) and [Dispatch search](../examples/dispatch/acceptance.py).
+- [x] Composable typed read predicates with OR, negation, reusable scopes and dynamic grouping. [Builder tests](../crates/db/model/src/select_tests.rs), [Notes lookup](../examples/notes/src/model.rs), [Dispatch focus](../examples/dispatch/acceptance.py) and [independent SQL](../scripts/dispatch).
 - [ ] Joins, projections, aggregates, GROUP BY/HAVING, DISTINCT, set operations, subqueries, CTEs and windows.
-- [ ] Count, exists, first/last, find-or-create under contention, streaming, batching and explain.
+- [x] Bounded and total counts, existence checks and ordered first and last reads on a database or transaction. [Inventory example](../crates/db/examples/bulk.rs), [adapter tests](../crates/db/model/src/database.rs), [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs).
+- [ ] Find-or-create under contention, streaming, batching and explain.
 - [ ] Savepoints, nested transactions and recovery after statement errors.
 - [ ] Isolation choices, pessimistic locks, lock timeouts and repeatable concurrent writer tests.
 

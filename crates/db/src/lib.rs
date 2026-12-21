@@ -13,6 +13,16 @@
 //! query.eq(&Book::id().unwrap(), &title).unwrap();
 //! ```
 //!
+//! Pattern filters accept only text columns.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, LikePattern, PageLimit, Text};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! let mut query = Book::select(PageLimit::new(1).unwrap()).unwrap();
+//! let term = Text::parse(b"1", 128).unwrap();
+//! query.ilike(&Book::id().unwrap(), LikePattern::Contains(&term)).unwrap();
+//! ```
+//!
 //! Even identically named keys belong to distinct record types.
 //!
 //! ```compile_fail,E0308
@@ -21,6 +31,16 @@
 //! model! { pub struct Author("authors") { pub id: Id } }
 //! let mut query = Book::select(PageLimit::new(1).unwrap()).unwrap();
 //! query.eq(&Author::id().unwrap(), &Id::new(1).unwrap()).unwrap();
+//! ```
+//!
+//! A scope cannot compose predicates from unrelated models.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let key = Id::new(1).unwrap();
+//! let _ = Book::id().unwrap().eq(&key).or(Author::id().unwrap().eq(&key));
 //! ```
 //!
 //! [Insert] checks the value type. [Update] also checks the model of the scope.
@@ -91,9 +111,10 @@ pub use pack_model::{
     associations, cast, migration, model, schema, validate, BelongsTo, BindValue, BuildError,
     BulkResult, BulkSession, BulkStatement, CastValue, Changeset, Column, Conflict, ConstraintKind,
     Delete, Dialect, Edit, FetchError, FieldCode, FieldError, ForeignKey, HasMany, HasOne, Id,
-    Insert, Loaded, LoadedParents, LoadedThrough, Migration, Model, Order, PageLimit, Param,
-    Params, PreloadError, Query, RawRow, RawRows, ReturningResult, ReturningSession, Row, RowError,
-    Select, Table, Text, Through, Update, WriteError, WriteResult, WriteSession, WriteStatement,
+    Insert, LikePattern, Loaded, LoadedParents, LoadedThrough, Migration, Model, Order, PageLimit,
+    Param, Params, Predicate, PreloadError, Query, RawRow, RawRows, ReturningResult,
+    ReturningSession, Row, RowError, Select, Table, Text, Through, Update, WriteError, WriteResult,
+    WriteSession, WriteStatement,
 };
 pub use postgres::{Postgres, PostgresSchema};
 
