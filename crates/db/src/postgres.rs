@@ -5,7 +5,8 @@ pub use schema::PostgresSchema;
 
 use pack_model::database::{Database, Session};
 use pack_model::{
-    ConstraintKind, Dialect, FetchError, Model, RawRows, Select, WriteSession, WriteStatement,
+    BulkSession, BulkStatement, ConstraintKind, Dialect, FetchError, Model, RawRows,
+    ReturningSession, Select, WriteSession, WriteStatement,
 };
 pub use pack_pg_wire::{Constraint, Error, Violation};
 use pack_pg_wire::{LocalRepo, Transaction};
@@ -77,6 +78,25 @@ impl WriteSession for PgTransaction {
         let params: Vec<Option<&[u8]>> =
             statement.bindings().iter().map(|v| v.as_deref()).collect();
         self.0.write_returning(statement.sql(), &params)
+    }
+}
+
+impl BulkSession for PgTransaction {
+    fn execute_bulk(&mut self, statement: &BulkStatement) -> Result<u64, Error> {
+        let params: Vec<_> = statement.bindings().iter().map(|v| v.as_deref()).collect();
+        self.0.write_count(statement.sql(), &params)
+    }
+}
+
+impl ReturningSession for PgTransaction {
+    fn execute_returning(
+        &mut self,
+        statement: &WriteStatement,
+        remaining: usize,
+    ) -> Result<RawRows, Error> {
+        let params: Vec<_> = statement.bindings().iter().map(|v| v.as_deref()).collect();
+        self.0
+            .write_returning_many(statement.sql(), &params, remaining)
     }
 }
 

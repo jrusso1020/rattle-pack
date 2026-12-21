@@ -51,6 +51,89 @@ Use `Database` for a single write. For a note and its revision, use `db.transact
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
+## Bulk writes
+
+Run `scripts/showcase bulk` to follow the [inventory import](../crates/db/examples/bulk.rs). Use the same typed builders as a single write. The method on `Database` or `BulkSession` determines how many rows can change.
+
+```text
+let rows = vec![
+    Stock::insert()?.set(Stock::sku()?, &first)?.set(Stock::depot()?, &north)?,
+    Stock::insert()?.set(Stock::sku()?, &second)?.set(Stock::depot()?, &north)?,
+];
+let inserted = db.insert_all(rows)?;
+
+let publish = Stock::update(Stock::depot()?, &north)?
+    .optimistic_lock(Stock::version()?, expected)?
+    .set(Stock::state()?, &ready)?;
+let updated = db.update_all(publish)?;
+
+let remove = Stock::delete(Stock::depot()?, &north)?
+    .filter(Stock::state()?, &ready)?;
+let deleted = db.delete_all(remove)?;
+```
+
+Each call opens its own transaction and returns PostgreSQL's affected count as a `u64`. To make several operations atomic, import `BulkSession` and use `tx.insert_all`, `tx.update_all` and `tx.delete_all` inside one `db.transaction` callback. Propagate errors with `?`. Reconcile an uncertain commit before retrying.
+
+- **Insert.** Supply a vector of typed inserts with the same target, column set, conflict policy and constraint declarations. Order can differ between assignments. Skipping a column in every row uses its database default. Explicit NULL occupies a binding. An empty vector returns zero without opening a connection. Use a single insert for `set_from`.
+- **Batch size.** The library checks all rows and prepares the statements in memory before opening the transaction. Each statement uses up to 16 bindings of up to 8192 bytes each. Three assigned fields fit five rows per statement. A later rejection rolls back all earlier statements in that call. A constraint violation can still consume a sequence value.
+- **Conflicts.** A duplicate normally aborts the batch. Apply `on_conflict_do_nothing` to every insert to skip conflicts on that key. Only rows actually inserted count when skipping. For replacements, see [upserts](#upserts). `BuildError::InconsistentBatch` identifies a zero-based input row. A named database constraint error identifies the field, without attributing it to a particular row.
+- **Update and delete.** A required equality and any extra filters scope one statement. Every matching row can change. Include ownership conditions explicitly. A version guard updates only rows at the expected version. Compare the returned count inside a transaction if a partial match should abort the operation.
+- **Results.** Counts come from PostgreSQL's command tag. A count can exceed the 64-row read cap. No returned records are fetched or decoded. Use `insert`, `update` or `delete` when the caller needs one returned record and a multi-row result must abort. Use `Insert::batch(rows)?` or `change.bulk_statement()?` to inspect SQL offline. Keep bindings out of logs.
+
+### Returning bulk records
+
+When you need the stored records, pass a `PageLimit` to a returning method. This [inventory example](../crates/db/examples/bulk.rs) also exercises a version check, a skipped conflict and a rollback on a malformed returned row.
+
+```text
+let limit = PageLimit::new(10).unwrap();
+let stored = db.insert_all_returning(rows, limit)?;
+let changed = db.update_all_returning(publish, limit)?;
+let removed = db.delete_all_returning(remove, limit)?;
+```
+
+Each call returns a vector of models. Its length is the number of returned rows. Inserts include defaults and upsert replacements, updates contain the new values and deletes contain the removed records. A skipped conflict has no entry. Match records by key rather than assuming input order. Preview a batch with `Insert::batch_returning(rows)?`.
+
+The limit of 1–64 applies across all statements in one call. It never truncates the write. If the result fills the limit, later statements can still succeed by skipping every conflict. An excess PostgreSQL row closes the connection, aborts the transaction and surfaces both the row-limit error and the failed explicit rollback. Use count-only methods for larger result sets.
+
+Models decode before commit. `WriteError::DecodeAt { row, error }` identifies the zero-based position in the returned records across all statements. For several operations in one transaction, import `ReturningSession` and propagate each error with `?` from the callback. Each operation has its own limit.
+
+## Upserts
+
+Run `scripts/showcase upserts` to [update a supplier catalog](../crates/db/examples/upserts.rs). A supplier can have several historical prices per SKU and only one current price. Start with the constraint in the migration. Earlier full-index declarations need the new field `predicate: None` to reproduce their original SQL.
+
+```text
+Change::Index {
+    name: "current_price",
+    table: "prices",
+    columns: &["supplier_id", "sku"],
+    unique: true,
+    predicate: Some(IndexPredicate::IsNull("retired_in")),
+}
+```
+
+Import `Change` and `IndexPredicate` from `pack_db::schema`. Use the model's typed columns for the matching write. The model maps `supplier` to `supplier_id` and `retired` to `retired_in`.
+
+```text
+let policy = Conflict::on(Price::supplier()?)
+    .and(Price::sku()?)?
+    .where_null(Price::retired()?)?
+    .replace(Price::cents()?)?;
+
+let quote = Price::insert()?
+    .set(Price::supplier()?, &supplier)?
+    .set(Price::sku()?, &sku)?
+    .set(Price::reference()?, &source)?
+    .set(Price::cents()?, &cents)?
+    .on_conflict(policy)?;
+let saved = db.insert(quote)?;
+```
+
+PostgreSQL inserts a new row or replaces just the current price in one statement. The existing ID and reference survive an update. Include all ownership columns in the conflict target. Both the key and every replacement must be assigned for an update. Use `set_null` to propose an explicit NULL. Repeat `replace` for more fields. The key and predicate columns are protected. With no replacements, a conflict skips the row. `on_conflict_do_nothing` remains the shorthand for a single key.
+
+`where_null` and `where_not_null` correspond to `IndexPredicate::IsNull` and `IsNotNull`. These are the supported partial conditions. [PostgreSQL can infer a full unique index](https://www.postgresql.org/docs/16/sql-insert.html#SQL-ON-CONFLICT) with the same key columns. On conflict, both the stored row and proposed row must satisfy the partial condition for replacement to proceed. A skipped row yields None for a single insert and contributes zero to a batch. The condition does not restrict new rows that have no conflict. Keep database constraints and authorization checks in force.
+
+For `insert_all`, use the same policy on each row and one proposal per target. Insertions and updates both count. Before splitting a replacement batch into statements, the library rejects repeated non-NULL key tuples with identical bound bytes. `DuplicateConflictKey { row }` gives the zero-based index of the repeat. Explicitly out-of-scope proposals are excluded from this check. Omitted predicate values are conservatively included because the database supplies defaults. Database-specific equivalences from collations, triggers or custom types can differ from byte equality. PostgreSQL can reject collisions within a statement or apply them sequentially across statements. Normalize inputs accordingly.
+
 ## One-to-one and optional relationships
 
 The [lending example](../crates/db/examples/lending.rs) is a standalone program. Run `scripts/showcase lending` from the repository root. Its members can have one library card and borrow many books. An available book has no holder.
@@ -236,6 +319,7 @@ pub fn books() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
             table: "books",
             columns: &["state", "id"],
             unique: false,
+            predicate: None,
         },
     ])
 }
@@ -254,7 +338,7 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 1. Keep transport code independent of the model. Connect it through a driver module in `pack_db`. Implement [Database and Session](../crates/db/model/src/database.rs). Use [the PostgreSQL adapter](../crates/db/src/postgres.rs) as a reference. Keep application tables and model types in the consumer.
 2. Choose numbered placeholders with `Dialect`. The SELECT renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
-4. Implement transaction reads and writes on one session. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. Add dialect-specific write rendering before enabling it on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
+4. Implement transaction reads and writes on one session. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
 5. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
 6. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 

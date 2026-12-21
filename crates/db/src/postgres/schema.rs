@@ -1,5 +1,7 @@
 //! PostgreSQL DDL for the public schema. Formatting is part of migration history.
-use pack_model::schema::{Change, Column, Kind, Schema, SchemaDialect, SchemaError};
+use pack_model::schema::{
+    Change, Column, IndexPredicate, Kind, Schema, SchemaDialect, SchemaError,
+};
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
 pub struct PostgresSchema;
@@ -102,10 +104,18 @@ impl SchemaDialect for PostgresSchema {
                     table,
                     columns,
                     unique,
+                    predicate,
                 } => {
                     let prefix = if *unique { "UNIQUE " } else { "" };
+                    let condition = match predicate {
+                        None => String::new(),
+                        Some(IndexPredicate::IsNull(field)) => format!(" WHERE {field} IS NULL"),
+                        Some(IndexPredicate::IsNotNull(field)) => {
+                            format!(" WHERE {field} IS NOT NULL")
+                        }
+                    };
                     sql.push_str(&format!(
-                        "CREATE {prefix}INDEX {name} ON public.{table} ({});\n",
+                        "CREATE {prefix}INDEX {name} ON public.{table} ({}){condition};\n",
                         columns.join(", ")
                     ));
                 }
@@ -151,6 +161,7 @@ mod tests {
                     table: "items",
                     columns: &["label"],
                     unique: true,
+                    predicate: None,
                 },
             ],
         )
@@ -164,6 +175,24 @@ mod tests {
 CREATE UNIQUE INDEX items_by_label ON public.items (label);
 "
         );
+    }
+
+    #[test]
+    fn partial_unique_indexes_render_the_selected_null_test() {
+        for (test, expected) in [
+            (IndexPredicate::IsNull("retired"), "IS NULL"),
+            (IndexPredicate::IsNotNull("retired"), "IS NOT NULL"),
+        ] {
+            let change = Change::Index {
+                name: "current_price",
+                table: "prices",
+                columns: &["supplier_id", "sku"],
+                unique: true,
+                predicate: Some(test),
+            };
+            let migration = Migration::schema(1, "prices", PostgresSchema, &[change]).unwrap();
+            assert_eq!(migration.sql(), format!("CREATE UNIQUE INDEX current_price ON public.prices (supplier_id, sku) WHERE retired {expected};\n"));
+        }
     }
 
     #[test]

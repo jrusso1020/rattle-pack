@@ -23,8 +23,10 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] Named text formats, inclusive integer ranges and text membership with translation keys and safe interpolation data. [Loan form](../crates/db/examples/models.rs), [Dispatch rules](../examples/dispatch/src/store.rs) and [boundary tests](../crates/db/src/model_tests.rs).
 - [x] Named unique, foreign-key, exclusion and check constraint errors mapped to fields. [Booking consumer](../crates/db/examples/constraints.rs), [redaction tests](../crates/db/pg_wire/src/lib.rs) and [HTTP conflict response](../examples/dispatch/acceptance.py).
 - [x] Scoped single-row deletes with RETURNING, stale version guards and foreign-key rejection. [Builder tests](../crates/db/src/write_tests.rs) and [live rollback checks](../crates/db/examples/lending.rs).
-- [ ] Bulk inserts, updates and deletes with affected counts, binding limits and rollback.
-- [ ] Upserts with conflict updates, composite keys and partial-index targets.
+- [x] Multi-row inserts and scoped set-based updates and deletes with affected counts, binding limits and rollback. [Inventory import](../crates/db/examples/bulk.rs), [statement tests](../crates/db/src/write_tests.rs) and [independent SQL](../scripts/test-bulk).
+- [x] Bulk RETURNING with typed decoding, explicit row limits and conflict-skip behavior. [Inventory import](../crates/db/examples/bulk.rs), [driver tests](../crates/db/model/src/database.rs) and [independent SQL](../scripts/test-bulk).
+- [x] Selected-field upserts with composite conflict keys and partial indexes on IS NULL or IS NOT NULL. [Supplier catalog](../crates/db/examples/upserts.rs), [batch and policy tests](../crates/db/src/write_tests.rs) and [independent SQL](../scripts/test-upserts).
+- [ ] Additional conflict conditions, expression indexes and conflict updates with version comparisons.
 - [ ] Nested changesets, association writes, deletion policies, transaction plans and after-commit behavior.
 
 ### Query and transaction semantics

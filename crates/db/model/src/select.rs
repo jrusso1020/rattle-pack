@@ -16,6 +16,13 @@ pub enum BuildError {
     InvalidIdentifier,
     ColumnCount,
     DuplicateColumn,
+    DuplicatePredicate,
+    DuplicateConflictKey {
+        row: usize,
+    },
+    MissingAssignment {
+        column: &'static str,
+    },
     UnknownColumn,
     EmptyFilter,
     TooManyBindings,
@@ -23,6 +30,11 @@ pub enum BuildError {
     TooManyFilters,
     TooManyOrderings,
     EmptyWrite,
+    InconsistentBatch {
+        row: usize,
+    },
+    BatchSource,
+    InvalidBinding,
     InvalidValue {
         column: &'static str,
         code: FieldCode,

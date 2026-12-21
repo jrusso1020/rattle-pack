@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Check committed state independently of the library and its reported counts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase bulk; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/bulk"
+docker exec "$client" /tmp/bulk
+[[ $(sql -Atc 'SELECT sku, depot_id, aisle, state, version FROM stock') == 'south|2|B|pending|1' ]]
+echo 'Independent SQL confirmed the other depot stayed unchanged and no failed import rows survived.'

@@ -53,6 +53,10 @@ The hash pins the release file. The publisher supplies the compiler and the prec
 
 Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include the parameter example, Notes and Dispatch against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker. The equivalent commands for Dispatch are `scripts/rattle dispatch /tmp/dispatch` and `scripts/dispatch /tmp/dispatch`.
 
+Run `scripts/showcase upserts` to verify [targeted replacements](database.md#upserts) for a composite partial unique index. The example tests broader index inference, duplicate proposals and transaction rollback. [Independent SQL](../scripts/test-upserts) checks both suppliers and the historical price.
+
+Run `scripts/showcase bulk` to test [multi-statement inventory imports](database.md#bulk-writes), affected counts, conflict skips, rollback and version-scoped operations above the read cap. The same example checks [bounded returned records](database.md#returning-bulk-records) and rolls back a later decoding failure. [Independent SQL](../scripts/test-bulk) checks the remaining depot. The command tag parser and batch renderer have runtime tests.
+
 Run `scripts/showcase lending` to check [relationship loading and scoped deletion](database.md#one-to-one-and-optional-relationships) on private PostgreSQL. A separate SQL client verifies surviving rows and links. [Adapter tests](../crates/db/src/association_tests.rs) check query counts, duplicate detection, key validation and result order.
 
 Run `scripts/showcase constraints` to exercise [field error mapping](database.md#casting-and-database-errors) against real PostgreSQL. These are runtime checks, including an independent query after rollback.

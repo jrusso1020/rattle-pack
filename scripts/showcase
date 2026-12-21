@@ -10,8 +10,8 @@ cleanup() {
 }
 trap cleanup EXIT
 case "${1:-all}" in
-  all|both|lab|notes|migrations|constraints|lending|dispatch|console|ci) mode=${1:-all} ;;
-  *) echo 'Usage: scripts/showcase [all|lab|notes|migrations|constraints|lending|dispatch|console|both|ci]' >&2; exit 2 ;;
+  all|both|lab|notes|migrations|constraints|lending|bulk|upserts|dispatch|console|ci) mode=${1:-all} ;;
+  *) echo 'Usage: scripts/showcase [all|lab|notes|migrations|constraints|lending|bulk|upserts|dispatch|console|both|ci]' >&2; exit 2 ;;
 esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
@@ -45,7 +45,7 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
     elif [[ $1 == lab || $1 == both || $1 == all ]]; then
       scripts/rattle demo
     fi
-    for example in constraints migrations lending; do
+    for example in constraints migrations lending bulk upserts; do
       if [[ $1 == "$example" || $1 == ci ]]; then
         scripts/stage "/tmp/$example-example" "crates/db/examples/$example.rs" db
         rattle-run --proved --threads 3 --build-only -o "/tmp/$example" "/tmp/$example-example" >/dev/null
@@ -65,7 +65,7 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
   ' bash "$mode")
 docker start -a "$builder"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
-for example in constraints migrations lending; do
+for example in constraints migrations lending bulk upserts; do
   if [[ $mode == "$example" || $mode == ci ]]; then
     docker cp "$builder:/tmp/$example" "$tmp/$example"
     "scripts/test-$example" "$tmp/$example"

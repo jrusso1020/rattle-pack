@@ -49,6 +49,10 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 ### Building a database-backed service
 
+Run `scripts/showcase upserts` to [refresh a supplier catalog](crates/db/examples/upserts.rs) while preserving price history.
+
+Run `scripts/showcase bulk` to [import inventory](crates/db/examples/bulk.rs), skip duplicate SKUs and change every matching row in one depot.
+
 Run `scripts/showcase lending` to [load members, cards and reading lists](crates/db/examples/lending.rs), remove one membership and reject a stale book deletion.
 
 Run `scripts/showcase constraints` to see [named constraint errors](crates/db/examples/constraints.rs) and check booking conflicts on PostgreSQL.
