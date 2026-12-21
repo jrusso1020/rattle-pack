@@ -3,6 +3,7 @@
 from http.client import HTTPConnection
 import json
 from urllib.parse import urlencode
+from uuid import UUID
 
 
 class ResponseError(Exception):
@@ -134,6 +135,7 @@ inbox [focus] [STATUS] [PRIORITY]   list tickets across projects
   append -- TEXT to board or inbox to search ticket titles
 add high|normal TITLE         create a ticket
 move TICKET VERSION STATUS    open -> doing -> done -> open
+show TICKET|UUID              show a ticket and its public UUID
 history TICKET                decode the framed activity log
 help                          show this list
 quit                          discard the session"""
@@ -172,6 +174,11 @@ def console():
                 ticket, version, status = args.split()
                 display(request(f"{path}/{int(ticket)}/move", {"version": version, "status": status}))
                 print(f"Moved to {status}")
+            elif verb == "show":
+                target = args if args.isdecimal() else f"by-uuid/{UUID(args)}"
+                ticket = request(f"{path}/{target}")
+                display(ticket)
+                print(ticket["public_id"])
             elif verb == "history":
                 url = f"{path}/{int(args)}/export"
                 cursor = 0
@@ -179,7 +186,8 @@ def console():
                     events = unpack(request(url if not cursor else f"{url}?after={cursor}", binary=True))
                     for event in events:
                         cursor = event["version"]
-                        print(f'  v{cursor}  {event["status"]}')
+                        stamp = event["occurred_at"] or "time unknown"
+                        print(f'  v{cursor}  {event["status"]}  {stamp}')
                     if len(events) < 10:
                         break
             else:

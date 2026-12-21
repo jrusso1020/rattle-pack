@@ -18,7 +18,7 @@ wait "$pid"
 [[ $(sort "$tmp/first" "$tmp/second") == $'Installed 0\nInstalled 1' ]]
 echo 'Read-only status and concurrent installers passed.'
 run_example
-[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3}' ]]
+[[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4}' ]]
 [[ $(sql -At <<'SQL'
 SELECT count(*) = 2
    AND count(*) FILTER (WHERE id = 1 AND author IS NULL) = 1
@@ -27,3 +27,39 @@ FROM public.books;
 SQL
 ) == t ]]
 echo 'Independent SQL confirmed the edited value and NULL.'
+[[ $(sql -At <<'SQL'
+SELECT count(*) = 2 AND bool_and(book_id = 1)
+   AND count(*) FILTER (WHERE id = '00000000-0000-0000-0000-000000000001' AND catalog_id IS NULL) = 1
+   AND count(*) FILTER (WHERE substring(id::text, 15, 1) = '4'
+       AND catalog_id = '00112233-4455-6677-8899-aabbccddeeff') = 1
+FROM public.editions;
+SQL
+) == t ]]
+echo 'Independent SQL confirmed both edition UUIDs, their book and nullable catalog IDs.'
+[[ $(sql -At <<'SQL'
+SELECT count(*) = 3
+   AND count(*) FILTER (WHERE edition_id IS NULL) = 1
+   AND count(*) FILTER (WHERE edition_id = '00000000-0000-0000-0000-000000000001') = 2
+   AND count(*) FILTER (WHERE NOT available AND edition_id IS NOT NULL) = 1
+   AND (SELECT count(*) FROM covers WHERE edition_id = '00000000-0000-0000-0000-000000000001'
+        AND caption = 'First printing') = 1
+FROM book_copies;
+SQL
+) == t ]]
+sql -q <<'SQL'
+DO $checks$
+BEGIN
+    BEGIN
+        INSERT INTO book_copies(edition_id) VALUES ('ffffffff-ffff-ffff-ffff-ffffffffffff');
+        RAISE EXCEPTION 'unrelated edition accepted';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO covers(edition_id,caption) SELECT id,'Other' FROM editions
+            WHERE id = '00000000-0000-0000-0000-000000000001';
+        RAISE EXCEPTION 'second cover accepted';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+END $checks$;
+SQL
+echo 'Independent SQL confirmed the UUID associations and rejected an orphan and a duplicate cover.'

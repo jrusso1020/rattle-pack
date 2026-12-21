@@ -704,3 +704,102 @@ fn control_name_collision_and_nonnullable_manual_link_are_rejected() {
         [child(0, "_remove", FieldCode::InvalidValue)]
     );
 }
+
+model! { struct Item("items") { id: Uuid, list_id: Id, done: bool } }
+model! { struct Folder("folders") { id: Uuid, active: bool } }
+model! { struct File("files") { id: Id, folder_id: Option<Uuid>, active: bool } }
+associations! {
+    has_many List::items(id) => Item::list(list_id);
+    has_many Folder::files(id: Uuid) => File::folder(folder_id?);
+}
+
+#[test]
+fn nested_uuid_children_compare_canonical_keys_and_require_a_snapshot_match(
+) -> Result<(), BuildError> {
+    let key = Uuid::from_bytes([0xab; 16]);
+    let text = key.to_string();
+    let upper = text.to_uppercase();
+    let snapshot = WithChildren {
+        record: loaded().record,
+        children: vec![Item {
+            id: key,
+            list_id: id(1),
+            done: false,
+        }],
+    };
+    let cast = |rows: &[Vec<(&str, &str)>]| {
+        List::items()
+            .unwrap()
+            .nested(Item::id().unwrap(), PageLimit::new(2).unwrap())
+            .unwrap()
+            .cast(Some(&snapshot), Ok(()), rows, |_| Ok(true))
+    };
+    for (raw, code) in [
+        ("7", FieldCode::InvalidValue),
+        ("00000000-0000-0000-0000-000000000000", FieldCode::InvalidId),
+    ] {
+        assert_eq!(
+            cast(&[vec![("id", raw)]]).err().unwrap(),
+            [child(0, "id", code)]
+        );
+    }
+    assert_eq!(
+        cast(&[vec![("id", &upper)], vec![("id", &text)]])
+            .err()
+            .unwrap(),
+        [child(1, "id", FieldCode::Conflict)]
+    );
+    let changes = cast(&[vec![("id", &upper)]]).unwrap();
+    assert_eq!(changes.children()[0].id(), Some(key));
+    assert!(matches!(
+        List::items()?.nested(Item::id()?.nullable(), PageLimit::new(1).unwrap()),
+        Err(BuildError::NullKey)
+    ));
+    Ok(())
+}
+
+#[test]
+fn nested_uuid_owner_is_bound_and_checked_for_integer_children() -> Result<(), BuildError> {
+    let owner = Uuid::from_bytes([0xcd; 16]);
+    let text = owner.to_string();
+    let mut snapshot = WithChildren {
+        record: Folder {
+            id: owner,
+            active: false,
+        },
+        children: vec![File {
+            id: id(9),
+            folder_id: Some(owner),
+            active: false,
+        }],
+    };
+    let cast = |loaded: &WithChildren<Folder, File>| {
+        Folder::files()
+            .unwrap()
+            .nested(File::id().unwrap(), PageLimit::new(1).unwrap())
+            .unwrap()
+            .allow_unlink()
+            .cast(Some(loaded), Ok(true), &[[("id", "9")]], |_| Ok(true))
+    };
+    let mut tx = Tx::default();
+    tx.results.extend([
+        row(&[&text, "t"]),
+        row(&["9", "00000000-0000-0000-0000-000000000000", "t"]),
+    ]);
+    let result = cast(&snapshot).unwrap().apply(
+        &mut tx,
+        |write, flag| write.set(Folder::active()?, &flag),
+        |write, flag| write.set(File::active()?, &flag),
+    );
+    assert!(matches!(
+        result,
+        Err(NestedWriteError::ChildMismatch { index: 0 })
+    ));
+    assert_eq!(&tx.writes[1].1[1..], &row(&["9", &text])[0]);
+    snapshot.children[0].folder_id = None;
+    assert!(matches!(
+        cast(&snapshot).err().unwrap().as_slice(),
+        [NestedError::InvalidSnapshot { index: 0 }]
+    ));
+    Ok(())
+}

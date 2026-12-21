@@ -3,7 +3,7 @@ mod model;
 mod schema;
 
 use model::{NewNote, Note, StorageError};
-use pack_db::{Id, Postgres};
+use pack_db::{Id, Postgres, Uuid};
 use pack_http::{encode_response, Request, RequestParser, Status};
 use pack_http_server::{param, Dispatcher, Handler, HandlerFn, Param, Response};
 use std::io::{ErrorKind, Read, Write};
@@ -44,11 +44,49 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
     let mut reads = Dispatcher::new();
     assert!(reads.route(b"GET", b"/notes/:id", HandlerFn(read_note)));
     assert!(reads.route(b"GET", b"/notes/:id/revisions", HandlerFn(read_revisions)));
+    assert!(reads.route(b"GET", b"/notes/by-uuid/:key", HandlerFn(read_by_uuid)));
+    assert!(reads.route(b"GET", b"/notes/:id/public-id", HandlerFn(read_identifier)));
+    assert!(reads.route(b"GET", b"/notes/:id/created-at", HandlerFn(read_created_at)));
     let mut context = repo;
     if let Some(response) = reads.handle(&request, &[], &mut context)? {
         return Ok(response.into_parts());
     }
     Ok((Status::NotFound, Vec::new()))
+}
+
+fn read_by_uuid(
+    _request: &Request,
+    params: &[Param],
+    repo: &mut &Postgres<'_>,
+) -> Result<Option<Response>, StorageError> {
+    let Some(key) = param(params, b"key").and_then(Uuid::parse) else {
+        return Ok(None);
+    };
+    Ok(Note::by_public_id(repo, key)?.map(|value| Response::new(Status::Ok, value.into_bytes())))
+}
+
+fn read_identifier(
+    _request: &Request,
+    params: &[Param],
+    repo: &mut &Postgres<'_>,
+) -> Result<Option<Response>, StorageError> {
+    let Some(key) = param(params, b"id").and_then(Id::parse) else {
+        return Ok(None);
+    };
+    Ok(Note::identifier(repo, key)?
+        .map(|value| Response::new(Status::Ok, value.to_string().into_bytes())))
+}
+
+fn read_created_at(
+    _request: &Request,
+    params: &[Param],
+    repo: &mut &Postgres<'_>,
+) -> Result<Option<Response>, StorageError> {
+    let Some(key) = param(params, b"id").and_then(Id::parse) else {
+        return Ok(None);
+    };
+    Ok(Note::creation_time(repo, key)?
+        .map(|value| Response::new(Status::Ok, value.to_string().into_bytes())))
 }
 
 fn read_revisions(

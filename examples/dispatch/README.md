@@ -15,6 +15,10 @@ The [three model declarations](src/store.rs) define record fields, decoder order
 
 The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) with two references, a project index and a composite activity key. The [original SQL](src/migrations/001_dispatch.sql) pins the expected history. The command runs through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
 
+The [second migration](src/migrations/002_activity_time.sql) adds a nullable `occurred_at` before setting the default for new events. To exercise the upgrade, the harness installs version 1 with `--migrate-to 1`, seeds an old event, then runs `--migrate` twice. The restricted role writes only the ticket, version and status. A new event missing its generated time aborts the transaction.
+
+The [third migration](src/migrations/003_public_id.sql) assigns a unique [UUID](../../docs/database.md#uuid-keys-and-relationships) to every ticket, including existing rows. Ticket JSON includes `public_id`. PostgreSQL generates it and the service preserves it through every move. Identifiers alone grant no access.
+
 ## Try an edit conflict
 
 The console starts with three tickets. An exclamation mark indicates high priority.
@@ -50,6 +54,8 @@ quit
 
 The first move takes ticket 1 from version 2 to version 3. The repeated edit returns HTTP 409. History shows exactly three events. The new project has its own board. Use `projects` to list projects and `help` for all commands.
 
+Before quitting, try `show 1`. Copy the UUID it prints and run `show UUID` with that value. Both commands read the same ticket. Switch to the other project and repeat the UUID lookup to see HTTP 404.
+
 ## Trace a read
 
 `board doing high` sends `GET /projects/1/tickets?status=doing&priority=high`. The router validates the filters. The [store](src/store.rs) constructs a typed SELECT, applies a required project scope with `HasMany`, and orders by ticket ID. Each page binds its own filters and exclusive cursor.
@@ -61,6 +67,12 @@ Append `-- TEXT` to either command to search titles. For instance, `board doing 
 `inbox high` calls `GET /tickets?priority=high`. The [inbox query](src/store.rs) follows `Ticket::owner()?` with an [inner join](../../docs/database.md#association-joins). Each ticket has one required project, so a page of up to ten pairs keeps the ticket cursor and ordering. Each JSON item contains a `ticket` and a `project` read in the same PostgreSQL snapshot. This single-user inbox spans all projects.
 
 `history 1` uses [a typed projection](../../docs/database.md#projections-and-aggregates) to look up the ticket and project IDs together. A ticket belonging to a different project returns 404. With the verified ticket ID, `children_by_key` loads the activity page and checks every event belongs to that ticket.
+
+History and the framed export carry the same JSON. Each new event includes a [UTC timestamp](../../docs/database.md#utc-timestamps). Legacy events have `"occurred_at": null`. Use the version as the cursor because multiple events can share an instant.
+
+```json
+{"ticket_id":1,"version":2,"status":"doing","occurred_at":"2024-02-29T23:59:59.123456Z"}
+```
 
 ## Trace the write
 
@@ -82,6 +94,7 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | GET /projects/P/tickets | Optional `view=focus`, `after`, `status`, `priority` and `q` | Project ticket list |
 | GET /tickets | Same filters | Cross-project inbox |
 | GET /projects/P/tickets/T | None | One ticket |
+| GET /projects/P/tickets/by-uuid/UUID | None | One ticket in this project, 400 for a malformed UUID, 404 for an unknown or out-of-project ticket |
 | POST /projects/P/tickets/T/move | `version` and `status` | Updated ticket |
 | GET /projects/P/tickets/T/history | Optional cursor | Activity list |
 | GET /projects/P/tickets/T/export | Optional cursor | Same events as framed JSON |

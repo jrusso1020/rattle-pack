@@ -2,7 +2,7 @@
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     associations, model, BuildError, Database, Id, Order, PageLimit, PlanError, Postgres, Select,
-    Session, Text, TransactionError, WriteError, WriteSession,
+    Session, Text, Timestamp, TransactionError, Uuid, WriteError, WriteSession,
 };
 
 const BODY_LIMIT: u16 = 256;
@@ -12,6 +12,8 @@ model! {
         pub id: Id,
         pub body: Text(BODY_LIMIT),
         pub version: Id,
+        pub created_at: Timestamp,
+        pub public_id: Uuid,
     }
 }
 
@@ -132,6 +134,29 @@ impl Note {
         Ok(query)
     }
 
+    pub fn identifier(db: &Postgres<'_>, id: Id) -> Result<Option<Uuid>, StorageError> {
+        db.pluck_one(Self::by_id(id)?, Self::public_id()?)
+            .map_err(|_| StorageError::Failure)
+    }
+
+    pub fn by_public_id(db: &Postgres<'_>, key: Uuid) -> Result<Option<Text>, StorageError> {
+        let mut query = Self::select(PageLimit::new(1).unwrap())?;
+        query.eq(&Self::public_id()?, &key)?;
+        let row = db
+            .pluck_one(query, (Self::public_id()?, Self::body()?))
+            .map_err(|_| StorageError::Failure)?;
+        match row {
+            Some((actual, body)) if actual == key => Ok(Some(body)),
+            Some(_) => Err(StorageError::Failure),
+            None => Ok(None),
+        }
+    }
+
+    pub fn creation_time(db: &Postgres<'_>, id: Id) -> Result<Option<Timestamp>, StorageError> {
+        db.pluck_one(Self::by_id(id)?, Self::created_at()?)
+            .map_err(|_| StorageError::Failure)
+    }
+
     pub fn read_body(db: &Postgres<'_>, id: Id) -> Result<Option<Text>, StorageError> {
         let row = db
             .pluck_one(Self::by_id(id)?, (Self::id()?, Self::body()?))
@@ -183,10 +208,23 @@ mod tests {
     fn validates_database_values_before_exposing_a_note() {
         let id = Some(b"7".to_vec());
         assert!(Note::from_row(std::slice::from_ref(&id)).is_err());
-        assert!(Note::from_row(&[id.clone(), None, id.clone()]).is_err());
-        assert!(Note::from_row(&[id.clone(), Some(b" ".to_vec()), id.clone()]).is_err());
-        assert!(Note::from_row(&[None, Some(b"valid".to_vec()), id.clone()]).is_err());
-        let note = Note::from_row(&[id.clone(), Some(b"  hello  ".to_vec()), id]).unwrap();
+        let time = Some(b"2024-02-29 13:15:00+05:45".to_vec());
+        let uuid = Some(b"00112233-4455-6677-8899-aabbccddeeff".to_vec());
+        let row = [id.clone(), Some(b"  hello  ".to_vec()), id, time, uuid];
+        for i in 0..row.len() {
+            let mut invalid = row.clone();
+            invalid[i] = None;
+            assert!(Note::from_row(&invalid).is_err());
+        }
+        let mut blank = row.clone();
+        blank[1] = Some(b" ".to_vec());
+        assert!(Note::from_row(&blank).is_err());
+        let note = Note::from_row(&row).unwrap();
+        assert_eq!(
+            note.public_id.to_string(),
+            "00112233-4455-6677-8899-aabbccddeeff"
+        );
+        assert_eq!(note.created_at.to_string(), "2024-02-29T07:30:00.000000Z");
         assert_eq!(note.id.get(), 7);
         assert_eq!(note.body.as_bytes(), b"  hello  ");
     }

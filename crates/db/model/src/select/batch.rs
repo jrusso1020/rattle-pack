@@ -6,7 +6,7 @@ use super::{
 use std::cmp::Ordering;
 use std::ops::{Bound, RangeBounds};
 
-/// A single identity column or a tuple of two to eight columns from one model.
+/// A single Id or Uuid column or a tuple of two to eight columns from one model.
 /// Choose immutable non-null fields whose combined values are unique in the scope.
 pub trait CursorKey<M: Model>:
     private::Key<M, Point = Self::Position, Directions = Self::Direction>
@@ -82,8 +82,8 @@ fn strict<M: Model, T: BindValue>(
     }
 }
 
-impl<M: Model> private::Key<M> for Column<M, Id> {
-    type Point = Id;
+impl<M: Model, T: super::super::AssociationKey> private::Key<M> for Column<M, T> {
+    type Point = T;
     type Directions = Order;
 
     fn configure(
@@ -94,13 +94,13 @@ impl<M: Model> private::Key<M> for Column<M, Id> {
     ) -> Result<(), BuildError> {
         configure(query, self, direction, batch)
     }
-    fn read(&self, row: &M) -> Option<Id> {
+    fn read(&self, row: &M) -> Option<T> {
         self.reader?(row).copied()
     }
-    fn compare(a: Id, b: Id, direction: Order) -> Ordering {
+    fn compare(a: T, b: T, direction: Order) -> Ordering {
         compare(a, b, direction)
     }
-    fn seek(&self, point: Id, direction: Order, before: bool) -> Result<Predicate<M>, BuildError> {
+    fn seek(&self, point: T, direction: Order, before: bool) -> Result<Predicate<M>, BuildError> {
         Ok(strict(self, point, direction, before))
     }
 }

@@ -1,10 +1,10 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_db::migration::MigrationError;
 use pack_db::postgres::Error;
-use pack_db::schema::{Change, Column, Kind, Text as SqlText};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
-    model, Database, Id, LikePattern, Migration, PageLimit, Postgres, PostgresSchema, Text,
-    TransactionError, WriteError,
+    associations, model, BuildError, Database, Id, LikePattern, Migration, Order, PageLimit,
+    Postgres, PostgresSchema, Text, TransactionError, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -104,6 +104,190 @@ fn exercise_writes(db: &Postgres<'_>, title: &Text) {
     println!(
         "Bound edits and explicit NULL passed. Too many returned rows aborted the transaction."
     );
+}
+
+model! {
+    pub struct Edition("editions") {
+        pub id: Uuid,
+        pub book: Id => "book_id",
+        pub catalog_id: Option<Uuid>,
+    }
+}
+
+model! {
+    pub struct BookCopy("book_copies") {
+        pub id: Uuid,
+        pub edition: Option<Uuid> => "edition_id",
+        pub available: bool,
+    }
+}
+
+model! {
+    pub struct Cover("covers") {
+        pub edition: Uuid => "edition_id",
+        pub caption: Text(64),
+    }
+}
+
+associations! {
+    pub has_many Edition::copies(id: Uuid) => BookCopy::owner(edition?);
+    pub has_one Edition::cover(id: Uuid) => Cover::owner(edition);
+}
+
+fn editions() -> Migration {
+    let table = Table::new("editions")
+        .add("id", SqlUuid::new().generated())
+        .add("book_id", BigInt::new().references("books", "id"))
+        .column(Column::new("catalog_id", SqlUuid::new()).nullable())
+        .primary_key(&["id"]);
+    let owner = SqlUuid::new().references("editions", "id");
+    let copies = Table::new("book_copies")
+        .add("id", SqlUuid::new().generated())
+        .column(Column::new("edition_id", owner).nullable())
+        .add("available", Kind::Boolean(Some(true)))
+        .primary_key(&["id"]);
+    let covers = Table::new("covers")
+        .add("edition_id", owner)
+        .add("caption", SqlText::new().printable(64))
+        .primary_key(&["edition_id"]);
+    Migration::schema(
+        4,
+        "editions",
+        PostgresSchema,
+        &[
+            Change::CreateTable(table),
+            Change::CreateTable(copies),
+            Change::CreateTable(covers),
+        ],
+    )
+    .unwrap()
+}
+
+fn exercise_editions(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let book = Id::new(1).unwrap();
+    let key = Edition::id()?;
+    let external = Edition::catalog_id()?;
+    let assigned = key.cast(b"00000000-0000-0000-0000-000000000001").unwrap();
+    let imported = || {
+        Edition::insert()?
+            .set(Edition::book()?, &book)?
+            .set(key, &assigned)?
+            .set_null(external)
+    };
+    let first = db.insert(imported()?).unwrap().unwrap();
+    assert_eq!(first.id, assigned);
+    assert!(first.catalog_id.is_none());
+    let duplicate = imported()?.on_conflict_do_nothing(key)?;
+    assert!(db.insert(duplicate).unwrap().is_none());
+
+    let insert = Edition::insert()?.set(Edition::book()?, &book)?;
+    let generated = db.insert(insert).unwrap().unwrap();
+    // Every v4 UUID sorts after the assigned key, even with all leading bits zero.
+    assert!(generated.id > assigned);
+    assert_eq!(generated.id.as_bytes()[6] >> 4, 4);
+    let catalog = external
+        .cast(b"00112233-4455-6677-8899-AABBCCDDEEFF")
+        .unwrap();
+    let change = generated.edit(key)?.set(external, &catalog)?;
+    let saved = db.update(change.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!((saved.id, saved.catalog_id), (generated.id, Some(catalog)));
+
+    let one = PageLimit::new(1).unwrap();
+    let mut scan = Edition::select(one)?.batches(key, Order::Asc, None)?;
+    assert_eq!(db.next_batch(&mut scan).unwrap().unwrap()[0].id, assigned);
+    assert_eq!(
+        db.next_batch(&mut scan).unwrap().unwrap()[0].id,
+        generated.id
+    );
+    assert!(db.next_batch(&mut scan).unwrap().is_none());
+    let mut query = Edition::select(one)?;
+    query.eq(&external, &catalog)?;
+    assert_eq!(db.pluck_one(query, key).unwrap(), Some(generated.id));
+    exercise_copies(db, &first, &saved)?;
+    println!("Assigned and generated UUID keys survived a duplicate import, edit and scan.");
+    Ok(())
+}
+
+fn exercise_copies(db: &Postgres<'_>, first: &Edition, second: &Edition) -> Result<(), BuildError> {
+    let key = BookCopy::id()?;
+    let missing = Edition::copies()?.insert_by_key(Uuid::from_bytes([255; 16]))?;
+    assert!(db.insert(missing).unwrap().is_none());
+    let copy = db
+        .insert(Edition::copies()?.insert(first)?)
+        .unwrap()
+        .unwrap();
+    let extra = Edition::copies()?.insert_by_key(first.id)?;
+    assert!(db.insert(extra).unwrap().is_some());
+    let loose = BookCopy::insert()?.set_null(BookCopy::edition()?)?;
+    assert!(db.insert(loose).unwrap().unwrap().edition.is_none());
+    let caption = Text::parse(b"First printing", 64).unwrap();
+    let cover = Edition::cover()?
+        .insert_by_key(first.id)?
+        .set(Cover::caption()?, &caption)?;
+    assert_eq!(db.insert(cover).unwrap().unwrap().edition, first.id);
+
+    for edition in [second, first] {
+        let update = Edition::copies()?
+            .update_by_key(edition.id, key, &copy.id)?
+            .set(BookCopy::available()?, &false)?;
+        let saved = db.update(update).unwrap();
+        assert_eq!(saved.is_some(), edition.id == first.id);
+    }
+    let wrong = Edition::copies()?.delete_by_key(second.id, key, &copy.id)?;
+    assert!(db.delete(wrong).unwrap().is_none());
+    let remove = Edition::copies()?.delete_by_key(first.id, key, &copy.id)?;
+    let rollback = db.transaction(|tx| {
+        assert_eq!(tx.delete(remove).unwrap().unwrap().id, copy.id);
+        Err::<(), Uuid>(copy.id)
+    });
+    assert!(matches!(rollback, Err(TransactionError::Operation(id)) if id == copy.id));
+
+    let limit = PageLimit::new(4).unwrap();
+    let mut all = BookCopy::select(limit)?;
+    all.order_by(&key, Order::Asc)?;
+    let joined = db.all(all.left_join(BookCopy::owner()?)?).unwrap();
+    assert_eq!(joined.len(), 3);
+    assert_eq!(
+        joined.iter().filter(|(_, owner)| owner.is_none()).count(),
+        1
+    );
+    for (item, owner) in joined {
+        assert_eq!(item.edition, owner.map(|edition| edition.id));
+    }
+    let nested = BookCopy::select(limit)?.preload(BookCopy::owner()?, Edition::select(limit)?);
+    let mut editions = Edition::select(limit)?;
+    editions.order_by(&Edition::id()?, Order::Asc)?;
+    let loaded = db
+        .all(editions.preload(Edition::copies()?, nested))
+        .unwrap();
+    assert_eq!(loaded[0].children.len(), 2);
+    assert!(loaded[1].children.is_empty());
+    for child in &loaded[0].children {
+        assert_eq!(child.parent.as_ref().unwrap().id, first.id);
+    }
+    let covers = db
+        .all(Edition::select(limit)?.preload(Edition::cover()?, Cover::select(limit)?))
+        .unwrap();
+    for item in covers {
+        assert_eq!(item.child.is_some(), item.record.id == first.id);
+    }
+    let one = PageLimit::new(1).unwrap();
+    let ranked = Edition::select(limit)?.preload_per_parent(
+        Edition::copies()?,
+        BookCopy::select(one)?,
+        key,
+        Order::Asc,
+    )?;
+    let pages = db.all(ranked).unwrap();
+    for page in pages {
+        assert_eq!(page.children.len(), usize::from(page.record.id == first.id));
+    }
+    let joined = db
+        .all(Cover::select(limit)?.inner_join(Cover::owner()?)?)
+        .unwrap();
+    assert_eq!(joined[0].1.id, first.id);
+    println!("UUID ownership, optional links, joined reads, nested preloads and rollback passed.");
+    Ok(())
 }
 
 fn main() {
@@ -214,4 +398,8 @@ fn main() {
     ));
     assert_eq!(db.migrate(&changes).unwrap().current(), 3);
     println!("Failed batch left neither schema changes nor versions. Drift rejected. Recovery reached version 3.");
+    changes.push(editions());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 4);
+    exercise_editions(&db).unwrap();
+    assert!(db.migrate(&changes).unwrap().applied().is_empty());
 }

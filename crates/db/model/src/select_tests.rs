@@ -630,7 +630,11 @@ fn keyset_pages_keep_scope_and_direction_and_reject_invalid_keys() {
     );
     assert_eq!(
         ticket_query(2)
-            .page_by(Column::new("absent").unwrap(), Order::Asc, None)
+            .page_by(
+                Column::<Ticket, Id>::new("absent").unwrap(),
+                Order::Asc,
+                None
+            )
             .err(),
         Some(BuildError::UnknownColumn)
     );
@@ -640,7 +644,7 @@ fn keyset_pages_keep_scope_and_direction_and_reject_invalid_keys() {
     );
     assert_eq!(
         ticket_query(2)
-            .batches(Column::new("id").unwrap(), Order::Asc, None)
+            .batches(Column::<Ticket, Id>::new("id").unwrap(), Order::Asc, None)
             .err(),
         Some(BuildError::MissingReader)
     );

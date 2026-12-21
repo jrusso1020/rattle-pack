@@ -9,12 +9,12 @@ mod tests;
 
 use output::{list, Json};
 use pack_db::Postgres;
-use pack_db::{FieldError, Id};
+use pack_db::{FieldError, Id, Uuid};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
-use store::Problem;
+use store::{Problem, TicketKey};
 
 enum Response {
     Json(Status, String),
@@ -79,7 +79,20 @@ fn route(repo: &Postgres<'_>, req: Request) -> Result<Response, Failure> {
             if after.is_some() {
                 return Err(Failure::Invalid);
             }
-            (ok, store::find(repo, id(p)?, id(t)?)?.json())
+            (
+                ok,
+                store::find(repo, id(p)?, TicketKey::Internal(id(t)?))?.json(),
+            )
+        }
+        [b"", b"projects", p, b"tickets", b"by-uuid", raw] if get => {
+            if query.is_some() {
+                return Err(Failure::Invalid);
+            }
+            let key = Uuid::parse(raw).ok_or(Failure::Invalid)?;
+            (
+                ok,
+                store::find(repo, id(p)?, TicketKey::Public(key))?.json(),
+            )
         }
         [b"", b"projects", p, b"tickets", t, b"move"] if post => (
             ok,
@@ -186,11 +199,19 @@ fn main() -> u8 {
 fn run() -> u8 {
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
-        if args.next().is_some() || (flag != "--migrate" && flag != "--migration-status") {
-            println!("Expected --migrate or --migration-status");
+        let mode = match flag.as_str() {
+            "--migration-status" => schema::Mode::Status,
+            "--migrate" => schema::Mode::Apply,
+            "--migrate-to" => match args.next().and_then(|s| s.parse::<usize>().ok()) {
+                Some(version) => schema::Mode::Through(version),
+                None => return 2,
+            },
+            _ => return 2,
+        };
+        if args.next().is_some() {
             return 2;
         }
-        return schema::run(flag == "--migrate");
+        return schema::run(mode);
     }
     serve_local();
     0

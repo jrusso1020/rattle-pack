@@ -17,4 +17,8 @@ docker exec "$client" /tmp/lending
   LEFT JOIN books b ON b.holder_id=m.id AND b.holder_id=1
   LEFT JOIN reading_list r ON r.book_id=b.id AND r.member_id=2
   ORDER BY m.id,b.id') == $'1|1|2\n2||' ]]
+[[ $(sql -Atc 'SELECT count(*) FROM shelves') == 2 ]]
+[[ $(sql -Atc 'SELECT s.name,p.book_id,p.featured FROM placements p
+  JOIN shelves s ON s.id=p.shelf_id ORDER BY s.name,p.book_id') == $'Astronomy|1|f\nStaff picks|1|t\nStaff picks|2|f' ]]
+echo 'Independent SQL confirmed the shared book and its shelf-specific feature after rollback.'
 echo 'Independent SQL confirmed both members, the original active card, three list entries, one pin and two surviving books.'

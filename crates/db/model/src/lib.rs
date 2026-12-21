@@ -7,6 +7,8 @@ mod association;
 mod changeset;
 pub use crate::cast_fields as cast;
 pub use changeset::{CastValue, Params};
+mod decimal;
+pub use decimal::Decimal;
 mod declaration;
 pub use crate::declare_model as model;
 pub mod database;
@@ -14,6 +16,10 @@ pub mod migration;
 pub mod schema;
 pub use migration::Migration;
 mod select;
+mod timestamp;
+pub use timestamp::Timestamp;
+mod uuid;
+pub use uuid::Uuid;
 pub mod validate;
 pub mod write;
 pub use crate::declare_associations as associations;
@@ -24,13 +30,14 @@ pub use write::{
 };
 
 pub use association::{
-    BelongsTo, ChildChange, ForeignKey, HasMany, HasOne, JoinKeys, LinkChanges, LinkSession,
-    Loaded, LoadedParents, LoadedThrough, Nested, NestedChangeset, NestedError, NestedResult,
-    NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
+    AssociationKey, BelongsTo, ChildChange, ForeignKey, HasMany, HasOne, JoinKeys, LinkChanges,
+    LinkSession, Loaded, LoadedParents, LoadedThrough, Nested, NestedCast, NestedChangeset,
+    NestedError, NestedResult, NestedWrite, NestedWriteError, PreloadError, ReplaceError,
+    ReplaceResult, Through,
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
-    Decimal, Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, Left, LikePattern,
+    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, Left, LikePattern,
     OptionalColumn, Order, Pluck, Predicate, Preload, PreloadMany, Projection, ReadQuery, Select,
     Siblings, Table, WithChild, WithChildren, WithParent, WithRelations,
 };
@@ -186,6 +193,27 @@ impl<'a> Row<'a> {
         Text::parse(self.required(column)?, max).map_err(|code| RowError::Invalid { column, code })
     }
 
+    pub fn decimal(&self, column: usize) -> Result<Decimal, RowError> {
+        Decimal::parse(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidValue,
+        })
+    }
+
+    pub fn uuid(&self, column: usize) -> Result<Uuid, RowError> {
+        Uuid::parse(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidValue,
+        })
+    }
+
+    pub fn timestamp(&self, column: usize) -> Result<Timestamp, RowError> {
+        Timestamp::parse(self.required(column)?).ok_or(RowError::Invalid {
+            column,
+            code: FieldCode::InvalidValue,
+        })
+    }
+
     /// Decode a canonical signed decimal integer.
     pub fn i64(&self, column: usize) -> Result<i64, RowError> {
         verified::parse_integer(self.required(column)?).ok_or(RowError::Invalid {
@@ -280,6 +308,9 @@ pub enum Param<'a> {
     Id(Id),
     Limit(PageLimit),
     Integer(i64),
+    Timestamp(Timestamp),
+    Uuid(Uuid),
+    Decimal(&'a Decimal),
     Boolean(bool),
 }
 
@@ -290,6 +321,9 @@ impl Param<'_> {
             Self::Id(id) => id.get().to_string().into_bytes(),
             Self::Limit(limit) => limit.get().to_string().into_bytes(),
             Self::Integer(value) => value.to_string().into_bytes(),
+            Self::Timestamp(value) => value.to_bind_bytes(),
+            Self::Uuid(value) => value.to_bind_bytes(),
+            Self::Decimal(value) => value.to_bind_bytes(),
             Self::Boolean(value) => {
                 if value {
                     b"true".to_vec()

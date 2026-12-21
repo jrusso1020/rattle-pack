@@ -31,15 +31,19 @@ impl Json for Project {
 
 impl Json for Ticket {
     fn json(&self) -> String {
-        format!("{{\"id\":{},\"project_id\":{},\"title\":{},\"priority\":{},\"status\":{},\"version\":{}}}",
-            self.id.get(), self.project.get(), quote(&self.title), quote(&self.priority), quote(&self.status), self.version.get())
+        format!("{{\"id\":{},\"project_id\":{},\"title\":{},\"priority\":{},\"status\":{},\"version\":{},\"public_id\":\"{}\"}}",
+            self.id.get(), self.project.get(), quote(&self.title), quote(&self.priority), quote(&self.status), self.version.get(), self.public_id)
     }
 }
 
 impl Json for Activity {
     fn json(&self) -> String {
+        let time = match self.occurred_at {
+            Some(at) => format!("\"{at}\""),
+            None => String::from("null"),
+        };
         format!(
-            "{{\"ticket_id\":{},\"version\":{},\"status\":{}}}",
+            "{{\"ticket_id\":{},\"version\":{},\"status\":{},\"occurred_at\":{time}}}",
             self.ticket.get(),
             self.version.get(),
             quote(&self.status)

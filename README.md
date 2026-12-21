@@ -54,9 +54,9 @@ Add [pack_db](crates/db) as the only database dependency. Declare [a typed model
 | Database task | Run from the repository root |
 | --- | --- |
 | [Validate a loan form](crates/db/examples/models.rs) offline | `cargo run --offline --example models` |
-| [Upgrade a schema](docs/database.md#schema-migrations) and recover from failed DDL | `scripts/showcase migrations` |
-| [Join related records](crates/db/examples/lending.rs) and reject a stale deletion | `scripts/showcase lending` |
-| [Save a playlist and its tracks](crates/db/examples/nested.rs) in one transaction | `scripts/showcase nested` |
+| [Upgrade a schema](docs/database.md#schema-migrations), recover from failed DDL and [link records by UUID](docs/database.md#uuid-keys-and-relationships) | `scripts/showcase migrations` |
+| [Join related records](crates/db/examples/lending.rs), [share books across shelves](docs/database.md#mixing-uuid-and-integer-keys) and reject a stale deletion | `scripts/showcase lending` |
+| [Save a playlist and its tracks](crates/db/examples/nested.rs) or [edit album credits by UUID](docs/database.md#nested-writes-with-uuid-keys) in one transaction | `scripts/showcase nested` |
 | [Import and audit inventory](crates/db/examples/bulk.rs) in resumable batches | `scripts/showcase bulk` |
 | [Update prices under contention](crates/db/examples/upserts.rs) and [rank suppliers or pick the cheapest quote per SKU](docs/database.md#grouped-reports) | `scripts/showcase upserts` |
 | [Recover from a booking conflict](crates/db/examples/constraints.rs) with a savepoint | `scripts/showcase constraints` |

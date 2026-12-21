@@ -2,8 +2,8 @@
 use pack_db::postgres::{Constraint, Error, Postgres};
 use pack_db::{
     associations, model, BuildError, CallbackError, Database, Id, Insert, Isolation, PageLimit,
-    Param, PlanError, Query, SavepointError, Select, Session, Text, TransactionError, WriteError,
-    WriteSession,
+    Param, PlanError, Query, SavepointError, Select, Session, Text, Timestamp, TransactionError,
+    Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -11,6 +11,8 @@ model! {
         pub id: Id,
         pub body: Text(256),
         pub version: Id,
+        pub created_at: Timestamp,
+        pub public_id: Uuid,
     }
 }
 
@@ -130,11 +132,18 @@ fn main() {
     let result = db.transaction(|tx| {
         let mut rows = tx
             .fetch(Query::<Note>::one(
-                "INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body, version",
+                "INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body, version, created_at, public_id",
                 &[Param::Text(body.as_bytes())],
             ))
             .unwrap();
-        let id = rows.pop().unwrap().id;
+        let note = rows.pop().unwrap();
+        let id = note.id;
+        let mut same = by_id(id);
+        same.eq(&Note::public_id().unwrap(), &note.public_id).unwrap();
+        same.eq(&Note::created_at().unwrap(), &note.created_at).unwrap();
+        let column = Note::created_at().unwrap();
+        let bounds = tx.aggregate_all(same, (column.min(), column.max())).unwrap();
+        assert_eq!(bounds, (Some(note.created_at), Some(note.created_at)));
         assert_eq!(tx.all(by_id(id)).unwrap()[0].id, id);
         assert!(db.all(by_id(id)).unwrap().is_empty());
         Err::<(), Id>(id)

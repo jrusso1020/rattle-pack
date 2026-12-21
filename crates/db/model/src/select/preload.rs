@@ -1,5 +1,5 @@
 //! A typed chain of bounded child queries. Each level loads the whole frontier.
-use super::super::{BelongsTo, ForeignKey, HasMany, HasOne, PageLimit};
+use super::super::{AssociationKey, BelongsTo, ForeignKey, HasMany, HasOne, PageLimit};
 use super::{
     fetch_rows, quoted, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model,
     Order, RawRows, ReadQuery, Select,
@@ -75,7 +75,7 @@ impl<M: Model> Select<M> {
         self,
         relation: HasMany<M, C, K>,
         children: impl Into<Preload<C, N>>,
-        key: Column<C, Id>,
+        key: Column<C, impl AssociationKey>,
         order: Order,
     ) -> Result<PreloadMany<M, C, K, N>, BuildError> {
         let mut children = children.into();
@@ -99,7 +99,7 @@ impl<M: Model> Select<M> {
     // the end of the user's ordering is visible inside the wire limit.
     pub(crate) fn fetch_singular<E, F>(
         mut self,
-        key: &Column<M, Id>,
+        key: &Column<M, impl AssociationKey>,
         count: usize,
         execute: F,
     ) -> Result<Vec<M>, FetchError<E>>
@@ -126,7 +126,7 @@ impl<M: Model> Select<M> {
 
     pub(crate) fn fetch_ranked<E, F>(
         &self,
-        foreign_key: &Column<M, Id>,
+        foreign_key: &Column<M, impl AssociationKey>,
         total: u16,
         execute: F,
     ) -> Result<Vec<M>, FetchError<E>>
@@ -194,7 +194,7 @@ impl<M: Model, A: Attach<M> + Nonempty> Preload<M, A> {
         self,
         relation: HasMany<M, C, K>,
         children: impl Into<Preload<C, N>>,
-        key: Column<C, Id>,
+        key: Column<C, impl AssociationKey>,
         order: Order,
     ) -> Result<TogetherMany<M, A, C, K, N>, BuildError> {
         let ranked = self
@@ -419,17 +419,17 @@ pub trait Resolve<T>: ForeignKey {
     fn resolve(link: Self::Link, parents: &[Arc<T>]) -> Self::Output;
 }
 
-impl<T> Resolve<T> for Id {
+impl<T, K: AssociationKey> Resolve<T> for K {
     type Output = Arc<T>;
     fn resolve(index: usize, parents: &[Arc<T>]) -> Self::Output {
         Arc::clone(&parents[index])
     }
 }
 
-impl<T> Resolve<T> for Option<Id> {
+impl<T, K: AssociationKey> Resolve<T> for Option<K> {
     type Output = Option<Arc<T>>;
     fn resolve(link: Option<usize>, parents: &[Arc<T>]) -> Self::Output {
-        link.map(|index| Id::resolve(index, parents))
+        link.map(|index| K::resolve(index, parents))
     }
 }
 

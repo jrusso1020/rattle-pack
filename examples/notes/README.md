@@ -14,11 +14,24 @@ Unavailable database returned a framed 500 response.
 
 ## Inspect the schema
 
-The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. The showcase stops at version 1, writes two notes and checks both after upgrading to version 2. The [third migration](src/migrations/003_revisions.sql) then backfills a first revision for each existing note. On a separate fresh cluster it runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service. All three versions use [typed schema changes](../../docs/database.md#typed-schema-changes). The showcase compares the recorded SQL with the original files. The [first version](src/migrations/001_notes.sql) creates the table and role. The [second](src/migrations/002_created_at.sql) adds a timestamp. Older rows get the time of the upgrade.
+The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target.
+
+The showcase checks four [typed schema changes](../../docs/database.md#typed-schema-changes) against the original SQL files.
+
+1. [Create notes and the service role](src/migrations/001_notes.sql). The upgrade test inserts two notes here.
+2. [Add a creation timestamp](src/migrations/002_created_at.sql). Older notes get the time of the upgrade.
+3. [Create revision history](src/migrations/003_revisions.sql) and backfill the first revision for each existing note.
+4. [Assign a unique UUID](src/migrations/004_public_id.sql) to each note. The test checks that both [UUIDs](../../docs/database.md#uuid-keys-and-relationships) survive a repeat install.
+
+On a separate fresh cluster the showcase runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service.
 
 Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
 
-The [Note declaration](src/model.rs) generates its typed ID filter and row decoder. It reads the ID, body and version and leaves the timestamp to PostgreSQL. See [typed models](../../docs/database.md#typed-models).
+The [Note declaration](src/model.rs) generates its typed ID filter and row decoder. It reads the ID, body, version, [creation time](../../docs/database.md#utc-timestamps) and public UUID. PostgreSQL supplies both the time and UUID. The application role cannot assign or change either field.
+
+`GET /notes/2/created-at` projects just that instant. For example, the test fixture returns `2024-02-29T23:59:59.123456Z` even though its database session sees March 1 in Kathmandu. `HEAD` returns the same length with an empty body. Edits leave the value unchanged. A missing note returns 404.
+
+`GET /notes/2/public-id` returns the lowercase UUID. Use it in `GET /notes/by-uuid/UUID` to read the same plain text as `GET /notes/2`. Both routes support `HEAD`. A missing note or malformed UUID returns 404. Edits preserve the UUID.
 
 ## Trace a single write
 
@@ -46,7 +59,7 @@ Content-Length: 14
 Ada's note; $1
 ```
 
-The application sends `INSERT INTO "public"."notes" ("body") VALUES ($1) RETURNING "id", "body", "version"` as the statement. The 14 body bytes travel in a separate Bind field. The client checks the following responses on that same connection.
+The application sends `INSERT INTO "public"."notes" ("body") VALUES ($1) RETURNING "id", "body", "version", "created_at", "public_id"` as the statement. The 14 body bytes travel in a separate Bind field. The client checks the following responses on that same connection.
 
 | Request | Status | Response body |
 | --- | --- | --- |

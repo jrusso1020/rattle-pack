@@ -1,4 +1,4 @@
-use super::{associations, model, BuildError, Id, PageLimit, PreloadError, RawRows};
+use super::{associations, model, BuildError, Id, PageLimit, PreloadError, RawRows, Uuid};
 
 model! {
     struct Member("members") { id: Id }
@@ -1234,4 +1234,205 @@ mod siblings {
         }
         Ok(())
     }
+}
+
+model! { struct Edition("editions") { id: Uuid } }
+model! { struct CopyRecord("copies") { id: Uuid, edition: Option<Uuid> => "edition_id" } }
+model! { struct Cover("covers") { edition: Uuid => "edition_id" } }
+
+associations! {
+    has_many Edition::copies(id: Uuid) => CopyRecord::owner(edition?);
+    has_one Edition::cover(id: Uuid) => Cover::owner(edition);
+}
+
+#[test]
+fn uuid_owners_scope_writes_and_check_nullable_links() -> Result<(), BuildError> {
+    let a = Uuid::from_bytes([0; 16]);
+    let mut last = [0; 16];
+    last[15] = 1;
+    let b = Uuid::from_bytes(last);
+    let row = CopyRecord {
+        id: b,
+        edition: Some(a),
+    };
+    let links = CopyRecord::owner()?
+        .preload_many(
+            &[
+                row,
+                CopyRecord {
+                    id: a,
+                    edition: None,
+                },
+            ],
+            Edition::select(one())?,
+            |_, params, _| {
+                assert_eq!(params[0], a.to_string().as_bytes());
+                Ok::<_, ()>(vec![vec![Some(a.to_string().into_bytes())]])
+            },
+        )
+        .unwrap();
+    assert_eq!(links.child_to_parent, [Some(0), None]);
+    let owner = Edition { id: a };
+    let bad = Edition::cover()?.preload(&owner, Cover::select(one())?, |_, _, _| {
+        Ok::<_, ()>(vec![vec![Some(b.to_string().into_bytes())]])
+    });
+    assert!(matches!(bad, Err(PreloadError::UnexpectedChild { row: 0 })));
+    let change = Edition::copies()?.insert(&owner)?;
+    assert!(matches!(
+        change.set(CopyRecord::edition()?, &b),
+        Err(BuildError::ProtectedColumn)
+    ));
+    let update = Edition::copies()?.update_by_key(a, CopyRecord::id()?, &b)?;
+    assert!(matches!(
+        update.set_null(CopyRecord::edition()?),
+        Err(BuildError::ProtectedColumn)
+    ));
+    let insert = Edition::cover()?.insert_by_key(a)?.statement()?;
+    assert_eq!(insert.bindings(), &[Some(a.to_string().into_bytes())]);
+    Ok(())
+}
+
+#[test]
+fn uuid_preload_preserves_nulls_and_shares_distinct_owners() -> Result<(), super::FetchError<()>> {
+    use super::{Dialect, ReadQuery};
+    let a = Uuid::from_bytes([0; 16]);
+    let b = Uuid::from_bytes([255; 16]);
+    let value = |key: Uuid| Some(key.to_string().into_bytes());
+    let page = PageLimit::new(4).unwrap();
+    let query = CopyRecord::select(page)?.preload(CopyRecord::owner()?, Edition::select(page)?);
+    let mut calls = 0;
+    let rows = query.run(Dialect::Postgres, |sql, params, _| {
+        calls += 1;
+        match calls {
+            1 => Ok::<_, ()>(vec![
+                vec![value(a), value(a)],
+                vec![value(b), None],
+                vec![value(Uuid::from_bytes([1; 16])), value(b)],
+                vec![value(Uuid::from_bytes([2; 16])), value(a)],
+            ]),
+            2 => {
+                assert!(sql.contains("ANY($1::uuid[])"));
+                assert_eq!(params[0], format!("{{{a},{b}}}").as_bytes());
+                Ok(vec![vec![value(b)], vec![value(a)]])
+            }
+            _ => panic!("unexpected query"),
+        }
+    })?;
+    assert_eq!(calls, 2);
+    assert_eq!(rows[0].parent.as_ref().unwrap().id, a);
+    assert!(rows[1].parent.is_none());
+    assert_eq!(rows[2].parent.as_ref().unwrap().id, b);
+    assert!(std::sync::Arc::ptr_eq(
+        rows[0].parent.as_ref().unwrap(),
+        rows[3].parent.as_ref().unwrap()
+    ));
+    Ok(())
+}
+
+#[test]
+fn uuid_joins_compare_full_keys_and_handle_a_missing_owner() -> Result<(), BuildError> {
+    use super::{Dialect, FetchError, ReadQuery};
+    let key = Some(b"00112233-4455-6677-8899-aabbccddeeff".to_vec());
+    let query = || CopyRecord::select(one())?.left_join(CopyRecord::owner()?);
+    for other in [
+        b"00112233-4455-6677-8899-aabbccddeef0".as_slice(),
+        b"7",
+        b"bad",
+    ] {
+        let result = query()?.run(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![vec![key.clone(), key.clone(), Some(other.to_vec())]])
+        });
+        assert!(matches!(result, Err(FetchError::Decode { row: 0, .. })));
+    }
+    let rows = query()?
+        .run(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![vec![key.clone(), None, None]])
+        })
+        .unwrap();
+    assert!(rows[0].1.is_none());
+    Ok(())
+}
+
+model! { struct Favorite("favorites") { member: Id, edition: Uuid } }
+model! { struct Related("related") { original: Uuid, sequel: Uuid } }
+associations! {
+    has_many Member::favorites(id) => Favorite::reader(member);
+    has_many Edition::favorites(id: Uuid) => Favorite::title(edition);
+    has_many Edition::following(id: Uuid) => Related::source(original);
+    has_many Edition::preceding(id: Uuid) => Related::target(sequel);
+}
+
+#[test]
+fn mixed_links_protect_both_keys_in_both_directions() -> Result<(), BuildError> {
+    let owner = id(9);
+    let key = Uuid::from_bytes([42; 16]);
+    let links = Member::favorites()?.through(Favorite::title()?);
+    let readers = Edition::favorites()?.through(Favorite::reader()?);
+    assert_eq!(
+        links.attach_by_keys(owner, key)?.statement()?.bindings(),
+        &[Some(b"9".to_vec()), Some(key.to_string().into_bytes())]
+    );
+    assert_eq!(
+        readers.detach_by_keys(key, owner)?.statement()?.bindings(),
+        &[Some(key.to_string().into_bytes()), Some(b"9".to_vec())]
+    );
+    assert!(matches!(
+        links
+            .update_link_by_keys(owner, key)?
+            .set(Favorite::edition()?, &key),
+        Err(BuildError::ProtectedColumn)
+    ));
+    assert!(matches!(
+        readers
+            .update_link_by_keys(key, owner)?
+            .set(Favorite::member()?, &owner),
+        Err(BuildError::ProtectedColumn)
+    ));
+    Ok(())
+}
+
+#[test]
+fn uuid_links_deduplicate_targets_and_require_every_match() -> Result<(), BuildError> {
+    let a = Uuid::from_bytes([0; 16]);
+    let b = Uuid::from_bytes([1; 16]);
+    let c = Uuid::from_bytes([2; 16]);
+    let editions = [Edition { id: a }, Edition { id: b }];
+    let rel = Edition::following()?.through(Related::target()?);
+    let page = PageLimit::new(3).unwrap();
+    let value = |key: Uuid| Some(key.to_string().into_bytes());
+    let load = |found: bool| {
+        rel.preload_many(
+            &editions,
+            Related::select(page).unwrap(),
+            Edition::select(page).unwrap(),
+            |sql, params, _| {
+                if sql.contains("related") {
+                    assert_eq!(params[0], a.to_string().as_bytes());
+                    assert_eq!(params[1], b.to_string().as_bytes());
+                    Ok::<_, ()>(vec![
+                        vec![value(b), value(c)],
+                        vec![value(a), value(c)],
+                        vec![value(a), value(c)],
+                    ])
+                } else {
+                    assert_eq!(params.len(), 2);
+                    assert_eq!(params[0], c.to_string().as_bytes());
+                    Ok(if found { vec![vec![value(c)]] } else { vec![] })
+                }
+            },
+        )
+    };
+    let links = load(true).unwrap();
+    let first = links.get(a).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, c);
+    assert_eq!(links.targets().len(), 1);
+    let second = links.get(b).unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, first[0].id);
+    assert!(matches!(
+        load(false),
+        Err(PreloadError::MissingParent { .. })
+    ));
+    Ok(())
 }

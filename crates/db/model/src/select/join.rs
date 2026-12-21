@@ -23,6 +23,7 @@ pub struct Join<L: Model, R: Model, Kind> {
     target: Table<R>,
     left_key: usize,
     right_key: usize,
+    uuid: bool,
     conditions: Vec<Predicate<R>>,
     orderings: Vec<(&'static str, Order)>,
     kind: PhantomData<Kind>,
@@ -59,13 +60,14 @@ impl<L: Model, R: Entity, Kind> Join<L, R, Kind> {
         if source.table.columns.len() + target.columns.len() > MAX_COLUMNS {
             return Err(BuildError::ColumnCount);
         }
-        let left_key = position(source.table.columns, keys.left.name)?;
-        let right_key = position(target.columns, keys.right.name)?;
+        let left_key = position(source.table.columns, keys.left)?;
+        let right_key = position(target.columns, keys.right)?;
         Ok(Self {
             source,
             target,
             left_key,
             right_key,
+            uuid: keys.uuid,
             conditions: vec![],
             orderings: vec![],
             kind: PhantomData,
@@ -162,7 +164,12 @@ impl<L: Model, R: Entity, Kind> Join<L, R, Kind> {
             return Ok((record, None));
         }
         let target = width + self.right_key;
-        if row.id(self.left_key)? != row.id(target)? {
+        let same = if self.uuid {
+            row.uuid(self.left_key)? == row.uuid(target)?
+        } else {
+            row.id(self.left_key)? == row.id(target)?
+        };
+        if !same {
             return Err(RowError::Invalid {
                 column: target,
                 code: FieldCode::InvalidValue,

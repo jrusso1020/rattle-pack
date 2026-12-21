@@ -4,8 +4,8 @@ use pack_db::postgres::{Error, PgTransaction};
 use pack_db::validate::inclusion;
 use pack_db::{
     associations, model, BuildError, ConstraintKind, Database, FieldError, Id, LikePattern, Order,
-    PageLimit, PlanError, Postgres, Predicate, Select, Session, Text, TransactionError, WriteError,
-    WriteSession,
+    PageLimit, PlanError, Postgres, Predicate, Select, Session, Text, Timestamp, TransactionError,
+    Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -27,6 +27,7 @@ model! {
         #[validate(inclusion(STATUSES))]
         pub status: Text(5),
         pub version: Id,
+        pub public_id: Uuid,
     }
 }
 
@@ -36,6 +37,7 @@ model! {
         pub version: Id,
         #[validate(inclusion(STATUSES))]
         pub status: Text(5),
+        pub occurred_at: Option<Timestamp>,
     }
 }
 
@@ -179,21 +181,33 @@ pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
         .collect())
 }
 
-fn ticket_by_id(project: Id, id: Id) -> ResultOf<Select<Ticket>> {
+#[derive(Clone, Copy)]
+pub enum TicketKey {
+    Internal(Id),
+    Public(Uuid),
+}
+
+fn ticket_lookup(project: Id, key: TicketKey) -> ResultOf<Select<Ticket>> {
     let mut query = Ticket::select(PageLimit::new(1).unwrap())?;
-    query
-        .eq(&Ticket::project()?, &project)?
-        .eq(&Ticket::id()?, &id)?;
+    query.eq(&Ticket::project()?, &project)?;
+    match key {
+        TicketKey::Internal(id) => query.eq(&Ticket::id()?, &id)?,
+        TicketKey::Public(uuid) => query.eq(&Ticket::public_id()?, &uuid)?,
+    };
     Ok(query)
 }
 
-pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
-    let query = ticket_by_id(project, id)?;
+pub fn find(repo: &Postgres<'_>, project: Id, key: TicketKey) -> ResultOf<Ticket> {
+    let query = ticket_lookup(project, key)?;
     let ticket = repo
         .optional(query)
         .map_err(|_| Problem::Storage)?
         .ok_or(Problem::Missing)?;
-    if ticket.id != id || ticket.project != project {
+    let matches = match key {
+        TicketKey::Internal(id) => ticket.id == id,
+        TicketKey::Public(uuid) => ticket.public_id == uuid,
+    };
+    if !matches || ticket.project != project {
         return Err(Problem::Storage);
     }
     Ok(ticket)
@@ -205,7 +219,10 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
         .set(Activity::version()?, &ticket.version)?
         .set(Activity::status()?, &ticket.status)?;
     let event = tx.insert(insert)?.ok_or(Problem::Storage)?;
-    if event.ticket != ticket.id || event.version != ticket.version || event.status != ticket.status
+    if event.occurred_at.is_none()
+        || event.ticket != ticket.id
+        || event.version != ticket.version
+        || event.status != ticket.status
     {
         return Err(Problem::Storage);
     }
@@ -248,7 +265,7 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
             .set(Ticket::status()?, &change.status)?;
         let Some(ticket) = tx.update(update)? else {
             let existing = tx
-                .exists(ticket_by_id(project, id)?)
+                .exists(ticket_lookup(project, TicketKey::Internal(id))?)
                 .map_err(|_| Problem::Storage)?;
             return Err(if !existing {
                 Problem::Missing
@@ -275,7 +292,7 @@ pub fn history(
 ) -> ResultOf<Vec<Activity>> {
     let (ticket, owner) = repo
         .pluck_one(
-            ticket_by_id(project, id)?,
+            ticket_lookup(project, TicketKey::Internal(id))?,
             (Ticket::id()?, Ticket::project()?),
         )
         .map_err(|_| Problem::Storage)?

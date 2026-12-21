@@ -12,3 +12,7 @@ docker exec "$client" /tmp/nested
 tracks=$(sql -Atc 'SELECT id, playlist_id, title FROM tracks ORDER BY id')
 [[ $tracks == $'1|2|Crescent\n2|1|Stars\n3|2|Sun\n4|1|Dusk\n5|3|Keep\n6||Archive' ]]
 echo 'Independent SQL confirmed three playlists, five linked tracks, one unlinked track and no discarded row.'
+[[ $(sql -Atc 'SELECT count(*) FROM albums') == 2 ]]
+[[ $(sql -Atc 'SELECT a.name,c.role FROM credits c LEFT JOIN albums a ON a.id=c.album_id
+  ORDER BY c.role') == $'Studio|Arranger\nLive|Drums\n|Guest\nStudio|Producer' ]]
+echo 'Independent SQL confirmed two albums, three linked credits and one unlinked guest after rollback.'

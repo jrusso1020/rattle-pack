@@ -1,6 +1,7 @@
 //! Run scripts/showcase upserts against a fresh disposable PostgreSQL.
 use pack_db::postgres::PgTransaction;
 use pack_db::schema::{BigInt, Change, Column, IndexPredicate, Kind, Table, Text as SqlText};
+use pack_db::validate::decimal;
 use pack_db::{
     count_rows, model, BuildError, Conflict, Creation, Database, Decimal, Id, Insert, Migration,
     Order, PageLimit, Postgres, PostgresSchema, Select, Session, Text, TransactionError,
@@ -16,6 +17,17 @@ model! {
         pub cents: i64,
         pub version: Id => "catalog_version",
         pub retired: Option<Id> => "retired_in",
+    }
+}
+
+model! {
+    pub struct SupplierRate("supplier_rates") {
+        pub id: Id,
+        pub supplier: Id => "supplier_id",
+        #[validate(decimal(18, 18))]
+        pub rate: Decimal,
+        #[validate(decimal(7, 4))]
+        pub discount: Option<Decimal>,
     }
 }
 
@@ -60,7 +72,28 @@ fn install(db: &Postgres<'_>) {
         )],
     )
     .unwrap();
-    db.migrate(&[migration, versions]).unwrap();
+    let rates = Table::new("supplier_rates")
+        .add("id", Kind::Identity)
+        .add("supplier_id", BigInt::new().positive())
+        .add("rate", Kind::Decimal)
+        .column(
+            Column::new(
+                "discount",
+                Kind::FixedDecimal {
+                    precision: 7,
+                    scale: 4,
+                },
+            )
+            .nullable(),
+        );
+    let add_rates = Migration::schema(
+        3,
+        "supplier_rates",
+        PostgresSchema,
+        &[Change::CreateTable(rates)],
+    )
+    .unwrap();
+    db.migrate(&[migration, versions, add_rates]).unwrap();
 }
 
 fn price(
@@ -571,6 +604,54 @@ fn versioned_quotes(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// Rates differ by two units in the eighteenth decimal place.
+fn supplier_rates(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let supplier = Id::new(1).unwrap();
+    let rate = SupplierRate::rate()?;
+    let low = rate.cast(b"0.923456789012345678").unwrap();
+    let high = rate.cast(b"0.923456789012345680").unwrap();
+    for value in [&low, &high] {
+        let insert = SupplierRate::insert()?
+            .set(SupplierRate::supplier()?, &supplier)?
+            .set(rate, value)?
+            .set_null(SupplierRate::discount()?)?;
+        let saved = db.insert(insert).unwrap().unwrap();
+        assert_eq!(saved.rate.as_str(), value.as_str());
+        assert!(saved.discount.is_none());
+    }
+    let two = PageLimit::new(2).unwrap();
+    let mut query = SupplierRate::select(two)?;
+    query.eq(&rate, &high)?;
+    let latest = db.optional(query).unwrap().unwrap();
+    assert!(SupplierRate::discount()?.cast(b"0.01001").is_err());
+    let edit = latest
+        .edit(SupplierRate::id()?)?
+        .set(rate, &rate.cast(b"0.92345678901234568").unwrap())?
+        .set(SupplierRate::discount()?, &Decimal::parse(b"0.01").unwrap())?;
+    assert!(!edit.changed(&rate));
+    let saved = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(saved.discount.unwrap().as_str(), "0.0100");
+    let mut report = SupplierRate::select(two)?.group_by(SupplierRate::supplier()?)?;
+    report.having(rate.avg().gt(&low))?;
+    let rows = db
+        .grouped(report, (rate.min(), rate.max(), rate.sum(), rate.avg()))
+        .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            supplier,
+            (
+                Some(low),
+                Some(high),
+                Decimal::parse(b"1.846913578024691358"),
+                Decimal::parse(b"0.923456789012345679")
+            )
+        )]
+    );
+    println!("Exact supplier rates survived insert, edit, filtering and grouped calculations.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
@@ -586,4 +667,5 @@ fn main() {
     cheapest_quotes(&db).unwrap();
     cheapest_by_archive(&db).unwrap();
     versioned_quotes(&db).unwrap();
+    supplier_rates(&db).unwrap();
 }

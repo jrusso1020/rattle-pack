@@ -3,7 +3,7 @@
 /// Declare a record and its ordered projection. Import this as `model!`.
 ///
 /// Declare the table name or a pair of schema and table names.
-/// Each field is an Id, bounded Text, i64 or bool. A literal after `=>`
+/// Each field is an Id, bounded Text, Decimal, Timestamp, Uuid, i64 or bool. A literal after `=>`
 /// overrides its column name. Text accepts an optional domain predicate.
 /// Apply `#[validate(rule)]` to a field for each additional rule. A rule
 /// accepts a reference to the present value and returns `Result<(), FieldCode>`.
@@ -163,36 +163,40 @@ macro_rules! declare_model {
         ::std::result::Result::<_, $crate::RowError>::Ok(value)
     }};
     (@parse $row:ident, $index:ident, Id) => { $row.id($index) };
+    (@parse $row:ident, $index:ident, Decimal) => { $row.decimal($index) };
+    (@parse $row:ident, $index:ident, Uuid) => { $row.uuid($index) };
+    (@parse $row:ident, $index:ident, Timestamp) => { $row.timestamp($index) };
     (@parse $row:ident, $index:ident, i64) => { $row.i64($index) };
     (@parse $row:ident, $index:ident, bool) => { $row.boolean($index) };
     (@parse $row:ident, $index:ident, Text($max:expr)) => { $row.text($index, $max) };
     (@parse $row:ident, $index:ident, $($other:tt)*) => {
-        compile_error!("expected Id, Text(max), Text(max, predicate), i64 or bool")
+        compile_error!("expected Id, Text(max), Text(max, predicate), Decimal, Timestamp, Uuid, i64 or bool")
     };
 }
 
 /// Declare both directions of a has_many or has_one relationship.
-/// Use a trailing `?` on the foreign field for `Option<Id>`. Aliases are preserved.
+/// Parent keys default to Id. Use `(id: Uuid)` for UUIDs and a trailing `?`
+/// on the foreign field for an optional link. Aliases are preserved.
 #[macro_export]
 macro_rules! declare_associations {
     ($(
-        $vis:vis $kind:ident $parent:ident :: $name:ident ($pk:ident)
+        $vis:vis $kind:ident $parent:ident :: $name:ident ($pk:ident $(: $key:ident)?)
             => $child:ident :: $owner:ident ($fk:ident $($optional:tt)?);
     )+) => {
         $(
             impl $parent {
                 $vis fn $name() -> ::std::result::Result<
-                    $crate::associations!(@relation $kind, Self, $child, $($optional)?),
+                    $crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?),
                     $crate::BuildError,
                 > {
-                    Ok(<$crate::associations!(@relation $kind, Self, $child, $($optional)?)>::new(
+                    Ok(<$crate::associations!(@relation $kind, Self, $child, $($key)?, $($optional)?)>::new(
                         |parent: &Self| parent.$pk, |child: &$child| child.$fk, $parent::$pk()?, $child::$fk()?,
                     ))
                 }
             }
             impl $child {
                 $vis fn $owner() -> ::std::result::Result<
-                    $crate::BelongsTo<Self, $parent, $crate::associations!(@key $($optional)?)>,
+                    $crate::BelongsTo<Self, $parent, $crate::associations!(@key $($key)?, $($optional)?)>,
                     $crate::BuildError,
                 > {
                     Ok($crate::BelongsTo::new(
@@ -202,12 +206,16 @@ macro_rules! declare_associations {
             }
         )+
     };
-    (@key) => { $crate::Id };
-    (@key ?) => { ::std::option::Option<$crate::Id> };
-    (@relation has_many, $p:ty, $c:ty, $($optional:tt)?) => {
-        $crate::HasMany<$p, $c, $crate::associations!(@key $($optional)?)>
+    (@key ,) => { $crate::Id };
+    (@key Id,) => { $crate::Id };
+    (@key Id, ?) => { ::std::option::Option<$crate::Id> };
+    (@key Uuid,) => { $crate::Uuid };
+    (@key Uuid, ?) => { ::std::option::Option<$crate::Uuid> };
+    (@key , ?) => { ::std::option::Option<$crate::Id> };
+    (@relation has_many, $p:ty, $c:ty, $($key:ident)?, $($optional:tt)?) => {
+        $crate::HasMany<$p, $c, $crate::associations!(@key $($key)?, $($optional)?)>
     };
-    (@relation has_one, $p:ty, $c:ty, $($optional:tt)?) => {
-        $crate::HasOne<$p, $c, $crate::associations!(@key $($optional)?)>
+    (@relation has_one, $p:ty, $c:ty, $($key:ident)?, $($optional:tt)?) => {
+        $crate::HasOne<$p, $c, $crate::associations!(@key $($key)?, $($optional)?)>
     };
 }
