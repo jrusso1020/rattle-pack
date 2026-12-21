@@ -1,8 +1,9 @@
 //! Run scripts/showcase upserts against a fresh disposable PostgreSQL.
 use pack_db::schema::{BigInt, Change, Column, IndexPredicate, Kind, Table, Text as SqlText};
 use pack_db::{
-    model, BuildError, Conflict, Creation, Database, Id, Insert, Migration, Postgres,
-    PostgresSchema, Session, Text, TransactionError, WriteError, WriteSession,
+    count_rows, model, BuildError, Conflict, Creation, Database, Decimal, Id, Insert, Migration,
+    Order, PageLimit, Postgres, PostgresSchema, Select, Session, Text, TransactionError,
+    WriteError, WriteSession,
 };
 
 model! {
@@ -263,11 +264,246 @@ fn concurrent_quote(db: &Postgres<'_>, supplier: Id, commit: bool) -> Result<(),
     Ok(())
 }
 
+fn catalog(supplier: Id) -> Result<Select<Price>, BuildError> {
+    let mut page = Price::select(PageLimit::new(2).unwrap())?;
+    page.eq(&Price::supplier()?, &supplier)?
+        .order_by(&Price::cents()?, Order::Asc)?
+        .order_by(&Price::id()?, Order::Asc)?;
+    Ok(page)
+}
+
+fn report(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let first = Id::new(1).unwrap();
+    let page = db
+        .pluck(
+            catalog(first)?,
+            (Price::sku()?, Price::cents()?, Price::retired()?.optional()),
+        )
+        .unwrap();
+    assert_eq!(
+        page,
+        [
+            (Text::parse(b"nut", 24).unwrap(), 50, None),
+            (Text::parse(b"bolt", 24).unwrap(), 80, Some(first)),
+        ]
+    );
+    assert_eq!(db.pick(catalog(first)?, Price::cents()?).unwrap(), Some(50));
+
+    let (subtotal, average) = db
+        .aggregate(
+            catalog(first)?,
+            (Price::cents()?.sum(), Price::cents()?.avg()),
+        )
+        .unwrap();
+    assert_eq!(subtotal, Some(130));
+    assert_eq!(average.unwrap().as_str(), "65.0000000000000000");
+
+    let totals = db
+        .aggregate_all(
+            catalog(first)?,
+            (
+                Price::cents()?.min(),
+                Price::cents()?.max(),
+                Price::cents()?.sum(),
+                Price::sku()?.count_distinct(),
+                Price::retired()?.count(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(totals, (Some(50), Some(125), Some(255), 2, 1));
+    let mut active = catalog(first)?;
+    active.is_null(&Price::retired()?)?;
+    assert_eq!(
+        db.aggregate_all(active, (Price::cents()?.sum(), Price::retired()?.max()))
+            .unwrap(),
+        (Some(175), None)
+    );
+    println!("The first two prices total 130 cents. All three total 255, including 80 archived.");
+
+    let other = Id::new(5).unwrap();
+    let mut tx = db.begin().unwrap();
+    for sku in ["large", "larger"] {
+        tx.insert(price(other, sku, sku, i64::MAX)?)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        tx.aggregate_all(catalog(other)?, Price::cents()?.sum())
+            .unwrap(),
+        Some(2 * i128::from(i64::MAX))
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.aggregate_all(
+            catalog(other)?,
+            (
+                Price::id()?.count(),
+                Price::cents()?.sum(),
+                Price::cents()?.avg()
+            )
+        )
+        .unwrap(),
+        (0, None, None)
+    );
+    println!("Two maximum bigint prices summed exactly inside a transaction. Rollback left an empty catalog.");
+    Ok(())
+}
+
+// The limit counts groups, even when a winning supplier has more prices than the limit.
+fn top_suppliers(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let first = Id::new(1).unwrap();
+    let second = Id::new(2).unwrap();
+    let two = PageLimit::new(2).unwrap();
+    let mut scope = Price::select(two)?;
+    scope.where_in(
+        &Price::supplier()?,
+        &[first, second, Id::new(3).unwrap(), Id::new(4).unwrap()],
+    )?;
+    let mut leaders = scope.group_by(Price::supplier()?)?;
+    leaders
+        .having(Price::cents()?.sum().gte(&200))?
+        .having(Price::cents()?.avg().gt(&Decimal::parse(b"84.5").unwrap()))?
+        .order_by(Price::cents()?.sum(), Order::Desc)?;
+    let rows = db
+        .grouped(leaders, (count_rows(), Price::cents()?.sum()))
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (first, (3, Some(255))),
+            (Id::new(4).unwrap(), (1, Some(250)))
+        ]
+    );
+
+    println!("The top two suppliers total 255 and 250 cents.");
+    Ok(())
+}
+
+fn archive_totals(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let first = Id::new(1).unwrap();
+    let mut scope = Price::select(PageLimit::new(2).unwrap())?;
+    scope.eq(&Price::supplier()?, &first)?;
+    let archives = scope.group_by(Price::retired()?.optional())?;
+    let rows = db
+        .grouped(
+            archives,
+            (
+                count_rows(),
+                Price::retired()?.count(),
+                Price::cents()?.sum(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        rows,
+        [(Some(first), (1, 1, Some(80))), (None, (2, 0, Some(175)))]
+    );
+    println!("Supplier 1 has two active prices and one archived price.");
+    Ok(())
+}
+
+fn tied_totals(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let first = Id::new(1).unwrap();
+    let second = Id::new(2).unwrap();
+    let two = PageLimit::new(2).unwrap();
+    let mut tx = db.begin().unwrap();
+    tx.insert(price(second, "nut", "added", 25)?)
+        .unwrap()
+        .unwrap();
+    let mut scope = Price::select(two)?;
+    scope
+        .where_in(&Price::supplier()?, &[first, second])?
+        .is_null(&Price::retired()?)?;
+    let mut groups = scope.group_by(Price::supplier()?)?;
+    groups
+        .having(count_rows().gte(&2))?
+        .order_by(Price::cents()?.sum(), Order::Desc)?;
+    let rows = tx.grouped(groups, Price::cents()?.sum()).unwrap();
+    assert_eq!(rows, [(first, Some(175)), (second, Some(175))]);
+    tx.rollback().unwrap();
+
+    println!("Equal active totals broke ties by supplier ID.");
+    Ok(())
+}
+
+fn repeated_quotes(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let prices = Price::select(PageLimit::new(2).unwrap())?;
+    let mut groups = prices.group_by((Price::supplier()?, Price::sku()?))?;
+    groups.having(count_rows().gt(&2))?;
+    assert!(db.grouped(groups, count_rows()).unwrap().is_empty());
+    println!("No supplier has three quotes for the same SKU.");
+    Ok(())
+}
+
+fn cheapest_quotes(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let two = PageLimit::new(2).unwrap();
+    let first = Id::new(1).unwrap();
+    let bolt = Text::parse(b"bolt", 24).unwrap();
+    let gear = Text::parse(b"gear", 24).unwrap();
+
+    let skus = db
+        .pluck(Price::select(two)?.distinct(), Price::sku()?)
+        .unwrap();
+    assert_eq!(skus, [bolt.clone(), gear.clone()]);
+
+    let mut quotes = Price::select(two)?;
+    quotes
+        .is_null(&Price::retired()?)?
+        .order_by(&Price::sku()?, Order::Asc)?
+        .order_by(&Price::cents()?, Order::Asc)?
+        .order_by(&Price::id()?, Order::Asc)?;
+    let cheapest = db
+        .pluck(
+            quotes.distinct_on(Price::sku()?)?,
+            (Price::sku()?, Price::supplier()?, Price::cents()?),
+        )
+        .unwrap();
+    assert_eq!(
+        cheapest,
+        [(bolt, first, 125), (gear, Id::new(3).unwrap(), 200)]
+    );
+    println!("The first page shows the best active price for bolt at 125 and gear at 200. The archived bolt quote was excluded.");
+
+    Ok(())
+}
+
+fn cheapest_by_archive(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let first = Id::new(1).unwrap();
+    let two = PageLimit::new(2).unwrap();
+    let mut tx = db.begin().unwrap();
+    let retired = tx
+        .pluck(Price::select(two)?.distinct(), Price::retired()?.optional())
+        .unwrap();
+    assert_eq!(retired, [Some(first), None]);
+    let mut quotes = Price::select(two)?;
+    quotes
+        .eq(&Price::supplier()?, &first)?
+        .order_by(&Price::retired()?, Order::Asc)?
+        .order_by(&Price::cents()?, Order::Asc)?
+        .order_by(&Price::id()?, Order::Asc)?;
+    let winners = tx
+        .pluck(
+            quotes.distinct_on(Price::retired()?.optional())?,
+            Price::cents()?,
+        )
+        .unwrap();
+    assert_eq!(winners, [80, 50]);
+    tx.rollback().unwrap();
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
     exercise(&db).unwrap();
     resolve_existing(&db).unwrap();
+    report(&db).unwrap();
     concurrent_quote(&db, Id::new(3).unwrap(), true).unwrap();
     concurrent_quote(&db, Id::new(4).unwrap(), false).unwrap();
+    top_suppliers(&db).unwrap();
+    archive_totals(&db).unwrap();
+    tied_totals(&db).unwrap();
+    repeated_quotes(&db).unwrap();
+    cheapest_quotes(&db).unwrap();
+    cheapest_by_archive(&db).unwrap();
 }

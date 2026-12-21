@@ -6,18 +6,91 @@ use super::write::{
     Lookup, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
 };
 use super::{
-    BelongsTo, Dialect, FetchError, ForeignKey, HasMany, HasOne, Loaded, LoadedParents,
-    LoadedThrough, Model, PageLimit, PreloadError, Query, RawRows, Select, Through,
+    Aggregates, BatchCursor, BelongsTo, CursorKey, Dialect, FetchError, Fields, ForeignKey,
+    GroupBy, GroupedRows, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit,
+    Pluck, PreloadError, Projection, Query, RawRows, ReadQuery, Select, Through,
 };
+
+fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
+    if rows.len() > 1 {
+        return Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: rows.len(),
+        });
+    }
+    Ok(rows.pop())
+}
 
 // Database borrows a connection factory. Session borrows one connection
 // mutably. Both must expose exactly the same generated read semantics.
 macro_rules! read_methods {
     ($($access:ident)?) => {
         /// Read records in the requested order and page.
-        fn all<M: Model>(&$($access)? self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>> {
+        fn all<Q: ReadQuery>(&$($access)? self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+            query.run(self.dialect(), |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Read one field or a tuple of fields per row, preserving the page and order.
+        fn pluck<M: Model, P: Projection<M, Fields>>(
+            &$($access)? self,
+            query: impl Into<Pluck<M>>,
+            fields: P,
+        ) -> Result<Vec<P::Output>, FetchError<Self::Error>> {
+            query.into().fetch(fields, self.dialect(), |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Like optional, read at most one match and reject duplicates even on a one-row page.
+        fn pluck_one<M: Model, P: Projection<M, Fields>>(
+            &$($access)? self,
+            mut query: Select<M>,
+            fields: P,
+        ) -> Result<Option<P::Output>, FetchError<Self::Error>> {
+            query.with_limit(PageLimit::new(2).unwrap());
+            unique(self.pluck(query, fields)?)
+        }
+
+        /// Read the first projection in an explicit order. Include a unique tie breaker.
+        fn pick<M: Model, P: Projection<M, Fields>>(
+            &$($access)? self,
+            query: Select<M>,
+            fields: P,
+        ) -> Result<Option<P::Output>, FetchError<Self::Error>> {
+            Ok(self.pluck(query.endpoint(false)?, fields)?.pop())
+        }
+
+        /// Calculate one or more aggregates over the ordered, limited page.
+        fn aggregate<M: Model, P: Projection<M, Aggregates>>(
+            &$($access)? self,
+            mut query: Select<M>,
+            fields: P,
+        ) -> Result<P::Output, FetchError<Self::Error>> {
             query.with_dialect(self.dialect());
-            query.fetch(|sql, params, max| self.select(sql, params, max))
+            query.fetch_aggregate(fields, true, |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Calculate over the entire filtered scope, ignoring ordering and the limit.
+        fn aggregate_all<M: Model, P: Projection<M, Aggregates>>(
+            &$($access)? self,
+            mut query: Select<M>,
+            fields: P,
+        ) -> Result<P::Output, FetchError<Self::Error>> {
+            query.with_dialect(self.dialect());
+            query.fetch_aggregate(fields, false, |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Return a bounded page of group keys and their calculated values.
+        fn grouped<M: Model, K: Projection<M, Fields>, A: Projection<M, Aggregates>>(
+            &$($access)? self,
+            query: GroupBy<M, K>,
+            measures: A,
+        ) -> Result<GroupedRows<K::Output, A::Output>, FetchError<Self::Error>> {
+            query.fetch(measures, self.dialect(), |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Fetch one page, advancing the cursor only after full validation.
+        /// None means the scan has ended. Later calls then perform no I/O.
+        fn next_batch<M: Model, K: CursorKey<M>>(&$($access)? self, cursor: &mut BatchCursor<M, K>) -> Result<Option<Vec<M>>, FetchError<Self::Error>> {
+            cursor.fetch(self.dialect(), |sql, params, max| self.select(sql, params, max))
         }
 
         /// Count rows in this page, preserving its limit.
@@ -297,14 +370,7 @@ pub trait Database {
         mut query: Select<M>,
     ) -> Result<Option<M>, FetchError<Self::Error>> {
         query.with_limit(PageLimit::new(2).unwrap());
-        let mut rows = self.all(query)?;
-        if rows.len() > 1 {
-            return Err(FetchError::TooManyRows {
-                limit: 1,
-                actual: rows.len(),
-            });
-        }
-        Ok(rows.pop())
+        unique(self.all(query)?)
     }
 
     /// Fetch at most one matching child and reject duplicate matches.
@@ -343,6 +409,18 @@ pub trait Database {
         relationship.preload(parent, query, |sql, params, max| {
             self.select(sql, params, max)
         })
+    }
+
+    /// Load children using an already verified parent key, e.g. from pluck_one.
+    /// The caller must check parent access. Each child key is still validated.
+    fn children_by_key<P: Model, C: Model, K: ForeignKey>(
+        &self,
+        relationship: &HasMany<P, C, K>,
+        key: super::Id,
+        mut query: Select<C>,
+    ) -> Result<Vec<C>, PreloadError<Self::Error>> {
+        query.with_dialect(self.dialect());
+        relationship.preload_key(key, query, |sql, params, max| self.select(sql, params, max))
     }
 
     /// Fetch one shared page of children grouped in input parent order.

@@ -12,4 +12,5 @@ docker exec "$client" /tmp/lending
 [[ $(sql -Atc 'SELECT member_id FROM cards') == 1 ]]
 [[ $(sql -Atc 'SELECT id, holder_id, version FROM books ORDER BY id') == $'1|1|1\n2||1' ]]
 [[ $(sql -Atc 'SELECT member_id, book_id FROM reading_list ORDER BY member_id') == $'1|2\n2|1' ]]
+[[ $(sql -Atc 'SELECT m.id,b.id FROM members m LEFT JOIN books b ON b.holder_id=m.id ORDER BY m.id,b.id') == $'1|1\n2|' ]]
 echo 'Independent SQL confirmed both members, one card, two list entries and two surviving books.'

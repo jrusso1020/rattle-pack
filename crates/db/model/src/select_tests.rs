@@ -60,6 +60,7 @@ fn has_many() -> HasMany<Project, Ticket> {
     HasMany::new(
         |parent| parent.0,
         |child| child.project,
+        Column::new("id").unwrap(),
         Column::new("project_id").unwrap(),
     )
 }
@@ -68,6 +69,7 @@ fn belongs_to() -> BelongsTo<Ticket, Project> {
     BelongsTo::new(
         |child| child.project,
         |parent| parent.0,
+        Column::new("project_id").unwrap(),
         Column::new("id").unwrap(),
     )
 }
@@ -595,4 +597,388 @@ fn summary_limits_use_the_final_slot_only_when_needed() -> Result<(), BuildError
         })
         .unwrap());
     Ok(())
+}
+
+fn ticket_key() -> Column<Ticket, Id> {
+    Column::mapped("number", "id")
+        .unwrap()
+        .read_with(|row: &Ticket| Some(&row.id))
+}
+
+#[test]
+fn keyset_pages_keep_scope_and_direction_and_reject_invalid_keys() {
+    let mut query = ticket_query(3);
+    query
+        .eq(&Column::new("project_id").unwrap(), &id(9))
+        .unwrap();
+    let page = query
+        .page_by(ticket_key(), Order::Desc, Some(id(40)))
+        .unwrap();
+    assert_eq!(
+        page.sql(),
+        r#"SELECT "id", "project_id" FROM "public"."tickets" WHERE "project_id" = $1 AND "id" < $2 ORDER BY "id" DESC LIMIT $3"#
+    );
+    assert_eq!(
+        page.bind_values(),
+        [b"9".to_vec(), b"40".to_vec(), b"3".to_vec()]
+    );
+    assert_eq!(
+        ticket_query(2)
+            .page_by(ticket_key().nullable(), Order::Asc, None)
+            .err(),
+        Some(BuildError::NullableCursor)
+    );
+    assert_eq!(
+        ticket_query(2)
+            .page_by(Column::new("absent").unwrap(), Order::Asc, None)
+            .err(),
+        Some(BuildError::UnknownColumn)
+    );
+    assert_eq!(
+        page.batches(ticket_key(), Order::Asc, None).err(),
+        Some(BuildError::CursorOrder)
+    );
+    assert_eq!(
+        ticket_query(2)
+            .batches(Column::new("id").unwrap(), Order::Asc, None)
+            .err(),
+        Some(BuildError::MissingReader)
+    );
+
+    let mut full = ticket_query(2);
+    full.where_in(&ticket_key(), &[id(5); 15]).unwrap();
+    assert_eq!(
+        full.batches(ticket_key(), Order::Asc, None).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut full = ticket_query(2);
+    for _ in 0..64 {
+        full.is_not_null(&ticket_key()).unwrap();
+    }
+    assert_eq!(
+        full.batches(ticket_key(), Order::Asc, None).err(),
+        Some(BuildError::TooManyFilters)
+    );
+}
+
+#[test]
+fn batches_resume_in_order_without_accumulating_predicates() {
+    let mut select = ticket_query(2);
+    select
+        .eq(&Column::new("project_id").unwrap(), &id(9))
+        .unwrap();
+    let mut cursor = select.batches(ticket_key(), Order::Asc, None).unwrap();
+    let mut calls = 0;
+    for (after, values) in [(None, vec![2, 4]), (Some(4), vec![6, 8]), (Some(8), vec![])] {
+        assert_eq!(cursor.last_seen(), after.map(id));
+        let page = cursor
+            .fetch(Dialect::Sqlite, |sql, args, cap| {
+                calls += 1;
+                assert_eq!(cap, 2);
+                if let Some(previous) = after {
+                    assert!(sql.ends_with(
+                        r#"WHERE "project_id" = ?1 AND "id" > ?2 ORDER BY "id" ASC LIMIT ?3"#
+                    ));
+                    assert_eq!(
+                        args,
+                        [b"9".as_slice(), previous.to_string().as_bytes(), b"2"]
+                    );
+                } else {
+                    assert!(sql.ends_with(r#"WHERE "project_id" = ?1 ORDER BY "id" ASC LIMIT ?2"#));
+                    assert_eq!(args, [b"9", b"2"]);
+                }
+                Ok::<_, ()>(
+                    values
+                        .iter()
+                        .map(|n| ticket_row(n.to_string().as_bytes(), b"9"))
+                        .collect(),
+                )
+            })
+            .unwrap();
+        assert_eq!(page.is_some(), !values.is_empty());
+    }
+    assert_eq!(calls, 3);
+    assert_eq!(cursor.last_seen(), Some(id(8)));
+    assert!(cursor
+        .fetch::<(), _>(Dialect::Sqlite, |_, _, _| panic!("already done"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn batches_advance_only_after_a_fully_valid_page() {
+    let mut cursor = ticket_query(2)
+        .batches(ticket_key(), Order::Desc, Some(id(8)))
+        .unwrap();
+    let read = |batch: &mut BatchCursor<Ticket>, rows: Result<RawRows, &'static str>| {
+        batch.fetch(Dialect::Postgres, |sql, args, _| {
+            assert!(sql.ends_with(r#"WHERE "id" < $1 ORDER BY "id" DESC LIMIT $2"#));
+            assert_eq!(args, [b"8", b"2"]);
+            rows
+        })
+    };
+    let row = |n| ticket_row(n, b"9");
+    assert_eq!(
+        read(&mut cursor, Err("offline")).err(),
+        Some(FetchError::Adapter("offline"))
+    );
+    assert!(matches!(
+        read(&mut cursor, Ok(vec![row(b"6"), row(b"x")])),
+        Err(FetchError::Decode { row: 1, .. })
+    ));
+    for (bad, at) in [
+        (vec![row(b"8")], 0),
+        (vec![row(b"6"), row(b"6")], 1),
+        (vec![row(b"6"), row(b"7")], 1),
+    ] {
+        assert_eq!(
+            read(&mut cursor, Ok(bad)).err(),
+            Some(FetchError::InvalidCursor { row: at })
+        );
+    }
+    assert_eq!(cursor.last_seen(), Some(id(8)));
+    assert_eq!(
+        read(&mut cursor, Ok(vec![row(b"5")])).unwrap().unwrap()[0].id,
+        id(5)
+    );
+    assert_eq!(cursor.last_seen(), Some(id(5)));
+    assert!(cursor
+        .fetch::<(), _>(Dialect::Postgres, |_, _, _| panic!("short page"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn batches_keep_the_boundary_filter_and_detect_an_absent_key() {
+    let mut scope = ticket_query(1);
+    scope.lt(&ticket_key(), &id(21)).unwrap();
+    let key = ticket_key().read_with(|_| None);
+    let mut cursor = scope.batches(key, Order::Asc, Some(id(9))).unwrap();
+    let result = cursor.fetch(Dialect::Postgres, |sql, args, _| {
+        assert!(sql.ends_with(r#"WHERE "id" < $1 AND "id" > $2 ORDER BY "id" ASC LIMIT $3"#));
+        assert_eq!(args, [b"21".as_slice(), b"9", b"1"]);
+        Ok::<_, ()>(vec![ticket_row(b"10", b"2")])
+    });
+    assert_eq!(result.err(), Some(FetchError::InvalidCursor { row: 0 }));
+    assert_eq!(cursor.last_seen(), Some(id(9)));
+}
+
+#[test]
+fn cursor_keeps_its_slot_through_many_pages_and_the_largest_identity() {
+    let mut scope = ticket_query(1);
+    scope
+        .where_in(&Column::new("project_id").unwrap(), &[id(2); 14])
+        .unwrap();
+    let mut cursor = scope
+        .batches(ticket_key(), Order::Asc, Some(id(1)))
+        .unwrap();
+    for n in (2..=70).chain(std::iter::once(i64::MAX)) {
+        let previous = cursor.last_seen().unwrap().get().to_string();
+        let batch = cursor
+            .fetch(Dialect::Postgres, |sql, args, cap| {
+                assert_eq!(cap, 1);
+                assert_eq!(args.len(), 16);
+                assert_eq!(args[14], previous.as_bytes());
+                assert!(sql.ends_with(r#"AND "id" > $15 ORDER BY "id" ASC LIMIT $16"#));
+                Ok::<_, ()>(vec![ticket_row(n.to_string().as_bytes(), b"2")])
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch[0].id, id(n));
+    }
+    let end = cursor
+        .fetch(Dialect::Postgres, |_, args, _| {
+            assert_eq!(args[14], i64::MAX.to_string().as_bytes());
+            Ok::<_, ()>(vec![])
+        })
+        .unwrap();
+    assert!(end.is_none());
+}
+
+#[test]
+fn projected_parent_keys_preserve_association_checks() {
+    let result = has_many().preload_key(id(7), ticket_query(5), |sql, values, cap| {
+        assert!(sql.ends_with(r#"WHERE "project_id" IN ($1) LIMIT $2"#));
+        assert_eq!(values, [b"7", b"5"]);
+        assert_eq!(cap, 5);
+        Ok::<_, ()>(vec![ticket_row(b"1", b"7"), ticket_row(b"2", b"8")])
+    });
+    assert!(matches!(
+        result,
+        Err(PreloadError::UnexpectedChild { row: 1 })
+    ));
+}
+
+fn ticket_project_key() -> Column<Ticket, Id> {
+    Column::mapped("project", "project_id")
+        .unwrap()
+        .read_with(|t: &Ticket| Some(&t.project))
+}
+
+#[test]
+fn tuple_page_keeps_scope_around_the_whole_continuation() {
+    let mut query = ticket_query(2);
+    query.gt(&ticket_key(), &id(1)).unwrap();
+    let query = query
+        .page_by(
+            (ticket_project_key(), ticket_key()),
+            (Order::Asc, Order::Desc),
+            Some((id(4), id(8))),
+        )
+        .unwrap();
+    let expected = concat!(
+        r#"SELECT "id", "project_id" FROM "public"."tickets" WHERE "id" > $1 "#,
+        r#"AND ("project_id" > $2 OR ("project_id" = $3 AND "id" < $4)) "#,
+        r#"ORDER BY "project_id" ASC, "id" DESC LIMIT $5"#
+    );
+    assert_eq!(query.sql(), expected);
+    assert_eq!(
+        query.bind_values(),
+        [b"1", b"4", b"4", b"8", b"2"].map(|v| v.to_vec())
+    );
+}
+
+#[test]
+fn tuple_range_checks_every_record_before_advancing() {
+    let start = (id(1), id(6));
+    let stop = (id(2), id(7));
+    let mut scan = ticket_query(2)
+        .batches_in(
+            (ticket_project_key(), ticket_key()),
+            (Order::Asc, Order::Desc),
+            start..=stop,
+            None,
+        )
+        .unwrap();
+    for (rows, index) in [
+        (vec![ticket_row(b"7", b"1")], 0),
+        (vec![ticket_row(b"6", b"1"), ticket_row(b"6", b"1")], 1),
+        (vec![ticket_row(b"5", b"1"), ticket_row(b"6", b"1")], 1),
+        (vec![ticket_row(b"6", b"1"), ticket_row(b"6", b"2")], 1),
+    ] {
+        let bad = scan.fetch(Dialect::Postgres, |_, _, _| Ok::<_, ()>(rows));
+        assert_eq!(bad.err(), Some(FetchError::InvalidCursor { row: index }));
+        assert_eq!(scan.last_seen(), None);
+    }
+    let page = scan
+        .fetch(Dialect::Postgres, |sql, params, _| {
+            let bounds = concat!(
+                r#"WHERE NOT (("project_id" < $1 OR ("project_id" = $2 AND "id" > $3))) "#,
+                r#"AND NOT (("project_id" > $4 OR ("project_id" = $5 AND "id" < $6))) "#
+            );
+            assert!(sql.contains(bounds), "{sql}");
+            assert_eq!(params, [b"1", b"1", b"6", b"2", b"2", b"7", b"2"]);
+            Ok::<_, ()>(vec![ticket_row(b"6", b"1"), ticket_row(b"5", b"1")])
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.len(), 2);
+    assert_eq!(scan.last_seen(), Some((id(1), id(5))));
+    let bad = scan.fetch(Dialect::Postgres, |_, _, _| {
+        Ok::<_, ()>(vec![ticket_row(b"5", b"1")])
+    });
+    assert_eq!(bad.err(), Some(FetchError::InvalidCursor { row: 0 }));
+    assert_eq!(scan.last_seen(), Some((id(1), id(5))));
+    let suffix = concat!(
+        r#"AND ("project_id" > $7 OR ("project_id" = $8 AND "id" < $9)) "#,
+        r#"ORDER BY "project_id" ASC, "id" DESC LIMIT $10"#,
+    );
+    scan.fetch(Dialect::Postgres, |sql, params, _| {
+        assert!(sql.ends_with(suffix));
+        assert_eq!(
+            params,
+            [b"1", b"1", b"6", b"2", b"2", b"7", b"1", b"1", b"5", b"2"]
+        );
+        Ok::<_, ()>(vec![ticket_row(b"9", b"2"), ticket_row(b"7", b"2")])
+    })
+    .unwrap();
+    assert_eq!(scan.last_seen(), Some(stop));
+}
+
+#[test]
+fn composite_key_setup_rejects_invalid_columns_and_reserves_capacity() {
+    let order = (Order::Asc, Order::Desc);
+    let missing = Column::<Ticket, Id>::new("project_id").unwrap();
+    for (key, error) in [
+        (ticket_key(), BuildError::CursorOrder),
+        (ticket_project_key().nullable(), BuildError::NullableCursor),
+        (Column::new("absent").unwrap(), BuildError::UnknownColumn),
+        (missing, BuildError::MissingReader),
+    ] {
+        let scan = ticket_query(1).batches((ticket_key(), key), order, None);
+        assert_eq!(scan.err(), Some(error));
+    }
+    let keys = || (ticket_project_key(), ticket_key());
+    let mut full = ticket_query(2);
+    full.where_in(&ticket_key(), &[id(1); 13]).unwrap();
+    assert_eq!(
+        full.batches(keys(), order, None).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut terms = ticket_query(2);
+    for _ in 0..62 {
+        terms.is_not_null(&ticket_key()).unwrap();
+    }
+    assert_eq!(
+        terms.batches(keys(), order, None).err(),
+        Some(BuildError::TooManyFilters)
+    );
+
+    // A two-sided range and the continuation require nine slots in total.
+    let interval = (id(1), id(9))..(id(4), id(3));
+    let mut over = ticket_query(2);
+    over.where_in(&ticket_key(), &[id(1); 7]).unwrap();
+    assert_eq!(
+        over.batches_in(keys(), order, interval.clone(), None).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let mut fits = ticket_query(1);
+    fits.where_in(&ticket_key(), &[id(4), id(5), id(6), id(7), id(8), id(9)])
+        .unwrap();
+    let mut scan = fits
+        .batches_in(keys(), order, interval, Some((id(2), id(10))))
+        .unwrap();
+    for n in (4..=9).rev() {
+        scan.fetch(Dialect::Sqlite, |sql, params, _| {
+            assert!(sql.ends_with("LIMIT ?16"));
+            assert_eq!(params.len(), 16);
+            assert_eq!(params[14], (n + 1).to_string().as_bytes());
+            Ok::<_, ()>(vec![ticket_row(n.to_string().as_bytes(), b"2")])
+        })
+        .unwrap();
+    }
+    assert_eq!(scan.last_seen(), Some((id(2), id(4))));
+}
+
+#[test]
+fn descending_scan_excludes_both_edges_and_rejects_out_of_range_rows() {
+    use std::ops::Bound::Excluded;
+    let mut scan = ticket_query(3)
+        .batches_in(
+            ticket_key(),
+            Order::Desc,
+            (Excluded(id(9)), Excluded(id(6))),
+            None,
+        )
+        .unwrap();
+    for bad in [b"9", b"6"] {
+        let result = scan.fetch(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![ticket_row(bad, b"1")])
+        });
+        assert_eq!(result.err(), Some(FetchError::InvalidCursor { row: 0 }));
+    }
+    let good = scan
+        .fetch(Dialect::Postgres, |sql, params, _| {
+            assert!(sql.contains(r#"WHERE "id" < $1 AND "id" > $2 ORDER BY "id" DESC LIMIT $3"#));
+            assert_eq!(params, [b"9", b"6", b"3"]);
+            Ok::<_, ()>(vec![ticket_row(b"8", b"1"), ticket_row(b"7", b"1")])
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(good.len(), 2);
+    assert_eq!(scan.last_seen(), Some(id(7)));
+    assert!(scan
+        .fetch::<(), _>(Dialect::Postgres, |_, _, _| panic!("short page"))
+        .unwrap()
+        .is_none());
 }

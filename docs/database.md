@@ -39,9 +39,191 @@ query.filter(focus)?;
 
 This reads as `(priority = high OR status = doing) AND NOT (status = done)`. Each `filter` intersects the entire expression with any cursor, search or association filters, regardless of when they were added. Always include the project scope for project-specific reads. The inbox intentionally spans projects.
 
-Use `eq`, `gt`, `is_in`, `is_null`, `is_not_null`, `like` or `ilike` on a column. Values are copied into bindings, so the predicate can outlive its inputs. Pass `scope.clone()` to reuse it in another query. A predicate cannot mix record types. Each query checks every referenced column against its projection and accepts up to 64 comparisons and 15 filter bindings across all groups. Adding an invalid group leaves the query unchanged.
+Use `eq`, `gt`, `lt`, `is_in`, `is_null`, `is_not_null`, `like` or `ilike` on a column. Values are copied into bindings, so the predicate can outlive its inputs. Pass `scope.clone()` to reuse it in another query. A predicate cannot mix record types. Each query checks every referenced column against its projection and accepts up to 64 comparisons and 15 filter bindings across all groups. Adding an invalid group leaves the query unchanged.
 
 SQL negation preserves unknown results. The [books example](../crates/db/examples/migrations.rs) uses `author.eq(&name).negate().or(author.is_null())?` to include books without an author. The negated equality alone excludes them.
+
+## Keyset pages and batch reads
+
+Use `page_by` for one response. The cursor is the last ID the caller has already seen. Pass `None` for the first page. For example, [Dispatch](../examples/dispatch/src/store.rs) loads tickets in ascending order and retains all project and search filters.
+
+```text
+let page = Ticket::select(limit)?.page_by(Ticket::id()?, Order::Asc, after)?;
+```
+
+Use `batches` for a longer scan. Run `scripts/showcase bulk` for the [inventory example](../crates/db/examples/bulk.rs). The page size bounds each read. The example visits 71 records in pages of 16, 16, 16, 16 and 7.
+
+```text
+let mut query = Stock::select(PageLimit::new(16).unwrap())?;
+query.eq(&Stock::depot()?, &depot)?;
+let mut scan = query.batches(Stock::id()?, Order::Asc, checkpoint)?;
+
+while let Some(rows) = db.next_batch(&mut scan)? {
+    process(rows)?;
+    save_checkpoint(scan.last_seen())?;
+}
+```
+
+- Start from an unordered selection. For a single field, use a non-null `Id` that is stable and unique within the scope. A revision number is unique only within its parent. Enforce uniqueness in the database. Equal keys split by a page boundary can skip rows.
+- The continuation is exclusive. Ascending pages use `>` and descending pages use `<`. To resume, rebuild the same selection, including its ownership filters, direction and key. Pass the saved ID as the third argument. Persist it only after successfully processing the entire page. For external effects, make processing safe to repeat if saving the checkpoint fails.
+- Each call reads at most one page. A short page ends the scan. An exact multiple needs one final empty read. Further calls after exhaustion execute no SQL. Dropping the cursor stops the scan. It holds the query and position in memory and requires no open server cursor.
+- Use `db.next_batch` for independent reads. Other transactions can change later results. For a consistent snapshot use `tx.next_batch` inside [Repeatable Read](#transaction-isolation). Keep that transaction short. Resuming on another connection starts a new snapshot.
+- Single-ID batch queries reserve one of 15 filter bindings and one of 64 comparisons for continuation. The key needs a reader, supplied by `model!`. Invalid input fails before I/O. A missing, repeated, out-of-range or out-of-order key in a returned page gives `FetchError::InvalidCursor { row }` with a zero-based position. Invalid pages, decoding failures and driver errors leave the cursor unchanged.
+
+### Composite cursors and worker ranges
+
+Suppose 71 parts belong to the same depot. A page ending after the first 16 cannot resume on the depot alone. Add the stock ID as a tie-breaker. This example sorts by depot ascending and ID descending. After `(2, 90)` it reads smaller IDs in depot 2, then every later depot.
+
+```rust
+pub mod audit {
+    use pack_db::{model, BuildError, Database, Id, Order, PageLimit, Postgres};
+
+    model! {
+        pub struct Stock("stock") {
+            pub id: Id,
+            pub depot: Id => "depot_id",
+        }
+    }
+
+    pub fn read(db: &Postgres<'_>, split: (Id, Id), checkpoint: Option<(Id, Id)>)
+        -> Result<(), BuildError>
+    {
+        let page = PageLimit::new(16).unwrap();
+        let keys = (Stock::depot()?, Stock::id()?);
+        let order = (Order::Asc, Order::Desc);
+        let mut scan = Stock::select(page)?.batches_in(keys, order, split.., checkpoint)?;
+        while let Some(rows) = db.next_batch(&mut scan).unwrap() {
+            // Process all rows successfully before saving this worker's checkpoint.
+            let last = rows.last().unwrap();
+            assert_eq!(scan.last_seen(), Some((last.depot, last.id)));
+        }
+        Ok(())
+    }
+}
+```
+
+- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
+- Use `batches_in` to divide a scan into `..split` and `split..`. Only the second worker owns the split. A range like `start..=end` includes both endpoints. Bounds follow the declared traversal order, so a descending field can start at a higher value. A checkpoint always excludes the last processed tuple. Reuse the same scope, range and ordering on restart. Keep authorization filters on the selection.
+- Each endpoint and each continuation costs `2n - 1` filter parameters and comparisons for `n` columns. A two-column range with both endpoints reserves nine of the 15 parameters including the continuation, leaving six for application filters. A batch reserves space even on the first read.
+- Run `scripts/showcase bulk` for [the full audit](../crates/db/examples/bulk.rs). It resumes within the first depot, then checks that two adjacent ranges cover the same 72 records in PostgreSQL order. The example collects IDs to verify the test. A worker can process a page at a time.
+
+## Projections and aggregates
+
+Use [Active Record style pluck](https://api.rubyonrails.org/classes/ActiveRecord/Calculations.html#method-i-pluck) to retrieve individual values. Like [Ecto select](https://hexdocs.pm/ecto/Ecto.Query.html#select/3), a tuple describes the shape of each result. Choose a single field or a tuple of two to six fields from one model. Nest tuples for larger selections, up to 64 columns. Each field keeps its mapped name, type and declared validation rules. Only selected fields are decoded.
+
+Run `scripts/showcase upserts` for the [supplier catalog](../crates/db/examples/upserts.rs). The first supplier has prices of 50, 80 and 125 cents. The 80-cent price is archived. This excerpt uses just the fields needed for a report.
+
+```rust
+pub mod report {
+    use pack_db::{model, BuildError, Database, Id, Order, PageLimit, Postgres, Select, Text};
+
+    model! {
+        pub struct Price("prices") {
+            pub id: Id,
+            pub supplier: Id => "supplier_id",
+            pub sku: Text(24),
+            pub cents: i64,
+            pub retired: Option<Id> => "retired_in",
+        }
+    }
+
+    fn catalog(supplier: Id) -> Result<Select<Price>, BuildError> {
+        let mut query = Price::select(PageLimit::new(2).unwrap())?;
+        query.eq(&Price::supplier()?, &supplier)?
+            .order_by(&Price::cents()?, Order::Asc)?
+            .order_by(&Price::id()?, Order::Asc)?;
+        Ok(query)
+    }
+
+    pub fn sample(db: &Postgres<'_>) -> Result<(), BuildError> {
+        let supplier = Id::new(1).unwrap();
+        let fields = (Price::sku()?, Price::cents()?, Price::retired()?.optional());
+        let rows: Vec<(Text, i64, Option<Id>)> = db.pluck(catalog(supplier)?, fields).unwrap();
+        assert_eq!(rows.len(), 2);
+        let subtotal = db.aggregate(catalog(supplier)?, Price::cents()?.sum()).unwrap();
+        let summary = (Price::cents()?.sum(), Price::retired()?.count());
+        let (total, archived) = db.aggregate_all(catalog(supplier)?, summary).unwrap();
+        assert_eq!((subtotal, total, archived), (Some(130), Some(255), 1));
+        Ok(())
+    }
+}
+```
+
+- `pluck` keeps the scope, order and page size. Use `.optional()` on a nullable field to receive `Option<T>`. Either kind of nullability mismatch gives `FetchError::Build(BuildError::ProjectionNullability { .. })` before execution.
+- `pick` reads the first match in explicit order. `pluck_one` checks uniqueness by requesting up to two rows, even on a one-row page. For a single nullable field, `None` means no match and `Some(None)` means a matching SQL NULL. [Notes](../examples/notes/src/model.rs) checks the projected ID before returning the body. [Dispatch](../examples/dispatch/src/store.rs) verifies the ticket and project before passing the ticket ID to `children_by_key`. That method checks the returned children's keys. The application owns the parent access check.
+- `aggregate` uses the ordered, limited input as a subquery, following [Ecto Repo.aggregate](https://hexdocs.pm/ecto/Ecto.Repo.html#aggregate/3). Supply a unique final ordering term for deterministic page membership. `aggregate_all` drops ordering and the limit. Both keep every predicate, including a cursor. A tuple of calculations uses one statement. Separate calls may observe different snapshots.
+- Use these methods on `Database` or on an open `Session`. Match query errors in services. The runnable examples use assertions and unwrap to fail on unexpected responses.
+
+| Expression | Output | Empty or all NULL |
+| --- | --- | --- |
+| `column.count()`, `column.count_distinct()` | `u64` counting present values or distinct present values | `0` |
+| `column.min()`, `column.max()` | `Option<T>` for `Id`, `Text` or `i64` | `None` |
+| `integer.sum()` | `Option<i128>` with checked decoding | `None` |
+| `integer.avg()` | `Option<Decimal>` with the server's text and scale available through `as_str()` | `None` |
+
+[PostgreSQL](https://www.postgresql.org/docs/16/functions-aggregate.html) skips NULL values in these calculations. Text ordering follows database collation. `Decimal` preserves the server's rounded result, including trailing zeros. Its equality compares the representation. For a count including rows with missing values use `db.count` or `db.count_all`.
+
+## Grouped reports
+
+Use `group_by` to calculate totals for each supplier in a single query. Each result pairs a key with one calculation or a tuple of calculations. This follows [Ecto grouping](https://hexdocs.pm/ecto/Ecto.Query.html#group_by/3) and the [Active Record distinction between WHERE and HAVING](https://guides.rubyonrails.org/active_record_querying.html#having-conditions).
+
+Here are the two largest qualifying suppliers from the [catalog above](#projections-and-aggregates), including historical prices. These functions use the same `Price` model. Run `scripts/showcase upserts` for the complete [executable example](../crates/db/examples/upserts.rs).
+
+```rust
+pub mod reports {
+    use super::report::Price;
+    use pack_db::{count_rows, BuildError, Database, Id, Order, PageLimit, Postgres};
+
+    pub fn leaders(db: &Postgres<'_>) -> Result<(), BuildError> {
+        let prices = Price::select(PageLimit::new(2).unwrap())?;
+        let mut groups = prices.group_by(Price::supplier()?)?;
+        groups.having(Price::cents()?.sum().gte(&200))?
+            .order_by(Price::cents()?.sum(), Order::Desc)?;
+
+        let metrics = (count_rows(), Price::cents()?.sum());
+        let rows = db.grouped(groups, metrics).unwrap();
+        assert_eq!(rows[0], (Id::new(1).unwrap(), (3, Some(255))));
+        assert_eq!(rows[1], (Id::new(4).unwrap(), (1, Some(250))));
+        Ok(())
+    }
+}
+```
+
+The first supplier contributes three prices even with a two-group limit. To report active prices only, call `prices.is_null(&Price::retired()?)?` on a mutable selection **before** grouping.
+
+- `group_by` accepts a projected field or tuple, including nullable keys with `.optional()`. Missing values form a single group for each combination of the other keys. An empty selection yields no groups.
+- `count_rows()` counts all rows. `Price::retired()?.count()` counts only rows with a retirement ID. For supplier 1, the group keyed by `None` has two rows, zero retirement IDs and a total of 175 cents.
+- Each `having` adds an AND condition. Use `eq`, `gt`, `gte`, `lt` or `lte` on an aggregate. Supply a reference to the underlying result type, for example a `u64` count within signed bigint range, an `i128` sum, or `Decimal::parse(b"84.5").unwrap()` for an average. A NULL aggregate fails these comparisons. Thresholds use bound parameters after the original filters. Together they can use 15 bindings, reserving one for the limit.
+- Order the selection by grouping keys only. Use the grouped query to append aggregate ordering. Unspecified keys break ties in ascending order. PostgreSQL applies the page limit last. All filters, including a cursor, still restrict input rows. A row cursor can split a group.
+- Keys and calculations together may return up to 64 fields. Repeated grouping keys and invalid orderings fail before the driver runs. The query and its typed results work on both `Database` and `Session`.
+
+## Distinct values and first matches
+
+Use `distinct` to return each projected value or tuple once. To choose a particular row per key, use [PostgreSQL DISTINCT ON](https://www.postgresql.org/docs/16/sql-select.html#SQL-DISTINCT). Apply either modifier after setting filters and ordering. Pass the resulting `Pluck` to `db.pluck` or `tx.pluck`. The query limit applies after deduplication.
+
+```rust
+pub fn best_prices(db: &pack_db::Postgres<'_>) -> Result<(), pack_db::BuildError> {
+    use report::Price;
+    use pack_db::{Database, Order, PageLimit, Text};
+
+    let two = PageLimit::new(2).unwrap();
+    let skus: Vec<Text> = db.pluck(Price::select(two)?.distinct(), Price::sku()?).unwrap();
+    assert_eq!(skus.len(), 2);
+
+    let mut active = Price::select(two)?;
+    active.is_null(&Price::retired()?)?
+        .order_by(&Price::sku()?, Order::Asc)?
+        .order_by(&Price::cents()?, Order::Asc)?
+        .order_by(&Price::id()?, Order::Asc)?;
+    let fields = (Price::sku()?, Price::supplier()?, Price::cents()?);
+    let rows = db.pluck(active.distinct_on(Price::sku()?)?, fields).unwrap();
+    assert_eq!(rows[0].2, 125);
+    assert_eq!(rows[1].2, 200);
+    Ok(())
+}
+```
+
+Ordinary `distinct` requires that ordered fields appear in the projection. Unordered projected fields complete the ordering in ascending order. With `distinct_on`, start the ordering with every key in declaration order, then add at least one other column to select a winner. Finish with a unique tie breaker such as the primary key. The builder checks the prefix and presence of a precedence column. Only the application knows which combinations are unique. The key may be absent from the returned fields. The example picks the cheapest active quote for each SKU and excludes the archived 80-cent bolt.
 
 ## Counts and single records
 
@@ -109,6 +291,52 @@ Use `Database` for a single write. For a note and its revision, use `db.transact
 - `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
+
+## Association joins
+
+Use a join to read pairs of records in one SQL statement. Both `db.all` and `tx.all` accept the resulting query. Start with a selection on the left model and follow one declared relationship.
+
+| Method | Row type | When a row has no match |
+| --- | --- | --- |
+| `inner_join` | `(Book, Member)` | Skip the unborrowed book |
+| `left_join` | `(Member, Option<Book>)` | Return the member once with `None` |
+
+```rust
+pub mod loans {
+    use pack_db::{associations, model, BuildError, Database, Id, Order, PageLimit, Postgres, Text};
+
+    model! { pub struct Member("members") { pub id: Id, pub name: Text(32) } }
+    model! {
+        pub struct Book("books") {
+            pub id: Id,
+            pub title: Text(64),
+            pub holder: Option<Id> => "holder_id",
+        }
+    }
+    associations! { pub has_many Member::books(id) => Book::borrower(holder?); }
+
+    pub fn sample(db: &Postgres<'_>, member: Id, title: &Text) -> Result<(), BuildError> {
+        let page = PageLimit::new(10).unwrap();
+        let mut reader = Member::select(page)?;
+        reader.eq(&Member::id()?, &member)?;
+        let mut loans = reader.left_join(Member::books()?)?;
+        loans.on(Book::title()?.eq(title))?.order_by(&Book::id()?, Order::Asc)?;
+        let matches: Vec<(Member, Option<Book>)> = db.all(loans).unwrap();
+
+        let mut shelf = Book::select(page)?;
+        shelf.order_by(&Book::id()?, Order::Asc)?;
+        let borrowed: Vec<(Book, Member)> = db.all(shelf.inner_join(Book::borrower()?)?).unwrap();
+        assert!(matches.len() <= 10 && borrowed.len() <= 10);
+        Ok(())
+    }
+}
+```
+
+The left filter selects the member in WHERE. The right predicate in `on` restricts which books match. A member without that title still appears. A missing member produces an empty vector. [Notes](../examples/notes/src/model.rs) uses that distinction for revision history. [Dispatch](../examples/dispatch/src/store.rs) uses an inner join for the required project on each ticket.
+
+A page counts **joined rows**. A member with three matching books takes three slots and can span the page boundary. To page by member ID, page the members first and use `children_many` with a separate child budget. To keep one copy of each borrower, use `parents`. Enforce a `has_one` key with a unique constraint. A join returns every match.
+
+Both models use their full declared projections. Fixed aliases distinguish repeated column names and self joins. Order the left side before joining and append right-side ordering on the join. Both sides share 64 columns, 64 predicate terms, 15 filter parameters plus the limit, and eight orderings. Run `scripts/showcase lending` for [the complete program](../crates/db/examples/lending.rs).
 
 ## Bulk writes
 

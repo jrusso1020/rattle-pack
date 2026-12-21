@@ -10,6 +10,7 @@ enum Operator {
     ILike,
     Equal,
     Greater,
+    Less,
     IsNull,
     IsNotNull,
     In,
@@ -79,6 +80,10 @@ impl<M: Model, T: BindValue> Column<M, T> {
 
     pub fn gt(&self, value: &T) -> Predicate<M> {
         self.test(Operator::Greater, vec![value.to_bind_bytes()])
+    }
+
+    pub fn lt(&self, value: &T) -> Predicate<M> {
+        self.test(Operator::Less, vec![value.to_bind_bytes()])
     }
 
     pub fn is_in(&self, values: &[T]) -> Result<Predicate<M>, BuildError> {
@@ -152,7 +157,17 @@ impl<M: Model> Predicate<M> {
     }
 
     pub(super) fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8) {
-        self.expr.render(sql, sqlite, number);
+        self.render_qualified(sql, sqlite, number, b"");
+    }
+
+    pub(super) fn render_qualified(
+        &self,
+        sql: &mut Vec<u8>,
+        sqlite: bool,
+        number: &mut u8,
+        prefix: &'static [u8],
+    ) {
+        self.expr.render(sql, sqlite, number, prefix);
     }
 }
 
@@ -165,25 +180,26 @@ impl Expression {
         }
     }
 
-    fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8) {
+    fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8, prefix: &'static [u8]) {
         match self {
             Self::And(pair) | Self::Or(pair) => {
                 sql.push(b'(');
-                pair.0.render(sql, sqlite, number);
+                pair.0.render(sql, sqlite, number, prefix);
                 sql.extend_from_slice(if matches!(self, Self::And(_)) {
                     b" AND "
                 } else {
                     b" OR "
                 });
-                pair.1.render(sql, sqlite, number);
+                pair.1.render(sql, sqlite, number, prefix);
                 sql.push(b')');
             }
             Self::Not(expr) => {
                 sql.extend_from_slice(b"NOT (");
-                expr.render(sql, sqlite, number);
+                expr.render(sql, sqlite, number, prefix);
                 sql.push(b')');
             }
             Self::Test { column, op, slots } => {
+                sql.extend_from_slice(prefix);
                 quoted(sql, column);
                 sql.extend_from_slice(match op {
                     Operator::Like => b" LIKE ",
@@ -192,6 +208,7 @@ impl Expression {
                     Operator::IsNull => b" IS NULL",
                     Operator::IsNotNull => b" IS NOT NULL",
                     Operator::Greater => b" > ",
+                    Operator::Less => b" < ",
                     Operator::In => b" IN (",
                 });
                 for slot in 0..*slots {

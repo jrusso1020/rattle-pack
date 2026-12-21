@@ -74,6 +74,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
+| Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
 | Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
 | Reuse a row or create it by unique key | `find_or_create`, `create_or_find`, `Creation` | [Concurrent writers](../../docs/database.md#find-or-create) |
@@ -82,7 +83,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
-| Load related records | `associations!`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
+| Read pairs in one statement | `inner_join`, `left_join`, `on` | [Association joins](../../docs/database.md#association-joins) |
 | Recover a rejected group inside a transaction | `tx.savepoint`, `SavepointSession`, `SavepointError` | [Booking fallback](../../docs/database.md#savepoints) |
 | Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
 | Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
@@ -110,6 +111,12 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | Operation | Semantics |
 | --- | --- |
 | `db.all(select)` | A bounded page on a new read-only connection |
+| `db.next_batch(&mut scan)`, `tx.next_batch(&mut scan)` | Fetch one page and advance its [cursor](../../docs/database.md#keyset-pages-and-batch-reads) after successful decoding |
+| `db.pluck(select, fields)`, `db.pick(select, fields)` | [Select specific fields](../../docs/database.md#projections-and-aggregates) for a page or its first ordered row |
+| `db.pluck_one(select, fields)` | Read an optional projection and reject duplicates |
+| `db.aggregate(select, expressions)`, `db.aggregate_all(select, expressions)` | Calculate counts, extrema, sums or averages for the page or filtered scope |
+| `db.grouped(select.group_by(keys)?, measures)` | [Per-key calculations](../../docs/database.md#grouped-reports) with bound HAVING conditions |
+| `db.pluck(select.distinct(), fields)`, `db.pluck(select.distinct_on(keys)?, fields)` | [Unique values or the first ordered row per key](../../docs/database.md#distinct-values-and-first-matches) |
 | `db.count(select)`, `db.count_all(select)` | Count the page or every matching row |
 | `db.exists(select)` | Test for a match without loading a record |
 | `db.first(select)`, `db.last(select)` | [Ordered endpoints](../../docs/database.md#counts-and-single-records) across the entire filtered range |
@@ -125,7 +132,7 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 
-Use `tx.count`, `tx.count_all`, `tx.exists`, `tx.first` and `tx.last` inside a transaction with `Session` in scope. Custom session implementations now provide `dialect` and `select` for generated reads. Exhaustive `FetchError` matches should handle `MissingOrder` and `MissingScalar`.
+Import `Session` for projected, grouped, distinct and aggregate reads inside a transaction. Custom session implementations provide `dialect` and `select` for generated reads. Any driver overriding `pluck` should accept `impl Into<Pluck<M>>` for its query parameter or inherit the provided implementation. Exhaustive `FetchError` matches should handle `Build`, `MissingOrder`, `MissingScalar` and `InvalidCursor`. Exhaustive `BuildError` matches need `ProjectionNullability`, `NullableCursor`, `CursorOrder`, `UngroupedOrder`, `DistinctOrder` and `UnsupportedDialect`.
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 

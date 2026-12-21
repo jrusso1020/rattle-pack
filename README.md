@@ -55,9 +55,9 @@ Add [pack_db](crates/db) as the only database dependency. Declare [a typed model
 | --- | --- |
 | [Validate a loan form](crates/db/examples/models.rs) offline | `cargo run --offline --example models` |
 | [Upgrade a schema](docs/database.md#schema-migrations) and recover from failed DDL | `scripts/showcase migrations` |
-| [Load related records](crates/db/examples/lending.rs) and reject a stale deletion | `scripts/showcase lending` |
-| [Import inventory](crates/db/examples/bulk.rs) and change every matching row in a depot | `scripts/showcase bulk` |
-| [Update prices or find an existing quote](crates/db/examples/upserts.rs) under contention | `scripts/showcase upserts` |
+| [Join related records](crates/db/examples/lending.rs) and reject a stale deletion | `scripts/showcase lending` |
+| [Import and audit inventory](crates/db/examples/bulk.rs) in resumable batches | `scripts/showcase bulk` |
+| [Update prices under contention](crates/db/examples/upserts.rs) and [rank suppliers or pick the cheapest quote per SKU](docs/database.md#grouped-reports) | `scripts/showcase upserts` |
 | [Recover from a booking conflict](crates/db/examples/constraints.rs) with a savepoint | `scripts/showcase constraints` |
 | [Claim jobs from competing workers](crates/db/examples/locks.rs) with row locks and timeouts | `scripts/showcase locks` |
 | [Keep a responder on call](crates/db/examples/isolation.rs) when two people try to sign off at once | `scripts/showcase isolation` |

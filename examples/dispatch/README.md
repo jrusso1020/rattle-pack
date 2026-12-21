@@ -58,7 +58,9 @@ The first move takes ticket 1 from version 2 to version 3. The repeated edit ret
 
 Append `-- TEXT` to either command to search titles. For instance, `board doing high -- north` finds the seeded “North” ticket with `GET /projects/1/tickets?status=doing&priority=high&q=north`. A [typed substring filter](../../docs/database.md#text-search) ignores case and treats percent signs and underscores literally. The query parameter `q` accepts 1–128 printable ASCII bytes after URL decoding and rejects all-space values. Encode a literal percent sign as `%25` in a URL.
 
-`inbox high` calls `GET /tickets?priority=high`. It loads up to ten tickets, collects distinct project IDs and uses one `BelongsTo` query to fetch the projects. Each JSON item contains a `ticket` and a `project`. An empty page needs no project query. The inbox deliberately spans all projects in this single-user sandbox. Reads use separate snapshots.
+`inbox high` calls `GET /tickets?priority=high`. The [inbox query](src/store.rs) follows `Ticket::owner()?` with an [inner join](../../docs/database.md#association-joins). Each ticket has one required project, so a page of up to ten pairs keeps the ticket cursor and ordering. Each JSON item contains a `ticket` and a `project` read in the same PostgreSQL snapshot. This single-user inbox spans all projects.
+
+`history 1` uses [a typed projection](../../docs/database.md#projections-and-aggregates) to look up the ticket and project IDs together. A ticket belonging to a different project returns 404. With the verified ticket ID, `children_by_key` loads the activity page and checks every event belongs to that ticket.
 
 ## Trace the write
 

@@ -57,9 +57,9 @@ fn read_revisions(
     repo: &mut &Postgres<'_>,
 ) -> Result<Option<Response>, StorageError> {
     if let Some(id) = param(params, b"id").and_then(Id::parse) {
-        if let Some(note) = Note::find(repo, id)? {
+        if let Some(history) = Note::history(repo, id)? {
             let mut body = Vec::new();
-            for entry in note.history(repo)? {
+            for entry in history {
                 body.extend_from_slice(entry.version.get().to_string().as_bytes());
                 body.push(b' ');
                 body.extend_from_slice(entry.body.as_bytes());
@@ -77,8 +77,8 @@ fn read_note(
     repo: &mut &Postgres<'_>,
 ) -> Result<Option<Response>, StorageError> {
     if let Some(id) = param(params, b"id").and_then(Id::parse) {
-        if let Some(note) = Note::find(repo, id)? {
-            return Ok(Some(Response::new(Status::Ok, note.body.into_bytes())));
+        if let Some(body) = Note::read_body(repo, id)? {
+            return Ok(Some(Response::new(Status::Ok, body.into_bytes())));
         }
     }
     Ok(None)

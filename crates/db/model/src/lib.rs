@@ -24,11 +24,13 @@ pub use write::{
 };
 
 pub use association::{
-    BelongsTo, ForeignKey, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, PreloadError,
-    Through,
+    BelongsTo, ForeignKey, HasMany, HasOne, JoinKeys, Loaded, LoadedParents, LoadedThrough,
+    PreloadError, Through,
 };
 pub use select::{
-    BindValue, BuildError, Column, Dialect, LikePattern, Order, Predicate, Select, Table,
+    count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
+    Decimal, Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, Left, LikePattern,
+    OptionalColumn, Order, Pluck, Predicate, Projection, ReadQuery, Select, Table,
 };
 
 use std::marker::PhantomData;
@@ -213,8 +215,13 @@ pub type RawRows = Vec<RawRow>;
 /// Failure while executing and decoding a typed query.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FetchError<E> {
+    Build(BuildError),
     /// A first or last lookup requires an explicit ordering.
     MissingOrder,
+    /// A batch key was absent, repeated, out of range or out of order. The position is zero-based.
+    InvalidCursor {
+        row: usize,
+    },
     /// A scalar SELECT returned no row, even though it must always return one.
     MissingScalar,
     Adapter(E),
@@ -344,6 +351,19 @@ fn fetch_rows<'sql, M: Model, E, F>(
 where
     F: FnOnce(&'sql str, &[&[u8]], usize) -> Result<RawRows, E>,
 {
+    fetch_decoded(sql, bindings, limit, execute, M::from_row)
+}
+
+fn fetch_decoded<'sql, T, E, F>(
+    sql: &'sql str,
+    bindings: Vec<Vec<u8>>,
+    limit: u16,
+    execute: F,
+    decode: impl Fn(&[Option<Vec<u8>>]) -> Result<T, RowError>,
+) -> Result<Vec<T>, FetchError<E>>
+where
+    F: FnOnce(&'sql str, &[&[u8]], usize) -> Result<RawRows, E>,
+{
     let mut params = Vec::with_capacity(bindings.len());
     for value in &bindings {
         params.push(value.as_slice());
@@ -357,7 +377,7 @@ where
     }
     let mut decoded = Vec::with_capacity(returned.len());
     for (row, fields) in returned.iter().enumerate() {
-        decoded.push(M::from_row(fields).map_err(|error| FetchError::Decode { row, error })?);
+        decoded.push(decode(fields).map_err(|error| FetchError::Decode { row, error })?);
     }
     Ok(decoded)
 }

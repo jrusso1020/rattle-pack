@@ -16,7 +16,7 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 ## Local development
 
-Notes and Dispatch use one database dependency for typed models, [associations and writes](database.md#typed-writes-and-associations), [schema definitions and versioned migrations](database.md#schema-migrations).
+Notes and Dispatch use one database dependency for typed models, [associations and writes](database.md#typed-writes-and-associations), [typed joins](database.md#association-joins), [schema definitions and versioned migrations](database.md#schema-migrations).
 
 Use the [example index](../README.md#building-a-database-backed-service) to run a single scenario, from a [loan form](../crates/db/examples/models.rs) with reusable [field rules](database.md#field-rules) to [concurrent schedule changes](../crates/db/examples/isolation.rs) under three [isolation levels](database.md#transaction-isolation).
 
@@ -26,7 +26,7 @@ The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Read bounded batches by a stable key and resume without losing query filters or repeating records. |
+| P1 | Extend [the data layer](database.md) | Load filtered, nested [associations](database.md#typed-writes-and-associations). Verify empty groups, relationship scope, ordering and bounded query counts across parents, children and grandchildren. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

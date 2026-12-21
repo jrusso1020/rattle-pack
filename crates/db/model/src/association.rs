@@ -55,6 +55,7 @@ impl ForeignKey for Option<Id> {
 pub struct HasMany<P: Model, C: Model, K: ForeignKey = Id> {
     parent_key: fn(&P) -> Id,
     child_key: fn(&C) -> K,
+    parent_column: Column<P, Id>,
     foreign_column: Column<C, Id>,
 }
 
@@ -62,11 +63,13 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     pub fn new(
         parent_key: fn(&P) -> Id,
         child_key: fn(&C) -> K,
+        parent_column: Column<P, Id>,
         foreign_column: Column<C, Id>,
     ) -> Self {
         Self {
             parent_key,
             child_key,
+            parent_column,
             foreign_column,
         }
     }
@@ -81,7 +84,19 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        let mut groups = self.preload_many(std::slice::from_ref(parent), query, execute)?;
+        self.preload_key((self.parent_key)(parent), query, execute)
+    }
+
+    pub(super) fn preload_key<E, F>(
+        &self,
+        id: Id,
+        query: Select<C>,
+        execute: F,
+    ) -> Result<Vec<C>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let mut groups = self.preload_keys(std::iter::once(id), query, execute)?;
         Ok(groups.pop().expect("one group for one parent").rows)
     }
 
@@ -92,13 +107,25 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     pub fn preload_many<E, F>(
         &self,
         parents: &[P],
+        query: Select<C>,
+        execute: F,
+    ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.preload_keys(parents.iter().map(self.parent_key), query, execute)
+    }
+
+    fn preload_keys<E, F>(
+        &self,
+        parents: impl ExactSizeIterator<Item = Id>,
         mut query: Select<C>,
         execute: F,
     ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        if parents.is_empty() {
+        if parents.len() == 0 {
             return Ok(Vec::new());
         }
         if parents.len() > MAX_FILTER_BINDINGS {
@@ -109,8 +136,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let mut ids = Vec::with_capacity(parents.len());
         let mut keys = Vec::with_capacity(parents.len());
         let mut groups = Vec::with_capacity(parents.len());
-        for (index, parent) in parents.iter().enumerate() {
-            let id = (self.parent_key)(parent);
+        for (index, id) in parents.enumerate() {
             if verified::parent_index(&keys, id.get()).is_some() {
                 return Err(PreloadError::DuplicateRequestedParent { index });
             }
@@ -144,9 +170,15 @@ impl<P: Model, C: Model, K: ForeignKey> HasOne<P, C, K> {
     pub fn new(
         parent_key: fn(&P) -> Id,
         child_key: fn(&C) -> K,
+        parent_column: Column<P, Id>,
         foreign_column: Column<C, Id>,
     ) -> Self {
-        Self(HasMany::new(parent_key, child_key, foreign_column))
+        Self(HasMany::new(
+            parent_key,
+            child_key,
+            parent_column,
+            foreign_column,
+        ))
     }
 
     pub fn preload<E, F>(
@@ -201,6 +233,7 @@ pub struct LoadedParents<P, Link = usize> {
 pub struct BelongsTo<C: Model, P: Model, K: ForeignKey = Id> {
     child_key: fn(&C) -> K,
     parent_key: fn(&P) -> Id,
+    foreign_column: Column<C, Id>,
     parent_column: Column<P, Id>,
 }
 
@@ -208,11 +241,13 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
     pub fn new(
         child_key: fn(&C) -> K,
         parent_key: fn(&P) -> Id,
+        foreign_column: Column<C, Id>,
         parent_column: Column<P, Id>,
     ) -> Self {
         Self {
             child_key,
             parent_key,
+            foreign_column,
             parent_column,
         }
     }
@@ -379,5 +414,36 @@ impl<P: Model, J: Model, T: Model> Through<P, J, T> {
             targets: loaded.parents,
             groups,
         })
+    }
+}
+
+/// The two database keys of a declared association, in traversal order.
+/// Constructed only from a has-many, has-one or belongs-to relationship.
+pub struct JoinKeys<L: Model, R: Model> {
+    pub(super) left: Column<L, Id>,
+    pub(super) right: Column<R, Id>,
+}
+
+impl<P: Model, C: Model, K: ForeignKey> From<HasMany<P, C, K>> for JoinKeys<P, C> {
+    fn from(relation: HasMany<P, C, K>) -> Self {
+        Self {
+            left: relation.parent_column,
+            right: relation.foreign_column,
+        }
+    }
+}
+
+impl<P: Model, C: Model, K: ForeignKey> From<HasOne<P, C, K>> for JoinKeys<P, C> {
+    fn from(relation: HasOne<P, C, K>) -> Self {
+        relation.0.into()
+    }
+}
+
+impl<C: Model, P: Model, K: ForeignKey> From<BelongsTo<C, P, K>> for JoinKeys<C, P> {
+    fn from(relation: BelongsTo<C, P, K>) -> Self {
+        Self {
+            left: relation.foreign_column,
+            right: relation.parent_column,
+        }
     }
 }

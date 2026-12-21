@@ -25,14 +25,14 @@ The [Note declaration](src/model.rs) generates its typed ID filter and row decod
 1. [serve](src/main.rs) reads loopback TCP on port 8080. [pack_http](../../crates/http) returns one request and the number of bytes consumed. Remaining bytes may begin the next request.
 2. [route](src/main.rs) passes the raw body of `POST /notes` to [NewNote::cast](src/model.rs). Only 1–256 printable ASCII bytes with a non-space character are accepted. Clients cannot supply an ID.
 3. [Note::create](src/model.rs) uses `Note::insert()?.set(Note::body()?, &change.0)?` with [pack_db](../../crates/db). PostgreSQL assigns an ID under [the application schema](src/schema.rs). The transaction decodes the returned row and checks the body and appends the first revision before commit. The response contains the decimal ID.
-4. `GET /notes/1` calls `Note::find` in a new database session. The response body is the stored text. `HEAD` returns its length without the body. A missing note returns 404.
+4. `GET /notes/1` calls `Note::read_body` in a new database session. It [projects](../../docs/database.md#projections-and-aggregates) just the ID and body with `pluck_one`, checks the ID and rejects duplicate matches. The response body is the stored text. `HEAD` returns its length without the body. A missing note returns 404.
 5. [The client](../../scripts/test-server.py) checks fragmentation, pipelining, reconnects and invalid requests. [The harness](../../scripts/notes) queries the table independently. A separate [transaction example](../../crates/db/examples/transaction.rs) uses the same schema to demonstrate the typed adapter with two sessions. A synthetic trigger changes an inserted body. Notes rejects the mismatch and the harness confirms that the row rolled back. Finally the harness stops PostgreSQL to test the failure path.
 
 ## Edit a note
 
 `PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) and the append to `note_revisions` commit together. The harness revokes permission to append a revision and checks the previous body and history survive.
 
-`GET /notes/2/revisions` loads `Note::revisions()` and returns the latest ten entries, newest first. Each line is a decimal version, one space, the original body and a newline. Read the first version before editing. `HEAD` returns the same content length.
+`GET /notes/2/revisions` uses a [left join](../../docs/database.md#association-joins) on `Note::revisions()` to return the latest ten entries, newest first. A missing note returns `404`. An existing note without revisions returns `200` with an empty body. Each line is a decimal version, one space, the original body and a newline. Read the first version before editing. `HEAD` returns the same content length.
 
 ## What crosses the wire?
 

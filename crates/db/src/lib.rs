@@ -43,6 +43,44 @@
 //! query.eq(&Book::id().unwrap(), &title).unwrap();
 //! ```
 //!
+//! Single-column pages need an ID on the selected model.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Id, Order, PageLimit, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(32) } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let _ = books.batches(Book::title().unwrap(), Order::Asc, None);
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Id, Order, PageLimit};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let _ = books.page_by(Author::id().unwrap(), Order::Asc, None);
+//! ```
+//!
+//! A composite cursor cannot combine columns from different models.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Id, Order, PageLimit};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let keys = (Book::id().unwrap(), Author::id().unwrap());
+//! let _ = books.batches(keys, (Order::Asc, Order::Asc), None);
+//! ```
+//!
+//! Checkpoint values must have the same types and order as the key.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, Order, PageLimit};
+//! model! { pub struct Book("books") { pub id: Id, pub price: i64 } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let keys = (Book::price().unwrap(), Book::id().unwrap());
+//! let _ = books.page_by(keys, (Order::Desc, Order::Asc), Some((Id::new(1).unwrap(), 2_i64)));
+//! ```
+//!
 //! Pattern filters accept only text columns.
 //!
 //! ```compile_fail,E0308
@@ -134,6 +172,100 @@
 //! model! { pub struct Author("authors") { pub name: Text(64) } }
 //! let _ = Conflict::on(Book::id().unwrap()).replace(Author::name().unwrap());
 //! ```
+//!
+//! Select scalar values or a typed tuple without constructing partial models.
+//!
+//! ```no_run
+//! use pack_db::{model, Database, Id, PageLimit, Postgres, Text};
+//! model! { pub struct Book("books") { pub id: Id, pub title: Text(64), pub pages: i64 } }
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let books = || Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let titles: Vec<(Id, Text)> = db.pluck(books(), (Book::id().unwrap(), Book::title().unwrap())).unwrap();
+//! let total: Option<i128> = db.aggregate_all(books(), Book::pages().unwrap().sum()).unwrap();
+//! ```
+//!
+//! A projection belongs to the selected model.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Database, Id, PageLimit, Postgres};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let _ = db.pluck(books, Author::id().unwrap());
+//! ```
+//!
+//! A row projection cannot mix ordinary columns and aggregates.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Database, Id, PageLimit, Postgres};
+//! model! { pub struct Book("books") { pub id: Id, pub pages: i64 } }
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let _ = db.pluck(books, (Book::id().unwrap(), Book::pages().unwrap().sum()));
+//! ```
+//!
+//! Only signed integer fields support sums.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{model, Text};
+//! model! { pub struct Book("books") { pub title: Text(64) } }
+//! let _ = Book::title().unwrap().sum();
+//! ```
+//!
+//! Grouping keys and measures belong to one model. Ordinary fields cannot
+//! stand in for calculations, even if their values happen to be numeric.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{model, Database, Id, PageLimit, Postgres};
+//! model! { pub struct Book("books") { pub author: Id, pub pages: i64 } }
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let books = Book::select(PageLimit::new(5).unwrap()).unwrap();
+//! let authors = books.group_by(Book::author().unwrap()).unwrap();
+//! let _ = db.grouped(authors, Book::pages().unwrap());
+//! ```
+//!
+//! A condition on another model cannot enter the report.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id, PageLimit};
+//! model! { pub struct Book("books") { pub author: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! let books = Book::select(PageLimit::new(5).unwrap()).unwrap();
+//! let mut authors = books.group_by(Book::author().unwrap()).unwrap();
+//! let _ = authors.having(Author::id().unwrap().count().gte(&2));
+//! ```
+//!
+//! Counts take unsigned thresholds.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Id};
+//! model! { pub struct Book("books") { pub author: Id } }
+//! let _ = Book::author().unwrap().count().gt(&-1_i64);
+//! ```
+//!
+//! A join starts on the declared source model.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Book("books") { pub author: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! associations! { pub has_many Author::books(id) => Book::writer(author); }
+//! let books = Book::select(PageLimit::new(5).unwrap()).unwrap();
+//! let _ = books.inner_join(Author::books().unwrap());
+//! ```
+//!
+//! Extra ON conditions belong to the joined model.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Book("books") { pub author: Id } }
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! associations! { pub has_many Author::books(id) => Book::writer(author); }
+//! let books = Book::select(PageLimit::new(5).unwrap()).unwrap();
+//! let mut query = books.left_join(Book::writer().unwrap()).unwrap();
+//! let _ = query.on(Book::author().unwrap().is_not_null());
+//! ```
 pub mod postgres;
 
 mod savepoint;
@@ -142,13 +274,15 @@ pub use pack_model::database::{
     TransactionIsolation,
 };
 pub use pack_model::{
-    associations, cast, migration, model, schema, validate, BelongsTo, BindValue, BuildError,
-    BulkResult, BulkSession, BulkStatement, CastValue, Changeset, Column, Conflict, ConstraintKind,
-    Creation, CreationResult, Delete, Dialect, Edit, FetchError, FieldCode, FieldError, ForeignKey,
-    HasMany, HasOne, Id, Insert, LikePattern, Loaded, LoadedParents, LoadedThrough, Migration,
-    Model, Order, PageLimit, Param, Params, Predicate, PreloadError, Query, RawRow, RawRows,
-    ReturningResult, ReturningSession, Row, RowError, Select, Table, Text, Through, Update,
-    WriteError, WriteResult, WriteSession, WriteStatement,
+    associations, cast, count_rows, migration, model, schema, validate, Aggregate, Aggregates,
+    BatchCursor, BelongsTo, BindValue, BuildError, BulkResult, BulkSession, BulkStatement,
+    CastValue, Changeset, Column, Conflict, ConstraintKind, Creation, CreationResult, CursorKey,
+    Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, Fields, ForeignKey,
+    GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys, Left,
+    LikePattern, Loaded, LoadedParents, LoadedThrough, Migration, Model, OptionalColumn, Order,
+    PageLimit, Param, Params, Pluck, Predicate, PreloadError, Projection, Query, RawRow, RawRows,
+    ReadQuery, ReturningResult, ReturningSession, Row, RowError, Select, Table, Text, Through,
+    Update, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 
@@ -161,3 +295,8 @@ mod write_tests;
 
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod projection_tests;
+
+#[cfg(test)]
+mod join_tests;
