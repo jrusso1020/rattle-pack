@@ -10,6 +10,49 @@ use super::{
     LoadedThrough, Model, PageLimit, PreloadError, Query, RawRows, Select, Through,
 };
 
+// Database borrows a connection factory. Session borrows one connection
+// mutably. Both must expose exactly the same generated read semantics.
+macro_rules! read_methods {
+    ($($access:ident)?) => {
+        /// Read records in the requested order and page.
+        fn all<M: Model>(&$($access)? self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>> {
+            query.with_dialect(self.dialect());
+            query.fetch(|sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Count rows in this page, preserving its limit.
+        fn count<M: Model>(&$($access)? self, mut query: Select<M>) -> Result<u64, FetchError<Self::Error>> {
+            query.with_dialect(self.dialect());
+            query.fetch_count(true, |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Count all matching rows, preserving filters and ignoring the page limit.
+        fn count_all<M: Model>(
+            &$($access)? self,
+            mut query: Select<M>,
+        ) -> Result<u64, FetchError<Self::Error>> {
+            query.with_dialect(self.dialect());
+            query.fetch_count(false, |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Test for a match without loading a record.
+        fn exists<M: Model>(&$($access)? self, mut query: Select<M>) -> Result<bool, FetchError<Self::Error>> {
+            query.with_dialect(self.dialect());
+            query.fetch_exists(|sql, params, max| self.select(sql, params, max))
+        }
+
+        /// First matching record in explicit order. Include a unique tie breaker.
+        fn first<M: Model>(&$($access)? self, query: Select<M>) -> Result<Option<M>, FetchError<Self::Error>> {
+            Ok(self.all(query.endpoint(false)?)?.pop())
+        }
+
+        /// Last match across all pages. Reverse every explicit ordering term.
+        fn last<M: Model>(&$($access)? self, query: Select<M>) -> Result<Option<M>, FetchError<Self::Error>> {
+            Ok(self.all(query.endpoint(true)?)?.pop())
+        }
+    };
+}
+
 /// One open transaction. Statement text is supplied by trusted application code.
 pub trait Session: Sized {
     type Error;
@@ -19,8 +62,14 @@ pub trait Session: Sized {
         params: &[&[u8]],
         max: usize,
     ) -> Result<RawRows, Self::Error>;
-    /// Read through this session so uncommitted writes are visible.
-    fn all<M: Model>(&mut self, query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>>;
+    /// Placeholder syntax for generated reads.
+    fn dialect(&self) -> Dialect;
+    /// Execute a trusted renderer's SELECT on this session with a hard row cap.
+    /// Never supply request text as SQL.
+    fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error>;
+
+    read_methods!(mut);
+
     fn commit(self) -> Result<(), Self::Error>;
     fn rollback(self) -> Result<(), Self::Error>;
 
@@ -165,10 +214,7 @@ pub trait Database {
         migration::run(self, changes, Some(target))
     }
 
-    fn all<M: Model>(&self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>> {
-        query.with_dialect(self.dialect());
-        query.fetch(|sql, params, max| self.select(sql, params, max))
-    }
+    read_methods!();
 
     /// Look up a unique record. Fetch up to two matches regardless of the
     /// original page size so a duplicate result cannot silently pass.
@@ -309,6 +355,30 @@ mod tests {
             Dialect::Sqlite
         }
         fn select(&self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error> {
+            if let "first" | "last" | "too-many" | "empty" = self.0 {
+                assert_eq!(max, 1);
+                assert_eq!(params, [b"1"]);
+                if self.0 == "last" {
+                    assert!(sql.ends_with(r#"ORDER BY "rank" DESC, "value" ASC LIMIT ?1"#));
+                } else {
+                    assert!(sql.ends_with(r#"ORDER BY "rank" ASC, "value" DESC LIMIT ?1"#));
+                }
+                let row = vec![Some(b"4".to_vec()), Some(b"8".to_vec())];
+                return Ok(match self.0 {
+                    "too-many" => vec![row; 2],
+                    "empty" => vec![],
+                    _ => vec![row],
+                });
+            }
+            if self.0 == "summary" {
+                assert_eq!(max, 1);
+                assert_eq!(params, [b"4"]);
+                assert_eq!(
+                    sql,
+                    r#"SELECT COUNT(*) FROM (SELECT 1 FROM "main"."counts" LIMIT ?1) AS page"#
+                );
+                return Ok(vec![vec![Some(b"3".to_vec())]]);
+            }
             assert!(sql.ends_with("LIMIT ?1"));
             if self.0 == "duplicate" {
                 assert!(params.len() == 1 && params[0] == b"2" && max == 2);
@@ -335,8 +405,16 @@ mod tests {
         ) -> Result<RawRows, Self::Error> {
             Err("query")
         }
-        fn all<M: Model>(&mut self, query: Select<M>) -> Result<Vec<M>, FetchError<Self::Error>> {
-            Database::all(self, query)
+        fn dialect(&self) -> Dialect {
+            Database::dialect(self)
+        }
+        fn select(
+            &mut self,
+            sql: &str,
+            params: &[&[u8]],
+            max: usize,
+        ) -> Result<RawRows, Self::Error> {
+            Database::select(self, sql, params, max)
         }
         fn commit(self) -> Result<(), Self::Error> {
             if self.0 == "commit" {
@@ -478,6 +556,71 @@ mod tests {
             Fake("commit").insert_all_returning(batch(), limit).err(),
             Some(TransactionError::Commit("unknown"))
         );
+    }
+
+    #[test]
+    fn endpoint_reads_keep_order_priority_and_validate_the_row_cap() {
+        use super::super::{Column, Order};
+        struct Ranked(i64);
+        impl Model for Ranked {
+            fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
+                let row = Row::new(fields, 2)?;
+                row.i64(1)?;
+                Ok(Self(row.i64(0)?))
+            }
+        }
+        let query = || {
+            Select::<Ranked>::new(
+                Table::new("main", "counts", &["value", "rank"]).unwrap(),
+                PageLimit::new(4).unwrap(),
+            )
+        };
+        let ordered = || {
+            let mut select = query();
+            select
+                .order_by(&Column::<Ranked, i64>::new("rank").unwrap(), Order::Asc)
+                .unwrap()
+                .order_by(&Column::<Ranked, i64>::new("value").unwrap(), Order::Desc)
+                .unwrap();
+            select
+        };
+        assert_eq!(
+            Database::first(&Fake(""), query()).err(),
+            Some(FetchError::MissingOrder)
+        );
+        assert_eq!(
+            Session::last(&mut Fake(""), query()).err(),
+            Some(FetchError::MissingOrder)
+        );
+        assert_eq!(
+            Database::first(&Fake("first"), ordered())
+                .unwrap()
+                .unwrap()
+                .0,
+            4
+        );
+        assert_eq!(
+            Session::last(&mut Fake("last"), ordered())
+                .unwrap()
+                .unwrap()
+                .0,
+            4
+        );
+        assert!(Database::first(&Fake("empty"), ordered())
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            Session::first(&mut Fake("too-many"), ordered()).err(),
+            Some(FetchError::TooManyRows {
+                limit: 1,
+                actual: 2
+            })
+        );
+        let page = Select::<Count>::new(
+            Table::new("main", "counts", &["value"]).unwrap(),
+            PageLimit::new(4).unwrap(),
+        );
+        assert_eq!(Session::count(&mut Fake("summary"), page), Ok(3));
     }
 
     #[test]

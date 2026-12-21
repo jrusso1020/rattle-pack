@@ -4,7 +4,7 @@ from http.client import HTTPConnection
 import socket
 import sys
 
-from client import board, pages, request, ResponseError, seed, unpack
+from client import board, pages, request, ResponseError, seed, selected, unpack
 
 
 PROJECTS = "/projects"
@@ -29,6 +29,27 @@ def bad_request(wire):
             assert b"Connection: close\r\n" in reader.read()
 
 
+def check_focus(other_path, archived):
+    # Each project has one normal ticket in progress and one open high-priority ticket.
+    working = request(BOARD + "/3/move", {"version": 1, "status": "doing"})
+    scanning = request(f"{other_path}/{archived['id']}/move", {"version": 1, "status": "doing"})
+    urgent = request(BOARD, {"title": "Secure dome", "priority": "high"})
+    restore = request(other_path, {"title": "Restore plate", "priority": "high"})
+    assert request(BOARD + "?view=focus") == [working, urgent]
+    assert request(other_path + "?view=focus") == [scanning, restore]
+    assert request(BOARD + "?view=focus&after=3") == [urgent]
+    assert request(BOARD + "?view=focus&status=done") == []
+    assert list(pages(BOARD, filters=selected("focus open high -- dome"))) == [urgent]
+    inbox = list(pages("/tickets", filters=selected("focus"), inbox=True))
+    assert [item["ticket"] for item in inbox] == [working, scanning, urgent, restore]
+    assert [item["project"]["name"] for item in inbox] == ["Observatory", "Archive"] * 2
+    assert request("/tickets?view=focus&priority=normal") == inbox[:2]
+    for suffix in ["?view=", "?view=other", "?view=focus&view=focus"]:
+        reject(400, BOARD + suffix)
+    reject(400, PROJECTS + "?view=focus")
+    print("Focus kept both branches within each board, excluded completed work and loaded both projects.")
+
+
 def tour():
     assert request(PROJECTS) == []
     assert request("/tickets") == []
@@ -38,6 +59,11 @@ def tour():
     assert request(BOARD + "?status=doing&priority=normal") == []
     for suffix in ["?status=bogus", "?priority=high&priority=normal", "?project_id=2", "?after=1&status="]:
         reject(400, BOARD + suffix)
+    for suffix in ["?q=", "?q=+", "?q=a&q=b", "?q=%00", "?q=" + "x" * 129]:
+        reject(400, BOARD + suffix)
+    reject(400, PROJECTS + "?q=scope")
+    reject(400, FIRST + "/history?q=scope")
+    assert list(pages(BOARD, filters=selected("doing high -- aDA's $1"))) == [request(FIRST)]
     reject(400, PROJECTS + "?status=doing")
     reject(400, FIRST + "/history?priority=high")
     assert request(FIRST)["title"] == 'Calibrate "North" & check Ada\'s $1 sensor'
@@ -92,7 +118,7 @@ def tour():
     assert [t["id"] for t in tickets] == list(range(1, 13))
     assert request(BOARD + "?after=12") == []
     assert request(other_path) == []
-    archived = request(other_path, {"title": "Index plate negatives", "priority": "normal"})
+    archived = request(other_path, {"title": "Plate scans 50%_!\\A", "priority": "normal"})
     assert list(pages(BOARD, filters={"priority": "normal"})) == tickets[1:]
     assert list(pages(BOARD)) == tickets
     entries = list(pages("/tickets", inbox=True))
@@ -102,7 +128,16 @@ def tour():
     open_items = list(pages("/tickets", filters={"priority": "normal", "status": "open"}, inbox=True))
     assert [e["ticket"] for e in open_items] == tickets[2:] + [archived]
     assert request("/tickets?after=12&priority=normal") == entries[-1:]
+    # The archive title lacks "i". Losing the filter after page one would include it.
+    assert list(pages("/tickets", filters=selected("-- I"), inbox=True)) == entries[:-1]
+    assert request(BOARD + "?q=plate") == []
+    assert request(BOARD + "?q=inspecTION&after=10&status=open&priority=normal") == tickets[10:]
+    assert request(BOARD + "?q=InspecTION&priority=high") == []
+    for term in ["%", "_", "!", "\\", "50%_!\\a"]:
+        assert list(pages("/tickets", filters=selected("-- " + term), inbox=True)) == entries[-1:]
+    print("Title search preserved scope and paging. Wildcard characters matched literally.")
     print("Filtered 11 open tickets across two projects. Batched project names match each ticket on both pages.")
+    check_focus(other_path, archived)
     bad_request(b"POST /projects HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc")
 
 
@@ -117,6 +152,7 @@ def recovery():
     reopened = request(FIRST + "/move", {"version": 3, "status": "open"})
     assert reopened["version"] == 4 and reopened["status"] == "open"
     assert request(FIRST + "/history?after=3") == [{"ticket_id": 1, "version": 4, "status": "open"}]
+    assert request(BOARD + "?view=focus")[0] == reopened
     print("Restored writes. Reopened ticket #1 at revision 4.")
 
 

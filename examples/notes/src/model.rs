@@ -1,8 +1,8 @@
 //! The application owns its record shape and which fields a caller can set.
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    associations, model, BuildError, Database, Id, Order, PageLimit, Postgres, Session, Text,
-    TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Database, Id, Order, PageLimit, Postgres, Select, Session,
+    Text, TransactionError, WriteError, WriteSession,
 };
 
 const BODY_LIMIT: u16 = 256;
@@ -101,10 +101,10 @@ impl Note {
                 .optimistic_lock(Self::version()?, expected)?
                 .set(Self::body()?, &change.0)?;
             let Some(note) = tx.update(update)? else {
-                let mut query = Self::select(PageLimit::new(1).unwrap())?;
-                query.eq(&Self::id()?, &id)?;
-                let found = tx.all(query).map_err(|_| StorageError::Failure)?;
-                return Err(if found.is_empty() {
+                let found = tx
+                    .exists(Self::by_id(id)?)
+                    .map_err(|_| StorageError::Failure)?;
+                return Err(if !found {
                     StorageError::Missing
                 } else {
                     StorageError::Conflict
@@ -120,10 +120,16 @@ impl Note {
         })
     }
 
-    pub fn find(db: &Postgres<'_>, id: Id) -> Result<Option<Self>, StorageError> {
+    fn by_id(id: Id) -> Result<Select<Self>, BuildError> {
         let mut query = Self::select(PageLimit::new(1).unwrap())?;
-        query.eq(&Self::id()?, &id)?;
-        let note = db.optional(query).map_err(|_| StorageError::Failure)?;
+        query.filter(Self::id()?.eq(&id))?;
+        Ok(query)
+    }
+
+    pub fn find(db: &Postgres<'_>, id: Id) -> Result<Option<Self>, StorageError> {
+        let note = db
+            .optional(Self::by_id(id)?)
+            .map_err(|_| StorageError::Failure)?;
         if note.as_ref().is_some_and(|row| row.id != id) {
             return Err(StorageError::Failure);
         }

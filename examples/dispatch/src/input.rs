@@ -74,6 +74,8 @@ pub fn movement(body: &[u8]) -> Changeset<Move> {
 #[derive(Default)]
 pub struct Filters {
     pub after: Option<Id>,
+    pub focus: bool,
+    pub title_contains: Option<Text>,
     pub status: Option<Text>,
     pub priority: Option<Text>,
 }
@@ -86,7 +88,7 @@ pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
         return None;
     }
     let allowed: &[&str] = if tickets {
-        &["after", "status", "priority"]
+        &["after", "status", "priority", "q", "view"]
     } else {
         &["after"]
     };
@@ -98,6 +100,15 @@ pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {
     };
     Some(Filters {
         after,
+        focus: match params.get("view") {
+            None => false,
+            Some(b"focus") => true,
+            _ => return None,
+        },
+        title_contains: match params.get("q") {
+            Some(raw) => Some(Ticket::title().ok()?.cast(raw).ok()?),
+            None => None,
+        },
         status: params.optional(Ticket::status().ok()?).ok()?,
         priority: params.optional(Ticket::priority().ok()?).ok()?,
     })

@@ -3,8 +3,8 @@ use pack_db::migration::MigrationError;
 use pack_db::postgres::Error;
 use pack_db::schema::{Change, Column, Kind, Text as SqlText};
 use pack_db::{
-    model, Database, Id, Migration, PageLimit, Postgres, PostgresSchema, Text, TransactionError,
-    WriteError,
+    model, Database, Id, LikePattern, Migration, PageLimit, Postgres, PostgresSchema, Text,
+    TransactionError, WriteError,
 };
 
 model! {
@@ -72,11 +72,32 @@ fn exercise_writes(db: &Postgres<'_>, title: &Text) {
     let mut credited = Book::select(PageLimit::new(2).unwrap()).unwrap();
     credited.is_not_null(&Book::author().unwrap()).unwrap();
     assert_eq!(db.all(credited).unwrap().len(), 2);
+    // Both books have the title "Ada's book". Only the explicit pattern
+    // treats _ as a single character and % as a sequence.
+    for (pattern, expected) in [("A_a%", 2), ("a_a%", 0)] {
+        let term = Text::parse(pattern.as_bytes(), 128).unwrap();
+        let mut books = Book::select(PageLimit::new(2).unwrap()).unwrap();
+        books
+            .like(&Book::title().unwrap(), LikePattern::Wildcards(&term))
+            .unwrap();
+        assert_eq!(db.all(books).unwrap().len(), expected);
+    }
     let clear = Book::update(Book::id().unwrap(), &first)
         .unwrap()
         .set_null(Book::author().unwrap())
         .unwrap();
     assert!(db.update(clear).unwrap().unwrap().author.is_none());
+    // NOT (author = ...) still excludes NULL. Include anonymous books explicitly.
+    let author = Book::author().unwrap();
+    let different = author.eq(&Text::parse(b"Unknown", 64).unwrap()).negate();
+    let mut named = Book::select(PageLimit::new(2).unwrap()).unwrap();
+    named.filter(different.clone()).unwrap();
+    assert_eq!(db.optional(named).unwrap().unwrap().id, second);
+    let mut either = Book::select(PageLimit::new(2).unwrap()).unwrap();
+    either
+        .filter(different.or(author.is_null()).unwrap())
+        .unwrap();
+    assert_eq!(db.all(either).unwrap().len(), 2);
     let mut anonymous = Book::select(PageLimit::new(2).unwrap()).unwrap();
     anonymous.is_null(&Book::author().unwrap()).unwrap();
     assert_eq!(db.optional(anonymous).unwrap().unwrap().id, first);

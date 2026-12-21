@@ -1,7 +1,8 @@
 //! A bounded SELECT builder. SQL tokens and parameter bytes take separate paths.
 
 use super::{
-    fetch_rows, verified, FetchError, FieldCode, Id, Model, PageLimit, Param, RawRows, Text,
+    fetch_rows, verified, FetchError, FieldCode, Id, Model, PageLimit, Param, RawRows, Row,
+    RowError, Text,
 };
 use std::marker::PhantomData;
 
@@ -194,19 +195,49 @@ pub enum Dialect {
     Sqlite,
 }
 
-enum Operator {
-    Equal,
-    Greater,
-    IsNull,
-    IsNotNull,
-    In,
+/// A bound text pattern. Only Wildcards gives special meaning to % and _.
+/// The escape character (!) and backslashes always match themselves.
+#[derive(Clone, Copy)]
+pub enum LikePattern<'a> {
+    /// Match the entire value literally.
+    Literal(&'a Text),
+    StartsWith(&'a Text),
+    EndsWith(&'a Text),
+    Contains(&'a Text),
+    /// Match the whole value with % for any sequence and _ for one character.
+    Wildcards(&'a Text),
 }
 
-struct Filter {
-    column: &'static str,
-    op: Operator,
-    bindings: Vec<Vec<u8>>,
+impl LikePattern<'_> {
+    fn encode(self) -> Result<Vec<u8>, BuildError> {
+        let (text, leading, trailing) = match self {
+            Self::Literal(v) | Self::Wildcards(v) => (v, false, false),
+            Self::StartsWith(v) => (v, false, true),
+            Self::EndsWith(v) => (v, true, false),
+            Self::Contains(v) => (v, true, true),
+        };
+        let mut bytes = Vec::new();
+        if leading {
+            bytes.push(b'%');
+        }
+        for &b in text.as_bytes() {
+            if b == b'!' || (matches!(b, b'%' | b'_') && !matches!(self, Self::Wildcards(_))) {
+                bytes.push(b'!');
+            }
+            bytes.push(b);
+            if bytes.len() > 8192 - usize::from(trailing) {
+                return Err(BuildError::InvalidBinding);
+            }
+        }
+        if trailing {
+            bytes.push(b'%');
+        }
+        Ok(bytes)
+    }
 }
+
+mod predicate;
+pub use predicate::Predicate;
 
 /// Typed filters joined with AND, optional ordering, and a required page limit.
 ///
@@ -214,7 +245,7 @@ struct Filter {
 /// appended after every filter binding.
 pub struct Select<M: Model> {
     table: Table<M>,
-    filters: Vec<Filter>,
+    filters: Vec<Predicate<M>>,
     orderings: Vec<(&'static str, Order)>,
     limit: PageLimit,
     dialect: Dialect,
@@ -249,13 +280,29 @@ impl<M: Model> Select<M> {
         self.dialect
     }
 
+    /// Intersect a grouped predicate with all existing and future filters.
+    /// Validate the whole group before changing the query.
+    pub fn filter(&mut self, predicate: Predicate<M>) -> Result<&mut Self, BuildError> {
+        predicate.check_columns(self.table.columns)?;
+        let terms: usize = self.filters.iter().map(|p| p.terms).sum();
+        if terms + predicate.terms > MAX_FILTERS {
+            return Err(BuildError::TooManyFilters);
+        }
+        let used = self.filters.iter().map(|p| p.bindings.len()).sum();
+        if !verified::fits_filter_slots(used, predicate.bindings.len()) {
+            return Err(BuildError::TooManyBindings);
+        }
+        self.filters.push(predicate);
+        Ok(self)
+    }
+
     /// Add an equality criterion.
     pub fn eq<T: BindValue>(
         &mut self,
         column: &Column<M, T>,
         value: &T,
     ) -> Result<&mut Self, BuildError> {
-        self.filter(column, Operator::Equal, std::slice::from_ref(value))
+        self.filter(column.eq(value))
     }
 
     /// Add a strict greater-than criterion, for example a keyset cursor.
@@ -264,17 +311,35 @@ impl<M: Model> Select<M> {
         column: &Column<M, T>,
         value: &T,
     ) -> Result<&mut Self, BuildError> {
-        self.filter(column, Operator::Greater, std::slice::from_ref(value))
+        self.filter(column.gt(value))
+    }
+
+    /// Match a text column using LIKE with a bound pattern.
+    pub fn like(
+        &mut self,
+        column: &Column<M, Text>,
+        pattern: LikePattern<'_>,
+    ) -> Result<&mut Self, BuildError> {
+        self.filter(column.like(pattern)?)
+    }
+
+    /// Match case-insensitively with PostgreSQL ILIKE under the database locale.
+    pub fn ilike(
+        &mut self,
+        column: &Column<M, Text>,
+        pattern: LikePattern<'_>,
+    ) -> Result<&mut Self, BuildError> {
+        self.filter(column.ilike(pattern)?)
     }
 
     /// Test for a missing value without consuming a binding.
     pub fn is_null<T>(&mut self, column: &Column<M, T>) -> Result<&mut Self, BuildError> {
-        self.null_filter(column.name, Operator::IsNull)
+        self.filter(column.is_null())
     }
 
     /// Test for a present value without consuming a binding.
     pub fn is_not_null<T>(&mut self, column: &Column<M, T>) -> Result<&mut Self, BuildError> {
-        self.null_filter(column.name, Operator::IsNotNull)
+        self.filter(column.is_not_null())
     }
 
     /// Add an IN criterion using one separate binding per value.
@@ -283,7 +348,7 @@ impl<M: Model> Select<M> {
         column: &Column<M, T>,
         values: &[T],
     ) -> Result<&mut Self, BuildError> {
-        self.filter(column, Operator::In, values)
+        self.filter(column.is_in(values)?)
     }
 
     /// Append an ordering term. Use a unique key as the final term for paging.
@@ -308,54 +373,6 @@ impl<M: Model> Select<M> {
         }
     }
 
-    fn check_filter(&self, column: &str) -> Result<(), BuildError> {
-        self.check_column(column)?;
-        // A NULL predicate takes no bindings, so limit the term count too.
-        if self.filters.len() >= MAX_FILTERS {
-            return Err(BuildError::TooManyFilters);
-        }
-        Ok(())
-    }
-
-    fn null_filter(&mut self, column: &'static str, op: Operator) -> Result<&mut Self, BuildError> {
-        self.check_filter(column)?;
-        self.filters.push(Filter {
-            column,
-            op,
-            bindings: Vec::new(),
-        });
-        Ok(self)
-    }
-
-    fn filter<T: BindValue>(
-        &mut self,
-        column: &Column<M, T>,
-        op: Operator,
-        values: &[T],
-    ) -> Result<&mut Self, BuildError> {
-        self.check_filter(column.name)?;
-        if values.is_empty() {
-            return Err(BuildError::EmptyFilter);
-        }
-        let mut used = 0;
-        for filter in &self.filters {
-            used += filter.bindings.len();
-        }
-        if !verified::fits_filter_slots(used, values.len()) {
-            return Err(BuildError::TooManyBindings);
-        }
-        let mut bindings = Vec::with_capacity(values.len());
-        for value in values {
-            bindings.push(value.to_bind_bytes());
-        }
-        self.filters.push(Filter {
-            column: column.name,
-            op,
-            bindings,
-        });
-        Ok(self)
-    }
-
     /// Render the SQL. The result contains placeholders and validated identifiers.
     pub fn sql(&self) -> String {
         let mut sql = b"SELECT ".to_vec();
@@ -365,38 +382,7 @@ impl<M: Model> Select<M> {
             }
             quoted(&mut sql, column);
         }
-        sql.extend_from_slice(b" FROM ");
-        quoted(&mut sql, self.table.schema);
-        sql.push(b'.');
-        quoted(&mut sql, self.table.name);
-
-        let mut number = 1u8;
-        let sqlite = self.dialect == Dialect::Sqlite;
-        for (index, filter) in self.filters.iter().enumerate() {
-            if index == 0 {
-                sql.extend_from_slice(b" WHERE ");
-            } else {
-                sql.extend_from_slice(b" AND ");
-            }
-            quoted(&mut sql, filter.column);
-            match filter.op {
-                Operator::Equal => sql.extend_from_slice(b" = "),
-                Operator::IsNull => sql.extend_from_slice(b" IS NULL"),
-                Operator::IsNotNull => sql.extend_from_slice(b" IS NOT NULL"),
-                Operator::Greater => sql.extend_from_slice(b" > "),
-                Operator::In => sql.extend_from_slice(b" IN ("),
-            }
-            for slot in 0..filter.bindings.len() {
-                if slot != 0 {
-                    sql.extend_from_slice(b", ");
-                }
-                verified::append_placeholder(&mut sql, sqlite, number);
-                number += 1;
-            }
-            if let Operator::In = filter.op {
-                sql.push(b')');
-            }
-        }
+        let number = self.render_source(&mut sql);
 
         for (index, &(column, order)) in self.orderings.iter().enumerate() {
             if index == 0 {
@@ -411,20 +397,98 @@ impl<M: Model> Select<M> {
             }
         }
         sql.extend_from_slice(b" LIMIT ");
-        verified::append_placeholder(&mut sql, sqlite, number);
+        verified::append_placeholder(&mut sql, self.dialect == Dialect::Sqlite, number);
         String::from_utf8(sql).expect("SELECT uses ASCII syntax")
+    }
+
+    // All projections share the same scoped FROM and WHERE. Return the
+    // next free placeholder so only projections with a LIMIT bind it.
+    fn render_source(&self, sql: &mut Vec<u8>) -> u8 {
+        sql.extend_from_slice(b" FROM ");
+        quoted(sql, self.table.schema);
+        sql.push(b'.');
+        quoted(sql, self.table.name);
+
+        let mut number = 1u8;
+        let sqlite = self.dialect == Dialect::Sqlite;
+        for (index, filter) in self.filters.iter().enumerate() {
+            if index == 0 {
+                sql.extend_from_slice(b" WHERE ");
+            } else {
+                sql.extend_from_slice(b" AND ");
+            }
+            filter.render(sql, sqlite, &mut number);
+        }
+
+        number
+    }
+
+    fn filter_values(&self) -> Vec<Vec<u8>> {
+        self.filters
+            .iter()
+            .flat_map(|p| p.bindings.iter().cloned())
+            .collect()
     }
 
     /// Return the filter bindings and final limit in placeholder order.
     pub fn bind_values(&self) -> Vec<Vec<u8>> {
-        let mut values = Vec::new();
-        for filter in &self.filters {
-            for value in &filter.bindings {
-                values.push(value.clone());
-            }
-        }
+        let mut values = self.filter_values();
         values.push(Param::Limit(self.limit).to_bytes());
         values
+    }
+
+    pub(super) fn endpoint<E>(mut self, reverse: bool) -> Result<Self, FetchError<E>> {
+        if self.orderings.is_empty() {
+            return Err(FetchError::MissingOrder);
+        }
+        if reverse {
+            for (_, direction) in &mut self.orderings {
+                *direction = match direction {
+                    Order::Asc => Order::Desc,
+                    Order::Desc => Order::Asc,
+                };
+            }
+        }
+        self.with_limit(PageLimit::new(1).unwrap());
+        Ok(self)
+    }
+
+    pub(super) fn fetch_count<E, F>(&self, page: bool, execute: F) -> Result<u64, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let mut sql = b"SELECT COUNT(*)".to_vec();
+        if page {
+            sql.extend_from_slice(b" FROM (SELECT 1");
+        }
+        let number = self.render_source(&mut sql);
+        let mut values = self.filter_values();
+        if page {
+            sql.extend_from_slice(b" LIMIT ");
+            verified::append_placeholder(&mut sql, self.dialect == Dialect::Sqlite, number);
+            sql.extend_from_slice(b") AS page");
+            values.push(Param::Limit(self.limit).to_bytes());
+        }
+        scalar(sql, values, execute, |row| {
+            let count = row.i64(0)?;
+            if count < 0 || (page && count > i64::from(self.max_rows())) {
+                return Err(RowError::Invalid {
+                    column: 0,
+                    code: FieldCode::InvalidValue,
+                });
+            }
+            Ok(count as u64)
+        })
+    }
+
+    pub(super) fn fetch_exists<E, F>(&self, execute: F) -> Result<bool, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let mut sql = b"SELECT EXISTS (SELECT 1".to_vec();
+        self.render_source(&mut sql);
+        sql.push(b')');
+        scalar(sql, self.filter_values(), execute, |row| row.boolean(0))
     }
 
     /// Pass the generated SELECT, its separate bindings and row cap to the adapter.
@@ -435,6 +499,33 @@ impl<M: Model> Select<M> {
         let sql = self.sql();
         fetch_rows(&sql, self.bind_values(), self.max_rows(), execute)
     }
+}
+
+fn scalar<T, E, F>(
+    sql: Vec<u8>,
+    values: Vec<Vec<u8>>,
+    execute: F,
+    decode: impl FnOnce(Row<'_>) -> Result<T, RowError>,
+) -> Result<T, FetchError<E>>
+where
+    F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+{
+    let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
+    let params: Vec<_> = values.iter().map(Vec::as_slice).collect();
+    let rows = execute(sql, &params, 1).map_err(FetchError::Adapter)?;
+    let fields = match rows.as_slice() {
+        [fields] => fields,
+        [] => return Err(FetchError::MissingScalar),
+        _ => {
+            return Err(FetchError::TooManyRows {
+                limit: 1,
+                actual: rows.len(),
+            })
+        }
+    };
+    Row::new(fields, 1)
+        .and_then(decode)
+        .map_err(|error| FetchError::Decode { row: 0, error })
 }
 
 fn quoted(sql: &mut Vec<u8>, name: &str) {

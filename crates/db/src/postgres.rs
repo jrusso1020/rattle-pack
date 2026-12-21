@@ -5,8 +5,8 @@ pub use schema::PostgresSchema;
 
 use pack_model::database::{Database, Session};
 use pack_model::{
-    BulkSession, BulkStatement, ConstraintKind, Dialect, FetchError, Model, RawRows,
-    ReturningSession, Select, WriteSession, WriteStatement,
+    BulkSession, BulkStatement, ConstraintKind, Dialect, RawRows, ReturningSession, WriteSession,
+    WriteStatement,
 };
 pub use pack_pg_wire::{Constraint, Error, Violation};
 use pack_pg_wire::{LocalRepo, Transaction};
@@ -42,9 +42,11 @@ impl Session for PgTransaction {
     fn query(&mut self, sql: &'static str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
         self.0.query_many(sql, params, max)
     }
-    fn all<M: Model>(&mut self, mut query: Select<M>) -> Result<Vec<M>, FetchError<Error>> {
-        query.with_dialect(Dialect::Postgres);
-        query.fetch(|sql, params, max| self.0.select(sql, params, max))
+    fn dialect(&self) -> Dialect {
+        Dialect::Postgres
+    }
+    fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
+        self.0.select(sql, params, max)
     }
     fn commit(self) -> Result<(), Error> {
         self.0.commit()

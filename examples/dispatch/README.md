@@ -33,6 +33,8 @@ Enter these commands in order.
 
 ```text
 board doing high
+board doing high -- north
+board focus
 move 1 2 done
 move 1 2 done
 history 1
@@ -40,6 +42,7 @@ board
 new Fieldwork
 add high Replace the rain gauge
 inbox high
+inbox focus -- rain gauge
 board
 use 1
 quit
@@ -50,6 +53,10 @@ The first move takes ticket 1 from version 2 to version 3. The repeated edit ret
 ## Trace a read
 
 `board doing high` sends `GET /projects/1/tickets?status=doing&priority=high`. The router validates the filters. The [store](src/store.rs) constructs a typed SELECT, applies a required project scope with `HasMany`, and orders by ticket ID. Each page binds its own filters and exclusive cursor.
+
+`board focus` requests `GET /projects/1/tickets?view=focus`. The [shared rule](../../docs/database.md#grouped-filters) includes high-priority tickets and tickets in progress, then excludes completed work. Each board keeps its own project scope around the entire rule. `inbox focus` uses the same rule across projects. Combine it with other filters, for example `board focus normal` shows normal-priority work in progress.
+
+Append `-- TEXT` to either command to search titles. For instance, `board doing high -- north` finds the seeded “North” ticket with `GET /projects/1/tickets?status=doing&priority=high&q=north`. A [typed substring filter](../../docs/database.md#text-search) ignores case and treats percent signs and underscores literally. The query parameter `q` accepts 1–128 printable ASCII bytes after URL decoding and rejects all-space values. Encode a literal percent sign as `%25` in a URL.
 
 `inbox high` calls `GET /tickets?priority=high`. It loads up to ten tickets, collects distinct project IDs and uses one `BelongsTo` query to fetch the projects. Each JSON item contains a `ticket` and a `project`. An empty page needs no project query. The inbox deliberately spans all projects in this single-user sandbox. Reads use separate snapshots.
 
@@ -70,7 +77,7 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | POST /projects | `name` up to 64 bytes | 201 with project |
 | GET /projects | Optional cursor | Project list |
 | POST /projects/P/tickets | `title` up to 128 bytes, `priority` high or normal | 201 with open ticket at version 1 |
-| GET /projects/P/tickets | Optional `after`, `status` and `priority` | Project ticket list |
+| GET /projects/P/tickets | Optional `view=focus`, `after`, `status`, `priority` and `q` | Project ticket list |
 | GET /tickets | Same filters | Cross-project inbox |
 | GET /projects/P/tickets/T | None | One ticket |
 | POST /projects/P/tickets/T/move | `version` and `status` | Updated ticket |
@@ -81,6 +88,6 @@ Malformed input returns 400. Missing records or mismatched projects return 404. 
 
 ## Break the second write
 
-The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and thirteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks all 18 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
+The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and fifteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks the focus selection and all 22 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
 
 Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the three packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.

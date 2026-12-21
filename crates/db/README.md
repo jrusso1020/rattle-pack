@@ -19,7 +19,7 @@ The migration describes how to install a table. The model describes the fields t
 
 ```rust
 use pack_db::schema::{self, Change, Kind, Table};
-use pack_db::{cast, model, Id, Insert, Migration, PageLimit, PostgresSchema, Text};
+use pack_db::{cast, model, Id, Insert, LikePattern, Migration, PageLimit, PostgresSchema, Text};
 
 model! {
     pub struct Book("books") {
@@ -31,7 +31,14 @@ model! {
 fn main() {
     let mut query = Book::select(PageLimit::new(10).unwrap()).unwrap();
     query.eq(&Book::id().unwrap(), &Id::new(7).unwrap()).unwrap();
-    assert_eq!(query.bind_values(), [b"7".to_vec(), b"10".to_vec()]);
+    let term = Text::parse(b"50%", 128).unwrap();
+    let title = Book::title().unwrap();
+    let discounted = title.ilike(LikePattern::Contains(&term)).unwrap();
+    let free = title.eq(&Text::parse(b"Free", 128).unwrap());
+    query.filter(discounted.or(free).unwrap()).unwrap();
+    assert_eq!(query.bind_values(), [
+        b"7".to_vec(), b"%50!%%".to_vec(), b"Free".to_vec(), b"10".to_vec()
+    ]);
 
     let input = [("title", "Ada's book")];
     let title = cast!(Book { title }, &input => title).unwrap();
@@ -54,7 +61,7 @@ fn main() {
 }
 ```
 
-Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key, an optional subtitle, a parent lookup and a conditional checkout. See the [model guide](../../docs/database.md#typed-models) for field types and row validation.
+Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key, an optional subtitle, a parent lookup and a conditional checkout. Read about [model types](../../docs/database.md#typed-models), [reusable filters](../../docs/database.md#grouped-filters) and [text patterns](../../docs/database.md#text-search).
 
 Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
 
@@ -99,6 +106,9 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | Operation | Semantics |
 | --- | --- |
 | `db.all(select)` | A bounded page on a new read-only connection |
+| `db.count(select)`, `db.count_all(select)` | Count the page or every matching row |
+| `db.exists(select)` | Test for a match without loading a record |
+| `db.first(select)`, `db.last(select)` | [Ordered endpoints](../../docs/database.md#counts-and-single-records) across the entire filtered range |
 | `db.optional(select)` | Zero or one result, overriding the query limit to detect a second match |
 | `db.child`, `db.child_per_parent` | Zero or one child per parent, rejecting duplicates |
 | `db.through` | A shared page of join records followed by one query for distinct targets |
@@ -107,6 +117,8 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `tx.insert(change)`, `tx.update(change)`, `tx.delete(change)` | Same operations inside a transaction with `WriteSession` in scope |
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
+
+Use `tx.count`, `tx.count_all`, `tx.exists`, `tx.first` and `tx.last` inside a transaction with `Session` in scope. Custom session implementations now provide `dialect` and `select` for generated reads. Exhaustive `FetchError` matches should handle `MissingOrder` and `MissingScalar`.
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 
