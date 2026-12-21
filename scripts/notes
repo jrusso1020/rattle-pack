@@ -31,6 +31,22 @@ notes_binary="$tmp/notes"
 
 start_database
 migrate_app "$tmp/notes"
+# The native renderer must preserve the exact pre-DSL ledger, including newlines.
+sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 1' |
+  cmp - <(cat examples/notes/src/migrations/001_notes.sql; echo)
+sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 2' |
+  cmp - <(cat examples/notes/src/migrations/002_created_at.sql; echo)
+schema_ok=$(sql -At <<'SQL'
+SELECT has_column_privilege('pack_app', 'public.notes', 'body', 'INSERT')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'id', 'INSERT')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'created_at', 'INSERT')
+  AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'public'
+    AND table_name = 'notes' AND column_name = 'created_at' AND is_nullable = 'NO'
+    AND data_type = 'timestamp with time zone' AND column_default = 'CURRENT_TIMESTAMP');
+SQL
+)
+[[ $schema_ok == t ]] || { echo 'Unexpected schema or service privileges.' >&2; exit 1; }
+echo 'Verified migration history, schema and service grants.'
 [[ $(sql -Atc "SELECT has_table_privilege('pack_app', 'public.pack_migrations', 'SELECT,INSERT,UPDATE,DELETE')") == f ]]
 if (( $# == 2 )); then
   cp "$2" "$tmp/parameter"

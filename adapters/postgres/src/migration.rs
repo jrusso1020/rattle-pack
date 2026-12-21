@@ -68,7 +68,7 @@ impl MigrationSession for PgTransaction {
 
     fn install(&mut self, change: &Migration) -> Result<(), Error> {
         self.0
-            .query_one("SELECT pg_temp.pack_apply($1)", &[change.sql.as_bytes()])?
+            .query_one("SELECT pg_temp.pack_apply($1)", &[change.sql().as_bytes()])?
             .ok_or(Error::Protocol)?;
         let version = change.version.to_string();
         let row = self
@@ -79,7 +79,7 @@ impl MigrationSession for PgTransaction {
                 &[
                     version.as_bytes(),
                     change.name.as_bytes(),
-                    change.sql.as_bytes(),
+                    change.sql().as_bytes(),
                 ],
             )?
             .ok_or(Error::Protocol)?;

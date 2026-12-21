@@ -6,6 +6,7 @@ mod verified;
 mod association;
 pub mod database;
 pub mod migration;
+pub mod schema;
 pub use migration::Migration;
 mod select;
 

@@ -359,7 +359,7 @@ mod tests {
         }
         for bad in ["", "  ", "a\0b"] {
             let mut changes = changes();
-            changes[0].sql = bad;
+            changes[0] = Migration::new(1, "one", bad);
             assert_eq!(
                 Fake("begin").migrate(&changes),
                 Err(TransactionError::Operation(MigrationError::InvalidSql {
@@ -398,8 +398,7 @@ mod tests {
                 version: 2
             }))
         );
-        changes[1].name = "two";
-        changes[1].sql = "SELECT 2";
+        changes[1] = Migration::new(2, "two", "SELECT 2");
         assert_eq!(
             Fake("").migrate(&changes),
             Err(TransactionError::Operation(MigrationError::Diverged {
