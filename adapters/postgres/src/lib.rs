@@ -1,5 +1,7 @@
 //! Connect pack_model's portable API to the isolated PostgreSQL client.
 mod migration;
+mod schema;
+pub use schema::PostgresSchema;
 
 use pack_model::database::{Database, Session};
 use pack_model::{Dialect, FetchError, Model, RawRows, Select};

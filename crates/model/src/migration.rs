@@ -1,20 +1,42 @@
 //! Forward-only, explicitly ordered migrations. The database owns locking,
 //! transactional execution and persistence. The application owns the manifest.
 use super::database::{Database, Session, TransactionError};
+use super::schema::{self, Change, SchemaDialect, SchemaError};
 use super::verified;
 
 /// A reviewed script embedded by the consumer. Versions start at one.
 /// Identity includes the exact name and SQL, including whitespace.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Migration {
     pub version: usize,
     pub name: &'static str,
-    pub sql: &'static str,
+    sql: String,
 }
 
 impl Migration {
     pub fn new(version: usize, name: &'static str, sql: &'static str) -> Self {
-        Self { version, name, sql }
+        Self {
+            version,
+            name,
+            sql: sql.to_string(),
+        }
+    }
+
+    /// Compile a version offline. The exact result is its durable identity.
+    pub fn schema<D: SchemaDialect>(
+        version: usize,
+        name: &'static str,
+        dialect: D,
+        changes: &[Change],
+    ) -> Result<Self, SchemaError> {
+        let schema = schema::validate(changes)?;
+        let sql = dialect.render(&schema)?;
+        Ok(Self { version, name, sql })
+    }
+
+    /// Return the exact SQL compared with the installed version.
+    pub fn sql(&self) -> &str {
+        &self.sql
     }
 }
 

@@ -1,8 +1,10 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_model::database::{Database, Session, TransactionError};
 use pack_model::migration::MigrationError;
+use pack_model::schema::{Change, Column as SchemaColumn, Kind, Text as SchemaText};
 use pack_model::{Column, Id, Migration, Model, PageLimit, Row, RowError, Select, Table, Text};
 use pack_postgres::Postgres;
+use pack_postgres::PostgresSchema;
 
 struct Book {
     id: Id,
@@ -68,7 +70,7 @@ fn main() {
         "add_author",
         "ALTER TABLE public.books ADD COLUMN author text DEFAULT 'Unknown; anonymous'",
     );
-    let changes = [create, author];
+    let mut changes = vec![create, author];
 
     // The test harness also exercises two installers racing on a fresh database.
     let status = db.migration_status(&changes).unwrap();
@@ -108,19 +110,34 @@ fn main() {
         "by_title",
         "CREATE INDEX books_by_title ON public.books (title)",
     );
-    let broken = Migration::new(
+    // Keep installed SQL byte-for-byte. New versions can use typed changes.
+    // Only the live catalog knows that version 1 already added title.
+    let broken = Migration::schema(
         4,
         "broken",
-        "ALTER TABLE public.books ADD COLUMN partial_change integer;
-        ALTER TABLE public.books ADD COLUMN title text",
-    );
+        PostgresSchema,
+        &[
+            Change::AddColumn(
+                "books",
+                SchemaColumn::new("partial_change", Kind::Boolean(Some(false))),
+            ),
+            Change::AddColumn(
+                "books",
+                SchemaColumn::new("title", SchemaText::new()).nullable(),
+            ),
+        ],
+    )
+    .unwrap();
+    changes.push(index);
+    changes.push(broken);
     assert!(matches!(
-        db.migrate(&[create, author, index, broken]),
+        db.migrate(&changes),
         Err(TransactionError::Operation(MigrationError::Install {
             version: 4,
             ..
         }))
     ));
+    changes.pop();
     assert_eq!(db.migration_status(&changes).unwrap().current(), 2);
     let intact = db
         .select(
@@ -135,11 +152,11 @@ fn main() {
     assert_eq!(intact.len(), 1);
     let edited = Migration::new(1, "create_books", "SELECT 1");
     assert!(matches!(
-        db.migrate(&[edited, author]),
+        db.migrate(&[edited, changes[1].clone()]),
         Err(TransactionError::Operation(MigrationError::Diverged {
             version: 1
         }))
     ));
-    assert_eq!(db.migrate(&[create, author, index]).unwrap().current(), 3);
+    assert_eq!(db.migrate(&changes).unwrap().current(), 3);
     println!("Failed batch left neither schema changes nor versions. Drift rejected. Recovery reached version 3.");
 }

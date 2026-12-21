@@ -1,0 +1,188 @@
+//! PostgreSQL DDL for the public schema. Formatting is part of migration history.
+use pack_model::schema::{Change, Column, Kind, Schema, SchemaDialect, SchemaError};
+
+/// Render validated schema declarations offline for the PostgreSQL adapter.
+pub struct PostgresSchema;
+
+// Double quotes within the SQL literal are ordinary characters. Double
+// apostrophes and explicitly escape backslashes independent of session settings.
+fn literal(value: &str) -> String {
+    let quoted = value.replace('\'', "''");
+    if quoted.contains('\\') {
+        format!("E'{}'", quoted.replace('\\', "\\\\"))
+    } else {
+        format!("'{quoted}'")
+    }
+}
+
+fn column(c: &Column) -> String {
+    let name = c.name;
+    let ty = match c.kind {
+        Kind::Identity => {
+            return format!(
+                "{name} bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK ({name} > 0)"
+            )
+        }
+        Kind::Text(_) => "text",
+        Kind::BigInt(_) => "bigint",
+        Kind::Boolean(_) => "boolean",
+        Kind::Timestamp { .. } => "timestamptz",
+    };
+    let mut sql = format!("{name} {ty}");
+    if !c.nullable {
+        sql.push_str(" NOT NULL");
+    }
+    if c.unique {
+        sql.push_str(" UNIQUE");
+    }
+    match c.kind {
+        Kind::Text(text) => {
+            if let Some(value) = text.default {
+                sql.push_str(&format!(" DEFAULT {}", literal(value)));
+            }
+            if let Some(max) = text.printable_bytes {
+                sql.push_str(&format!(
+                    " CHECK (
+        octet_length({name}) BETWEEN 1 AND {max} AND
+        {name} COLLATE \"C\" !~ '[^ -~]' AND btrim({name}) <> ''
+    )"
+                ));
+            }
+            if let Some(values) = text.choices {
+                let choices: Vec<String> = values.iter().map(|v| literal(v)).collect();
+                sql.push_str(&format!(" CHECK ({name} IN ({}))", choices.join(",")));
+            }
+        }
+        Kind::BigInt(number) => {
+            if let Some(value) = number.default {
+                sql.push_str(&format!(" DEFAULT {value}"));
+            }
+            if let Some((table, key)) = number.reference {
+                sql.push_str(&format!(" REFERENCES public.{table}({key})"));
+            }
+            if number.positive {
+                sql.push_str(&format!(" CHECK ({name} > 0)"));
+            }
+        }
+        Kind::Boolean(Some(value)) => sql.push_str(if value {
+            " DEFAULT TRUE"
+        } else {
+            " DEFAULT FALSE"
+        }),
+        Kind::Timestamp { default_now: true } => sql.push_str(" DEFAULT CURRENT_TIMESTAMP"),
+        _ => {}
+    }
+    sql
+}
+
+impl SchemaDialect for PostgresSchema {
+    fn render(&self, schema: &Schema) -> Result<String, SchemaError> {
+        let mut sql = String::new();
+        for change in schema.changes() {
+            match change {
+                Change::CreateTable(table) => {
+                    let mut lines: Vec<String> = table.columns.iter().map(column).collect();
+                    if let Some(key) = table.primary_key {
+                        lines.push(format!("PRIMARY KEY ({})", key.join(", ")));
+                    }
+                    sql.push_str(&format!(
+                        "CREATE TABLE public.{} (\n    {}\n);\n",
+                        table.name,
+                        lines.join(",\n    ")
+                    ));
+                }
+                Change::AddColumn(table, c) => {
+                    sql.push_str(&format!(
+                        "ALTER TABLE public.{table} ADD COLUMN {};\n",
+                        column(c)
+                    ));
+                }
+                Change::Index {
+                    name,
+                    table,
+                    columns,
+                    unique,
+                } => {
+                    let prefix = if *unique { "UNIQUE " } else { "" };
+                    sql.push_str(&format!(
+                        "CREATE {prefix}INDEX {name} ON public.{table} ({});\n",
+                        columns.join(", ")
+                    ));
+                }
+                Change::Sql(raw) => {
+                    sql.push_str(raw);
+                    if !raw.ends_with('\n') {
+                        sql.push('\n');
+                    }
+                }
+            }
+            if sql.len() > 8192 {
+                return Err(SchemaError::TooLarge);
+            }
+        }
+        Ok(sql)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pack_model::schema::{Table, Text};
+    use pack_model::Migration;
+
+    #[test]
+    fn literals_and_unique_index_are_deterministic() {
+        let items = Table::new("items")
+            .add(
+                "label",
+                Text::new()
+                    .one_of(&["O'Brien", "A\\B"])
+                    .default_value("O'Brien"),
+            )
+            .column(Column::new("visible", Kind::Boolean(Some(false))).nullable());
+        let migration = Migration::schema(
+            1,
+            "items",
+            PostgresSchema,
+            &[
+                Change::CreateTable(items),
+                Change::Index {
+                    name: "items_by_label",
+                    table: "items",
+                    columns: &["label"],
+                    unique: true,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            migration.sql(),
+            "CREATE TABLE public.items (
+    label text NOT NULL DEFAULT 'O''Brien' CHECK (label IN ('O''Brien',E'A\\\\B')),
+    visible boolean DEFAULT FALSE
+);
+CREATE UNIQUE INDEX items_by_label ON public.items (label);
+"
+        );
+    }
+
+    #[test]
+    fn script_limit_counts_rendered_bytes_including_line_endings() {
+        let mut changes = Vec::new();
+        for _ in 0..1024 {
+            changes.push(Change::Sql("VALUES;"));
+        }
+        assert_eq!(
+            Migration::schema(1, "limit", PostgresSchema, &changes)
+                .unwrap()
+                .sql()
+                .len(),
+            8192
+        );
+        changes.push(Change::Sql("SELECT 1;"));
+        assert_eq!(
+            Migration::schema(1, "over", PostgresSchema, &changes).err(),
+            Some(SchemaError::TooLarge)
+        );
+    }
+}
