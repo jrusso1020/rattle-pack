@@ -1,9 +1,11 @@
 //! Typed SELECT lists. Only the closed set of expressions below can emit SQL.
+use super::super::database::StreamingSession;
 use super::super::{fetch_decoded, CastValue, Date, Decimal, LocalTimestamp, Time, Timestamp};
 use super::{
     quoted, scalar, BuildError, Column, FetchError, FieldCode, Id, Model, RawRows, Row, RowError,
     Select, Table, Text, MAX_COLUMNS,
 };
+use std::ops::ControlFlow;
 
 /// A projection that returns one value per source row.
 pub enum Fields {}
@@ -49,7 +51,10 @@ mod window;
 pub use group::{GroupBy, GroupedRows, Having};
 pub use keys::Pluck;
 pub use set::{Cte, CtePage, FieldPage, Projected, SetPair};
-pub use window::{FrameBound, FrameMode, Over, Ranking, Window, WindowQuery};
+pub use window::{
+    FrameBound, FrameExclusion, FrameMode, Navigation, Over, RangeInterval, Ranking, Window,
+    WindowQuery,
+};
 
 impl Term {
     fn name(&self) -> Option<&'static str> {
@@ -163,7 +168,14 @@ impl<M: Model> Shape<M, Fields> for Whole<M> {
 }
 
 /// A nullable field selected as `Option<T>`.
-pub struct OptionalColumn<M: Model, T>(Column<M, T>);
+pub struct OptionalColumn<M: Model, T>(pub(super) Column<M, T>);
+
+impl<M: Model, T> Copy for OptionalColumn<M, T> {}
+impl<M: Model, T> Clone for OptionalColumn<M, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 
 impl<M: Model, T> Column<M, T> {
     /// Project a nullable column. Nullability is checked before querying.
@@ -192,7 +204,11 @@ impl<M: Model, T: CastValue> Column<M, T> {
             .and_then(|value| self.validated(value))
             .map_err(|code| RowError::Invalid { column, code })
     }
-    fn decode_optional(&self, row: &Row<'_>, column: usize) -> Result<Option<T>, RowError> {
+    pub(super) fn decode_optional(
+        &self,
+        row: &Row<'_>,
+        column: usize,
+    ) -> Result<Option<T>, RowError> {
         row.optional(column)?
             .map(|_| self.decode_field(row, column))
             .transpose()
@@ -454,6 +470,47 @@ impl<M: Model> Table<M> {
 }
 
 impl<M: Model> Select<M> {
+    pub(crate) fn whole_projection(&self) -> Whole<M> {
+        self.table.whole()
+    }
+
+    pub(crate) fn stream_fields<S: StreamingSession, P: Projection<M, Fields>, B>(
+        mut self,
+        session: &mut S,
+        fields: P,
+        mut visit: impl FnMut(P::Output) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, FetchError<S::Error>> {
+        self.with_dialect(session.dialect());
+        let terms = self.table.terms::<Fields, P>(&fields)?;
+        let mut sql = b"SELECT ".to_vec();
+        render_list(&mut sql, &terms, false);
+        self.render_source(&mut sql);
+        self.render_order(&mut sql);
+        let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
+        let values = self.filter_values();
+        let params: Vec<_> = values.iter().map(Vec::as_slice).collect();
+        let mut row = 0;
+        // A decode error is a local early exit. Let the driver finish closing
+        // the cursor before reporting the failing position to the caller.
+        let flow = session
+            .stream_select(sql, &params, self.limit, |raw| {
+                let decoded = Row::new(&raw, terms.len())
+                    .and_then(|record| fields.read(&record, &mut 0, None));
+                match decoded {
+                    Ok(value) => {
+                        row += 1;
+                        visit(value).map_break(Ok)
+                    }
+                    Err(error) => ControlFlow::Break(Err(FetchError::Decode { row, error })),
+                }
+            })
+            .map_err(FetchError::Adapter)?;
+        match flow {
+            ControlFlow::Continue(()) => Ok(ControlFlow::Continue(())),
+            ControlFlow::Break(result) => result.map(ControlFlow::Break),
+        }
+    }
+
     pub(crate) fn fetch_fields<P: Projection<M, Fields>, E, F>(
         &self,
         fields: P,

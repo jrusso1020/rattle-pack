@@ -6,11 +6,13 @@ A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loop
 
 ## Queries
 
-[Bind a value](examples/parameter.rs) with `LocalRepo::query_one("SELECT $1::text", &[value])`. Use static statements and placeholders for values. PostgreSQL infers parameter types from the statement. The adapter sends Parse, Bind, Execute and Sync in a fresh session for each standalone query.
+[Bind a value](examples/parameter.rs) with `LocalRepo::query_one("SELECT $1::text", &[value])`. Use static statements and placeholders for values. PostgreSQL infers parameter types from the statement. The adapter sends Parse, Bind, Execute and Sync in a fresh session for ordinary standalone queries.
 
 - `query_one` returns zero or one row. `query_many` returns rows in wire order up to the supplied cap of 0 through 64. An additional row produces `TooManyRows` and closes the session. A cap of zero suits statements without a result set. Put a bounded `LIMIT` and a deterministic `ORDER BY` in list queries.
 - Fields are optional byte vectors in text format. SQL NULL and an empty field are distinct. Validate column count, encoding and application invariants when constructing a model.
 - SQL and each of up to 16 text parameters are limited to 8192 bytes and exclude NUL. Responses are bounded to 64 fields per row, 65536 bytes per message body, and 128 message frames per query. Timeouts apply per socket operation.
+
+For PostgreSQL 16+ generic plans, `LocalRepo::explain` and `Transaction::explain` accept a trusted generated SELECT with placeholders. A dedicated [simple Query message](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-SIMPLE-QUERY) sends a fixed EXPLAIN prefix and the statement shape. Never interpolate request data. This low-level interface returns raw JSON which can include expressions from the schema. Use the [typed plan API](../../../docs/database.md#inspecting-a-query-plan) to retain only operations, catalog names and numeric estimates.
 
 ## Transactions
 
@@ -19,6 +21,8 @@ Use `LocalRepo::begin` to obtain a dedicated `Transaction` with the server defau
 `Transaction::write_count` accepts trusted generated INSERT and scoped UPDATE or DELETE statements without RETURNING. It checks the [command tag](https://www.postgresql.org/docs/16/protocol-message-formats.html) and transaction status. An unexpected row, wrong command or malformed count closes the connection. Use [pack_db bulk writes](../../../docs/database.md#bulk-writes) to build these statements with bound values.
 
 `write_returning_many` accepts trusted generated writes with RETURNING. It requires the command tag count to agree with the number of received rows and aborts the session if the caller's remaining row budget is exceeded. A budget of zero admits an all-skipped batch. `write_returning` keeps the one-row limit.
+
+`Transaction::stream_select` opens a forward-only cursor for a trusted SELECT. The declaration, including its fixed prefix, must fit the SQL byte limit. Fetches retain one page of 1 to 64 rows at a time. The driver checks each FETCH count and requires a confirmed CLOSE on exhaustion or early exit. If a Rust caller catches a visitor panic, the transaction requires rollback. On Rattle a panic aborts the process. Use [typed streams](../../../docs/database.md#streaming-inside-a-transaction) for model validation and field projections.
 
 Use [pack_db row locks](../../../docs/database.md#row-locks) for typed locking reads. `Transaction::set_lock_timeout` sets a positive whole number of milliseconds below the socket timeout using SET LOCAL. A rejected duration leaves an active session unchanged. SQLSTATE 55P03 maps to `Error::LockNotAvailable` for both NOWAIT and lock timeouts.
 

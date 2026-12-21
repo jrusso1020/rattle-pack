@@ -4,7 +4,7 @@ use super::super::{association::JoinPart, fetch_decoded, JoinKeys};
 use super::{
     quoted, sealed, verified, BuildError, Column, Dialect, FetchError, FieldCode, Fields, GroupBy,
     Model, Order, Param, PhantomData, Predicate, Projection, RawRows, ReadQuery, Row, RowError,
-    Select, Table, MAX_COLUMNS, MAX_ORDERINGS,
+    Select, Sort, Table, MAX_COLUMNS, MAX_ORDERINGS,
 };
 pub use path::{JoinedPage, JoinedPageFields, PathFields};
 
@@ -32,7 +32,7 @@ pub struct JoinPath<P, R: Model, K> {
     previous: P,
     clause: JoinClause<R>,
     from_source: bool,
-    orderings: Vec<(&'static str, Order)>,
+    orderings: Vec<(&'static str, Sort)>,
     kind: PhantomData<K>,
 }
 
@@ -210,7 +210,7 @@ fn check_keys(row: &Row<'_>, uuid: bool, source: usize, target: usize) -> Result
     Ok(())
 }
 
-fn include_key(names: &mut Vec<&'static str>, key: &'static str) -> usize {
+pub(super) fn include_key(names: &mut Vec<&'static str>, key: &'static str) -> usize {
     if let Some(i) = names.iter().position(|name| *name == key) {
         return i;
     }

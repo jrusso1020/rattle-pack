@@ -138,7 +138,16 @@ impl<'a> LocalRepo<'a> {
     /// Never supply request text as SQL. The prefix check only catches mistakes.
     pub fn select(&self, sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<Row>, Error> {
         let request = select_request(sql, params, max_rows)?;
-        transaction::select(self.connect()?, &request, max_rows)
+        transaction::read_only(self.connect()?, |stream| {
+            transaction::select(stream, &request, max_rows)
+        })
+    }
+
+    /// PostgreSQL 16+ generic plan for a trusted generated SELECT with placeholders.
+    /// No parameter values are sent. Raw JSON may contain catalog expressions.
+    pub fn explain(&self, sql: &str) -> Result<Vec<u8>, Error> {
+        let request = plan_request(sql)?;
+        transaction::read_only(self.connect()?, |stream| explain(stream, &request))
     }
 
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
@@ -184,8 +193,46 @@ impl<'a> LocalRepo<'a> {
     }
 }
 
+// Generic planning requires the original placeholders with no Bind values.
+// Never use this simple Query packet for arbitrary SQL or interpolate a value.
+fn plan_request(sql: &str) -> Result<Vec<u8>, Error> {
+    const PREFIX: &str = "EXPLAIN (GENERIC_PLAN, FORMAT JSON) ";
+    if !valid_selection(sql, 1) || sql.as_bytes().contains(&0) || sql.len() + PREFIX.len() > 8192 {
+        return Err(Error::InvalidInput);
+    }
+    let mut packet = vec![b'Q'];
+    message(&mut packet, format!("{PREFIX}{sql}\0").as_bytes());
+    Ok(packet)
+}
+
+fn explain(stream: &mut TcpStream, request: &[u8]) -> Result<Vec<u8>, Error> {
+    stream.write_all(request).map_err(|_| Error::Unavailable)?;
+    plan_response(stream)
+}
+
+fn plan_response(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
+    let cycle = Cycle {
+        success: b'T',
+        failure: b'E',
+        command: Some(b"EXPLAIN\0"),
+    };
+    let mut reply = receive_from(stream, cycle, 1, Phase::DescribePlan)?;
+    let mut fields = reply.rows.pop().ok_or(Error::Protocol)?;
+    if fields.len() != 1 {
+        return Err(Error::Protocol);
+    }
+    fields.pop().flatten().ok_or(Error::Protocol)
+}
+
+fn valid_selection(sql: &str, max_rows: usize) -> bool {
+    (1..=MAX_ROWS).contains(&max_rows)
+        && sql.len() <= 8192
+        && sql.starts_with("SELECT ")
+        && !sql.contains(';')
+}
+
 fn select_request(sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<u8>, Error> {
-    if !sql.starts_with("SELECT ") || sql.contains(';') || max_rows == 0 {
+    if !valid_selection(sql, max_rows) {
         return Err(Error::InvalidInput);
     }
     query_request(sql, params, max_rows)
@@ -349,6 +396,7 @@ struct Reply {
 }
 
 enum Phase {
+    DescribePlan,
     Parse,
     Bind,
     Execute,
@@ -367,14 +415,30 @@ fn exchange<S: Read + Write>(
 }
 
 fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Reply, Error> {
+    receive_from(stream, cycle, max_rows, Phase::Parse)
+}
+
+fn receive_from<R: Read>(
+    stream: &mut R,
+    cycle: Cycle,
+    max_rows: usize,
+    mut phase: Phase,
+) -> Result<Reply, Error> {
     let mut rows = Vec::new();
-    let mut phase = Phase::Parse;
     for _ in 0..(MAX_ROWS + 64) {
         let (tag, body) = read_message(stream)?;
         if tag == b'N' {
             continue;
         }
         phase = match (phase, tag) {
+            // One computed column named QUERY PLAN, type json (OID 114),
+            // variable length, no type modifier, text format.
+            (Phase::DescribePlan, b'T')
+                if body.as_slice()
+                    == b"\0\x01QUERY PLAN\0\0\0\0\0\0\0\0\0\0\x72\xff\xff\xff\xff\xff\xff\0\0" =>
+            {
+                Phase::Execute
+            }
             (Phase::Parse, b'1') if body.is_empty() => Phase::Bind,
             (Phase::Bind, b'2') if body.is_empty() => Phase::Execute,
             (Phase::Execute, b'D') => {
@@ -385,7 +449,7 @@ fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Rep
                 Phase::Execute
             }
             (Phase::Execute, b'C') => completion(cycle, body)?,
-            (Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
+            (Phase::DescribePlan | Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
                 Phase::Rejected(server_error(body.as_slice())?)
             }
             (Phase::Complete(_), b'E') if cycle.command.is_none() && cycle.success == b'I' => {
@@ -497,6 +561,47 @@ mod tests {
         assert!(prepare("SELECT $1", &[b"bad\0value"]).is_err());
         assert!(prepare("SELECT $1", &[&vec![b'x'; 8193]]).is_err());
         assert!(prepare("SELECT $1", &[&vec![b'x'; 8192]]).is_ok());
+    }
+
+    #[test]
+    fn generic_explain_keeps_placeholders_and_requires_one_json_result() {
+        let packet = plan_request("SELECT $1::text LIMIT $2").unwrap();
+        assert_eq!(packet[0], b'Q');
+        assert_eq!(&packet[1..5], &((packet.len() - 1) as u32).to_be_bytes());
+        assert_eq!(
+            &packet[5..],
+            b"EXPLAIN (GENERIC_PLAN, FORMAT JSON) SELECT $1::text LIMIT $2\0"
+        );
+        for sql in [
+            "DELETE FROM t",
+            "SELECT 1; SELECT 2",
+            "SELECT \0",
+            &format!("SELECT {}", "a".repeat(8180)),
+        ] {
+            assert_eq!(plan_request(sql), Err(Error::InvalidInput));
+        }
+        let mut wire = vec![b'T'];
+        message(
+            &mut wire,
+            b"\0\x01QUERY PLAN\0\0\0\0\0\0\0\0\0\0\x72\xff\xff\xff\xff\xff\xff\0\0",
+        );
+        let description = wire.clone();
+        wire.extend_from_slice(b"D\0\0\0\x0c\0\x01\0\0\0\x02[]");
+        let done = b"C\0\0\0\x0cEXPLAIN\0Z\0\0\0\x05T";
+        let response = [wire.as_slice(), done].concat();
+        assert_eq!(plan_response(&mut response.as_slice()), Ok(b"[]".to_vec()));
+        for invalid in [
+            [description.as_slice(), done].concat(),
+            [wire.as_slice(), b"C\0\0\0\x0dSELECT 1\0Z\0\0\0\x05T"].concat(),
+            [response[..response.len() - 1].as_ref(), b"I"].concat(),
+        ] {
+            assert_eq!(plan_response(&mut invalid.as_slice()), Err(Error::Protocol));
+        }
+        let rejected = b"E\0\0\0\x0cC42601\0\0Z\0\0\0\x05E";
+        assert_eq!(
+            plan_response(&mut rejected.as_slice()),
+            Err(Error::Rejected)
+        );
     }
 
     #[test]

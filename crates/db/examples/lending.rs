@@ -54,7 +54,16 @@ model! {
     }
 }
 
+model! {
+    pub struct Section("sections") {
+        pub id: Id,
+        pub name: Text(32),
+        pub parent: Option<Id> => "parent_id",
+        pub published: bool,
+    }
+}
 associations! {
+    pub has_many Section::children(id) => Section::owner(parent?);
     pub has_many Shelf::placements(id: Uuid) => Placement::shelf(shelf_id);
     pub has_many Book::placements(id) => Placement::book(book_id);
     pub has_many Member::readings(id) => Reading::member(member_id);
@@ -131,7 +140,19 @@ fn install(db: &Postgres<'_>) {
         ],
     )
     .unwrap();
-    db.migrate(&[migration, activation, pins, curation])
+    let sections = Table::new("sections")
+        .add("id", Kind::Identity)
+        .add("name", SqlText::new().printable(32))
+        .column(Column::new("parent_id", BigInt::new().references("sections", "id")).nullable())
+        .add("published", Kind::Boolean(None));
+    let catalog = Migration::schema(
+        5,
+        "catalog",
+        PostgresSchema,
+        &[Change::CreateTable(sections)],
+    )
+    .unwrap();
+    db.migrate(&[migration, activation, pins, curation, catalog])
         .unwrap();
 }
 
@@ -1074,10 +1095,78 @@ fn top_loans(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// The catalog has a public hierarchy and an unpublished branch.
+// A visible section beneath an unpublished parent is unreachable from the root.
+fn catalog_tree(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let mut tx = db.begin().unwrap();
+    let mut create = |name: &str, parent: Option<&Section>, published: bool| {
+        let insert = match parent {
+            Some(owner) => Section::children()?.insert(owner)?,
+            None => Section::insert()?.set_null(Section::parent()?)?,
+        };
+        let insert = insert
+            .set(Section::name()?, &Text::parse(name.as_bytes(), 32).unwrap())?
+            .set(Section::published()?, &published)?;
+        Ok::<_, BuildError>(tx.insert(insert).unwrap().unwrap())
+    };
+    let root = create("Library", None, true)?;
+    let science = create("Science", Some(&root), true)?;
+    let arts = create("Arts", Some(&root), true)?;
+    let space = create("Space", Some(&science), true)?;
+    let draft = create("Draft", Some(&root), false)?;
+    create("Unlisted", Some(&draft), true)?;
+
+    let page = PageLimit::new(12).unwrap();
+    let visible = || {
+        let mut sections = Section::select(page)?;
+        sections
+            .eq(&Section::published()?, &true)?
+            .order_by(&Section::name()?, Order::Asc)?;
+        Ok::<_, BuildError>(sections)
+    };
+    let shallow = visible()?.recursive(Section::children()?, root.id, 1)?;
+    let rows = tx.all(shallow).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|v| (v.depth, v.record.id))
+            .collect::<Vec<_>>(),
+        [(0, root.id), (1, arts.id), (1, science.id)]
+    );
+    let hidden = visible()?.recursive(Section::children()?, draft.id, 3)?;
+    assert!(tx.all(hidden).unwrap().is_empty());
+
+    // Close the loop Library -> Science -> Space -> Library.
+    let cycle = Section::update(Section::id()?, &root.id)?.set(Section::parent()?, &space.id)?;
+    tx.update(cycle).unwrap().unwrap();
+    let down = visible()?
+        .recursive(Section::children()?, root.id, 63)?
+        .select(Section::id()?)?;
+    let visits = tx.all(down).unwrap();
+    assert_eq!(
+        visits
+            .iter()
+            .map(|v| (v.depth, v.record))
+            .collect::<Vec<_>>(),
+        [(0, root.id), (1, arts.id), (1, science.id), (2, space.id)]
+    );
+    let up = visible()?
+        .recursive(Section::owner()?, space.id, 63)?
+        .select(Section::id()?)?;
+    let ancestors = tx.all(up).unwrap();
+    assert_eq!(
+        ancestors.iter().map(|v| v.record).collect::<Vec<_>>(),
+        [space.id, science.id, root.id]
+    );
+    tx.rollback().unwrap();
+    println!("Four visible sections. Both directions stopped at the cycle and skipped the unpublished branch.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db);
     exercise(&db).unwrap();
     full_page(&db).unwrap();
     top_loans(&db).unwrap();
+    catalog_tree(&db).unwrap();
 }

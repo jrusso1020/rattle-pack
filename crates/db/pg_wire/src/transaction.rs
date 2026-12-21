@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use super::{exchange, prepare, query_request, synchronized, terminate, Cycle, Error, Row};
@@ -75,16 +76,23 @@ pub struct Transaction {
     depth: u16,
 }
 
-pub(super) fn select(
+pub(super) fn read_only<T>(
     mut stream: TcpStream,
+    read: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+) -> Result<T, Error> {
+    control(&mut stream, "BEGIN READ ONLY", BEGIN)?;
+    let result = read(&mut stream)?;
+    control(&mut stream, "ROLLBACK", ROLLBACK)?;
+    terminate(&mut stream);
+    Ok(result)
+}
+
+pub(super) fn select(
+    stream: &mut TcpStream,
     request: &[u8],
     limit: usize,
 ) -> Result<Vec<Row>, Error> {
-    control(&mut stream, "BEGIN READ ONLY", BEGIN)?;
-    let rows = exchange(&mut stream, request, QUERY, limit)?.rows;
-    control(&mut stream, "ROLLBACK", ROLLBACK)?;
-    terminate(&mut stream);
-    Ok(rows)
+    Ok(exchange(stream, request, QUERY, limit)?.rows)
 }
 
 impl Transaction {
@@ -168,6 +176,33 @@ impl Transaction {
         self.run(&request, max_rows)
     }
 
+    /// PostgreSQL 16+ generic plan for a trusted generated SELECT. Only
+    /// placeholders reach the server. Raw JSON may contain catalog expressions.
+    pub fn explain(&mut self, sql: &str) -> Result<Vec<u8>, Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        let request = super::plan_request(sql)?;
+        self.on_connection(|stream| super::explain(stream, &request))
+    }
+
+    /// Visit rows of one trusted generated SELECT on this transaction.
+    /// Keep values in Bind fields. The fetch size must be 1 through 64.
+    /// Closing the cursor is part of both normal and early completion.
+    pub fn stream_select<B>(
+        &mut self,
+        sql: &str,
+        params: &[&[u8]],
+        size: usize,
+        visit: impl FnMut(Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        let cursor = Cursor::new(sql, params, size)?;
+        self.on_connection(|stream| cursor.read(stream, visit))
+    }
+
     /// Execute one trusted generated insert, scoped update or scoped delete with RETURNING.
     /// Only the renderer supplies SQL. Values travel in separate Bind fields.
     /// A second returned row closes the session and aborts its transaction.
@@ -237,20 +272,29 @@ impl Transaction {
         max_rows: usize,
         decode: impl FnOnce(super::Reply) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.on_connection(|stream| exchange(stream, request, QUERY, max_rows).and_then(decode))
+    }
+
+    fn on_connection<T>(
+        &mut self,
+        operation: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // If a row visitor unwinds, the cursor may still be open. Only a
+        // confirmed completion can make this transaction committable again.
+        self.require_rollback();
         let stream = self.stream.as_mut().ok_or(Error::TransactionAborted)?;
-        match exchange(stream, request, QUERY, max_rows).and_then(decode) {
-            Ok(value) => Ok(value),
+        match operation(stream) {
+            Ok(value) => {
+                self.state = State::Active;
+                Ok(value)
+            }
             Err(error @ (Error::Rejected | Error::Constraint(_) | Error::LockNotAvailable)) => {
                 self.state = State::Rejected;
                 Err(error)
             }
-            Err(error @ (Error::SerializationFailure | Error::Deadlock)) => {
-                self.require_rollback();
-                Err(error)
-            }
+            Err(error @ (Error::SerializationFailure | Error::Deadlock)) => Err(error),
             Err(error) => {
                 self.stream = None;
-                self.require_rollback();
                 Err(error)
             }
         }
@@ -332,6 +376,60 @@ impl Transaction {
             terminate(&mut stream);
         }
         result
+    }
+}
+
+// A cursor never escapes the one exclusive transaction borrow. Preflight
+// every packet before DECLARE so no local input failure can strand a cursor.
+struct Cursor {
+    open: Vec<u8>,
+    fetch: Vec<u8>,
+    close: Vec<u8>,
+    size: usize,
+}
+
+impl Cursor {
+    fn new(sql: &str, params: &[&[u8]], size: usize) -> Result<Self, Error> {
+        if !super::valid_selection(sql, size) {
+            return Err(Error::InvalidInput);
+        }
+        let declaration = format!("DECLARE pack_stream NO SCROLL CURSOR WITHOUT HOLD FOR {sql}");
+        Ok(Self {
+            open: prepare(&declaration, params)?,
+            fetch: prepare(&format!("FETCH FORWARD {size} FROM pack_stream"), &[])?,
+            close: prepare("CLOSE pack_stream", &[])?,
+            size,
+        })
+    }
+
+    fn read<B>(
+        &self,
+        stream: &mut (impl Read + Write),
+        mut visit: impl FnMut(Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        let open = Cycle {
+            command: Some(b"DECLARE CURSOR\0"),
+            ..QUERY
+        };
+        let close = Cycle {
+            command: Some(b"CLOSE CURSOR\0"),
+            ..QUERY
+        };
+        exchange(stream, &self.open, open, 0)?;
+        let result = 'scan: loop {
+            let page = returned(exchange(stream, &self.fetch, QUERY, self.size)?, b"FETCH ")?;
+            let last = page.len() < self.size;
+            for row in page {
+                if let ControlFlow::Break(value) = visit(row) {
+                    break 'scan ControlFlow::Break(value);
+                }
+            }
+            if last {
+                break ControlFlow::Continue(());
+            }
+        };
+        exchange(stream, &self.close, close, 0)?;
+        Ok(result)
     }
 }
 
@@ -569,6 +667,69 @@ mod tests {
         assert!(check_set(b"SET\0").is_ok());
         assert_eq!(check_set(b"SELECT 1\0"), Err(Error::Protocol));
         assert_eq!(check_set(b"SET"), Err(Error::Protocol));
+    }
+
+    #[test]
+    fn cursor_requests_bound_fetches_and_confirm_close_before_returning_a_break() {
+        for size in [0, 65] {
+            assert!(matches!(
+                Cursor::new("SELECT 1", &[], size),
+                Err(Error::InvalidInput)
+            ));
+        }
+        for bad in ["DELETE FROM jobs", "SELECT 1; SELECT 2"] {
+            assert!(matches!(Cursor::new(bad, &[], 1), Err(Error::InvalidInput)));
+        }
+        let value = b"Sam's $1";
+        let cursor = Cursor::new("SELECT $1::text", &[value], 1).unwrap();
+        let open = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x13DECLARE CURSOR\0Z\0\0\0\x05T";
+        let page =
+            b"1\0\0\0\x042\0\0\0\x04D\0\0\0\x0b\0\x01\0\0\0\x01aC\0\0\0\x0cFETCH 1\0Z\0\0\0\x05T";
+        let close = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x11CLOSE CURSOR\0Z\0\0\0\x05T";
+        let response = [open.as_slice(), page, close].concat();
+        let mut wire = Wire {
+            reply: &response,
+            sent: Vec::new(),
+            fail_write: false,
+        };
+        assert_eq!(
+            cursor.read(&mut wire, |_| ControlFlow::Break(7)),
+            Ok(ControlFlow::Break(7))
+        );
+        assert_eq!(
+            wire.sent,
+            [
+                prepare(
+                    "DECLARE pack_stream NO SCROLL CURSOR WITHOUT HOLD FOR SELECT $1::text",
+                    &[value]
+                )
+                .unwrap(),
+                prepare("FETCH FORWARD 1 FROM pack_stream", &[]).unwrap(),
+                prepare("CLOSE pack_stream", &[]).unwrap(),
+            ]
+            .concat()
+        );
+        assert!(wire.reply.is_empty());
+
+        // A failed close supersedes the consumer's break value.
+        let wrong_close = [open.as_slice(), page, open].concat();
+        wire.reply = &wrong_close;
+        assert_eq!(
+            cursor.read(&mut wire, |_| ControlFlow::Break(7)),
+            Err(Error::Protocol)
+        );
+        // Refuse to deliver a row if its FETCH count was inconsistent.
+        let mut wrong_count = response.clone();
+        let n = wrong_count
+            .windows(7)
+            .position(|s| s == b"FETCH 1")
+            .unwrap();
+        wrong_count[n + 6] = b'0';
+        wire.reply = &wrong_count;
+        assert_eq!(
+            cursor.read::<()>(&mut wire, |_| panic!("unconfirmed row")),
+            Err(Error::Protocol)
+        );
     }
 
     #[test]

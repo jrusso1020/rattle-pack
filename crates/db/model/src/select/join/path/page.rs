@@ -2,7 +2,7 @@
 use super::super::super::super::{
     AssociationKey, CastValue, CompositeHasMany, ForeignKey, HasMany,
 };
-use super::super::super::{batch::DecodeKey, CursorKey, PageLimit, WithChildren};
+use super::super::super::{batch::DecodeKey, CursorKey, PageLimit, SingleQuery, WithChildren};
 use super::*;
 
 // Only declared has-many links can supply the matching columns and join keys.
@@ -147,7 +147,7 @@ impl<L: Model> Select<L> {
                 if join.previous.orderings.len() >= MAX_ORDERINGS {
                     return Err(BuildError::TooManyOrderings);
                 }
-                join.previous.orderings.push((owner, Order::Asc));
+                join.previous.orderings.push((owner, Order::Asc.into()));
             }
         }
         join.previous.with_dialect(Dialect::Postgres);
@@ -177,7 +177,7 @@ impl<L: Model, R: Entity, I: PageParent<R>, K: CursorKey<R>> JoinedPage<L, R, I,
         if self.pages.checkpoints.iter().any(|(id, _)| *id == parent) {
             return Err(BuildError::DuplicateCursor);
         }
-        let seek = self.pages.key.seek(last, self.pages.direction, false)?;
+        let seek = self.pages.key.seek(&last, self.pages.direction, false)?;
         let condition = parent.matches(&self.pages.foreign)?.negate().or(seek)?;
         self.join
             .room(condition.terms, condition.bindings.len() + 1)?;
@@ -215,6 +215,17 @@ impl<L: Model, R: Entity, I: PageParent<R>, K: CursorKey<R>> JoinedPage<L, R, I,
             indexes,
         })
     }
+}
+
+impl<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>> SingleQuery for JoinedPage<L, R, I, K> where
+    Self: ReadQuery
+{
+}
+impl<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>, A, B> SingleQuery
+    for JoinedPageFields<L, R, I, K, A, B>
+where
+    Self: ReadQuery,
+{
 }
 
 impl<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>> sealed::Sealed
@@ -291,7 +302,7 @@ impl<
                     .checkpoints
                     .iter()
                     .find(|(id, _)| *id == parent)
-                    .map(|(_, pos)| *pos);
+                    .map(|(_, pos)| pos.clone());
                 result.push(WithChildren {
                     record,
                     children: vec![],
@@ -305,7 +316,9 @@ impl<
             if let Some((point, value)) = matched {
                 let group = result.last_mut().unwrap();
                 if group.children.len() >= usize::from(limit)
-                    || last.is_some_and(|p| !K::compare(p, point, self.pages.direction).is_lt())
+                    || last
+                        .as_ref()
+                        .is_some_and(|p| !K::compare(p, &point, self.pages.direction).is_lt())
                 {
                     return Err(invalid);
                 }

@@ -120,7 +120,7 @@ pub struct CtePage<M: Model, P> {
     names: Vec<&'static str>,
     fields: P,
     filters: Vec<Predicate<M>>,
-    orderings: Vec<(&'static str, Order)>,
+    orderings: Vec<(&'static str, Sort)>,
     limit: PageLimit,
 }
 
@@ -169,10 +169,10 @@ impl<M: Model, P: Projection<M, Fields>> Operand for CtePage<M, P> {
     fn names(&self) -> &[&'static str] {
         &self.names
     }
-    fn orderings(&self) -> &[(&'static str, Order)] {
+    fn orderings(&self) -> &[(&'static str, Sort)] {
         &self.orderings
     }
-    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Order)> {
+    fn orderings_mut(&mut self) -> &mut Vec<(&'static str, Sort)> {
         &mut self.orderings
     }
     fn limit(&self) -> PageLimit {

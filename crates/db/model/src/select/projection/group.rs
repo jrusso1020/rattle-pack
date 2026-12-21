@@ -1,6 +1,8 @@
 //! Grouped reports share projections, row bounds and parameter accounting with SELECT.
-use super::super::join::{fields, JoinClause};
-use super::super::{verified, BindValue, Dialect, Order, Param, PhantomData, Table, MAX_ORDERINGS};
+use super::super::join::JoinClause;
+use super::super::{
+    verified, BindValue, Dialect, Order, Param, PhantomData, Sort, Table, MAX_ORDERINGS,
+};
 use super::{
     fetch_decoded, render_list, Aggregate, Aggregates, BuildError, Date, Decimal, FetchError,
     Fields, Id, LocalTimestamp, Model, Projection, RawRows, Row, Select, Term, Text, Time,
@@ -75,7 +77,7 @@ pub struct GroupBy<M: Model, K, R: Model = M> {
     keys: K,
     names: Vec<&'static str>,
     having: Vec<Having<R>>,
-    orderings: Vec<(Term, Order)>,
+    orderings: Vec<(Term, Sort)>,
 }
 
 impl<M: Model> Select<M> {
@@ -143,7 +145,7 @@ impl<M: Model, K: Projection<M, Fields>, R: Model> GroupBy<M, K, R> {
         if self.orderings.len() >= MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
         }
-        self.orderings.push((term, direction));
+        self.orderings.push((term, direction.into()));
         Ok(self)
     }
 
@@ -166,7 +168,7 @@ impl<M: Model, K: Projection<M, Fields>, R: Model> GroupBy<M, K, R> {
         let mut sql = b"SELECT ".to_vec();
         let joined = self.join.is_some();
         let prefix: &[u8] = if joined { b"l." } else { b"" };
-        fields(&mut sql, prefix, &self.names);
+        query.render_keys(&mut sql, prefix, &self.names);
         sql.extend_from_slice(b", ");
         render_list(&mut sql, &terms, joined);
         let (mut number, mut values) = match &self.join {
@@ -174,7 +176,7 @@ impl<M: Model, K: Projection<M, Fields>, R: Model> GroupBy<M, K, R> {
             None => (query.render_source(&mut sql), query.filter_values()),
         };
         sql.extend_from_slice(b" GROUP BY ");
-        fields(&mut sql, prefix, &self.names);
+        query.render_keys(&mut sql, prefix, &self.names);
         let sqlite = dialect == Dialect::Sqlite;
         for (index, condition) in self.having.into_iter().enumerate() {
             sql.extend_from_slice(if index == 0 { b" HAVING " } else { b" AND " });

@@ -5,8 +5,8 @@ use super::super::{
     PgRange, RangeElement,
 };
 use super::{
-    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, Order, PhantomData,
-    Select, Text, MAX_FILTERS,
+    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Select, Sort,
+    Text, MAX_FILTERS,
 };
 
 #[derive(Clone, Copy)]
@@ -48,12 +48,19 @@ enum Output {
         outer: &'static str,
         op: Comparison,
         inner: &'static str,
-        orderings: Vec<(&'static str, Order)>,
+        orderings: Vec<(&'static str, Sort)>,
     },
 }
 
 #[derive(Clone)]
 enum Expression {
+    False,
+    Cursor {
+        column: &'static str,
+        comparison: std::cmp::Ordering,
+        bytewise: bool,
+        null_matches: Option<bool>,
+    },
     Pairs([(&'static str, bool); 2]),
     Test {
         column: &'static str,
@@ -296,6 +303,26 @@ impl<M: Model, T: BindValue> Column<M, T> {
         })
     }
 
+    pub(super) fn cursor_test(
+        &self,
+        value: &T,
+        comparison: std::cmp::Ordering,
+        bytewise: bool,
+        null_matches: Option<bool>,
+    ) -> Predicate<M> {
+        Predicate {
+            expr: Expression::Cursor {
+                column: self.name,
+                comparison,
+                bytewise,
+                null_matches,
+            },
+            terms: 1,
+            bindings: vec![value.to_bind_bytes()],
+            model: PhantomData,
+        }
+    }
+
     pub fn eq(&self, value: &T) -> Predicate<M> {
         self.test(Operator::Equal, vec![value.to_bind_bytes()])
     }
@@ -528,6 +555,15 @@ impl<M: Model> Predicate<M> {
         })
     }
 
+    pub(super) fn never() -> Self {
+        Self {
+            expr: Expression::False,
+            terms: 1,
+            bindings: vec![],
+            model: PhantomData,
+        }
+    }
+
     /// Require both conditions within a single group.
     pub fn and(self, other: Self) -> Result<Self, BuildError> {
         self.combine(other, Expression::And)
@@ -623,7 +659,8 @@ impl Expression {
     fn allowed(&self, columns: &[&str]) -> bool {
         match self {
             Self::Pairs(parts) => parts.iter().all(|(name, _)| columns.contains(name)),
-            Self::Test { column, .. } => columns.contains(column),
+            Self::False => true,
+            Self::Test { column, .. } | Self::Cursor { column, .. } => columns.contains(column),
             Self::Outer { inner, .. } => columns.contains(inner),
             Self::Subquery {
                 output, filters, ..
@@ -648,12 +685,51 @@ impl Expression {
             Self::And(pair) | Self::Or(pair) => {
                 pair.0.outer_allowed(columns) && pair.1.outer_allowed(columns)
             }
-            Self::Test { .. } | Self::Pairs(_) | Self::Subquery { .. } => true,
+            Self::False
+            | Self::Cursor { .. }
+            | Self::Test { .. }
+            | Self::Pairs(_)
+            | Self::Subquery { .. } => true,
         }
     }
 
     fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8, scope: Scope<'_>) {
         match self {
+            Self::False => sql.extend_from_slice(b"FALSE"),
+            Self::Cursor {
+                column,
+                comparison,
+                bytewise,
+                null_matches,
+            } => {
+                use std::cmp::Ordering;
+                if null_matches.is_some() {
+                    sql.push(b'(');
+                }
+                if !matches!(scope, Scope::Table(_)) {
+                    scope.qualify(sql);
+                }
+                quoted(sql, column);
+                if *bytewise {
+                    sql.extend_from_slice(br#" COLLATE "C""#);
+                }
+                sql.extend_from_slice(match comparison {
+                    Ordering::Less => b" < ",
+                    Ordering::Equal => b" = ",
+                    Ordering::Greater => b" > ",
+                });
+                verified::append_placeholder(sql, sqlite, *number);
+                *number += 1;
+                // Inclusive bounds negate the entire seek. Never leave UNKNOWN
+                // in a nullable comparison, even on an equality prefix.
+                if let Some(include) = null_matches {
+                    sql.extend_from_slice(if *include {
+                        b") IS NOT FALSE"
+                    } else {
+                        b") IS TRUE"
+                    });
+                }
+            }
             Self::Outer {
                 inner,
                 comparison,

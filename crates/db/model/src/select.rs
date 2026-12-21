@@ -6,6 +6,8 @@ use super::{
 };
 use std::marker::PhantomData;
 
+mod recursive;
+pub use recursive::{AtDepth, Recursive};
 mod join;
 pub use join::{
     Entity, Inner, Join, JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Left, PathFields,
@@ -28,6 +30,16 @@ pub trait ReadQuery: sealed::Sealed {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>;
 }
 
+/// A sealed read that renders exactly one SELECT without loading other rows.
+/// Multi-statement preloads deliberately do not implement this trait.
+pub trait SingleQuery: ReadQuery {}
+
+impl<M: Model> SingleQuery for Select<M> {}
+impl<S> SingleQuery for Projected<S> where Self: ReadQuery {}
+impl<M: Model, P, W> SingleQuery for WindowQuery<M, P, W> where Self: ReadQuery {}
+impl<P, R: Model, K> SingleQuery for JoinPath<P, R, K> where Self: ReadQuery {}
+impl<P, S> SingleQuery for PathFields<P, S> where Self: ReadQuery {}
+
 impl<M: Model> sealed::Sealed for Select<M> {}
 impl<M: Model> ReadQuery for Select<M> {
     type Output = M;
@@ -42,9 +54,9 @@ impl<M: Model> ReadQuery for Select<M> {
 
 mod projection;
 pub use projection::{
-    count_rows, Aggregate, Aggregates, Cte, CtePage, FieldPage, Fields, FrameBound, FrameMode,
-    GroupBy, GroupedRows, Having, OptionalColumn, Over, Pluck, Projected, Projection, Ranking,
-    SetPair, Window, WindowQuery,
+    count_rows, Aggregate, Aggregates, Cte, CtePage, FieldPage, Fields, FrameBound, FrameExclusion,
+    FrameMode, GroupBy, GroupedRows, Having, Navigation, OptionalColumn, Over, Pluck, Projected,
+    Projection, RangeInterval, Ranking, SetPair, Window, WindowQuery,
 };
 
 pub(super) const MAX_COLUMNS: usize = 64;
@@ -77,6 +89,8 @@ pub enum BuildError {
     EmptyFilter,
     /// Scalar subqueries must explicitly select at most one row.
     ScalarLimit,
+    /// Maximum traversal depth exceeds 63 edges.
+    RecursiveDepth,
     TooManyBindings,
     /// A SELECT accepts at most 64 filter terms, including NULL checks.
     TooManyFilters,
@@ -105,6 +119,8 @@ pub enum BuildError {
     NotNullable,
     MissingReader,
     NullableCursor,
+    /// A nullable checkpoint needs an explicit NULLS FIRST or NULLS LAST.
+    MissingNullOrder,
     CursorOrder,
     /// Invalid window frame or unsupported RANGE offset.
     WindowFrame,
@@ -285,6 +301,75 @@ impl BindValue for bool {
 pub enum Order {
     Asc,
     Desc,
+    AscNullsFirst,
+    AscNullsLast,
+    DescNullsFirst,
+    DescNullsLast,
+}
+
+impl Order {
+    fn descending(self) -> bool {
+        matches!(
+            self,
+            Self::Desc | Self::DescNullsFirst | Self::DescNullsLast
+        )
+    }
+
+    fn nulls_first(self) -> Option<bool> {
+        match self {
+            Self::AscNullsFirst | Self::DescNullsFirst => Some(true),
+            Self::AscNullsLast | Self::DescNullsLast => Some(false),
+            Self::Asc | Self::Desc => None,
+        }
+    }
+
+    fn reverse(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+            Self::AscNullsFirst => Self::DescNullsLast,
+            Self::AscNullsLast => Self::DescNullsFirst,
+            Self::DescNullsFirst => Self::AscNullsLast,
+            Self::DescNullsLast => Self::AscNullsFirst,
+        }
+    }
+}
+
+// Keep the collation attached to the ordering as it moves into joins,
+// subqueries or projections. Only text cursor fields request byte order.
+#[derive(Clone, Copy)]
+pub struct Sort {
+    direction: Order,
+    bytewise: bool,
+}
+
+impl From<Order> for Sort {
+    fn from(direction: Order) -> Self {
+        Self {
+            direction,
+            bytewise: false,
+        }
+    }
+}
+
+impl Sort {
+    fn render(self, sql: &mut Vec<u8>) {
+        if self.bytewise {
+            sql.extend_from_slice(br#" COLLATE "C""#);
+        }
+        sql.extend_from_slice(if self.direction.descending() {
+            b" DESC"
+        } else {
+            b" ASC"
+        });
+        if let Some(first) = self.direction.nulls_first() {
+            sql.extend_from_slice(if first {
+                b" NULLS FIRST"
+            } else {
+                b" NULLS LAST"
+            });
+        }
+    }
 }
 
 /// Which numbered placeholder syntax the adapter accepts.
@@ -349,28 +434,25 @@ pub use predicate::{Correlation, Predicate, Subquery};
 pub struct Select<M: Model> {
     table: Table<M>,
     filters: Vec<Predicate<M>>,
-    orderings: Vec<(&'static str, Order)>,
+    orderings: Vec<(&'static str, Sort)>,
     limit: PageLimit,
     dialect: Dialect,
 }
 
-fn render_orderings(sql: &mut Vec<u8>, orderings: &[(&str, Order)]) {
+fn render_orderings(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
     if !orderings.is_empty() {
         sql.extend_from_slice(b" ORDER BY ");
         render_order_terms(sql, orderings);
     }
 }
 
-fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Order)]) {
+fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
     for (index, &(column, order)) in orderings.iter().enumerate() {
         if index != 0 {
             sql.extend_from_slice(b", ");
         }
         quoted(sql, column);
-        match order {
-            Order::Asc => sql.extend_from_slice(b" ASC"),
-            Order::Desc => sql.extend_from_slice(b" DESC"),
-        }
+        order.render(sql);
     }
 }
 
@@ -494,6 +576,10 @@ impl<M: Model> Select<M> {
         column: &Column<M, T>,
         order: Order,
     ) -> Result<&mut Self, BuildError> {
+        self.sort_by(column, order.into())
+    }
+
+    fn sort_by<T>(&mut self, column: &Column<M, T>, order: Sort) -> Result<&mut Self, BuildError> {
         self.check_column(column.name)?;
         if self.orderings.len() == MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
@@ -582,11 +668,8 @@ impl<M: Model> Select<M> {
             return Err(FetchError::MissingOrder);
         }
         if reverse {
-            for (_, direction) in &mut self.orderings {
-                *direction = match direction {
-                    Order::Asc => Order::Desc,
-                    Order::Desc => Order::Asc,
-                };
+            for (_, sort) in &mut self.orderings {
+                sort.direction = sort.direction.reverse();
             }
         }
         self.with_limit(PageLimit::new(1).unwrap());

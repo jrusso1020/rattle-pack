@@ -864,10 +864,80 @@ pub mod audit {
 }
 ```
 
-- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `Uuid`, `Date`, `Time`, `LocalTimestamp`, `Timestamp`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
+- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct columns from one model. Generated `Id`, `Uuid`, `Date`, `Time`, `LocalTimestamp`, `Timestamp`, `i64`, `bool` and `Text` fields work, including [nullable fields](#nullable-and-text-cursors). The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
 - Use `batches_in` to divide a scan into `..split` and `split..`. Only the second worker owns the split. A range like `start..=end` includes both endpoints. Bounds follow the declared traversal order, so a descending field can start at a higher value. A checkpoint always excludes the last processed tuple. Reuse the same scope, range and ordering on restart. Keep authorization filters on the selection.
-- Each endpoint and each continuation costs `2n - 1` filter parameters and comparisons for `n` columns. A two-column range with both endpoints reserves nine of the 15 parameters including the continuation, leaving six for application filters. A batch reserves space even on the first read.
+- Each endpoint and each continuation costs up to `2n - 1` filter parameters and comparisons for `n` columns. A two-column range with both endpoints reserves nine of the 15 parameters including the continuation, leaving six for application filters. A batch reserves space for the largest continuation even on the first read. A NULL checkpoint component uses no parameters.
 - Run `scripts/showcase bulk` for [the full audit](../crates/db/examples/bulk.rs). It resumes within the first depot, then checks that two adjacent ranges cover the same 72 records in PostgreSQL order. The example collects IDs to verify the test. A worker can process a page at a time.
+
+### Nullable and text cursors
+
+To show a supplier's retired offers first, order by retirement version descending with NULLs last. Active offers all have a NULL version. Continue through them by SKU, then ID to break ties. This uses the [Price model](#projections-and-aggregates) below.
+
+```rust
+pub type OfferPosition = (Option<pack_db::Id>, pack_db::Text, pack_db::Id);
+
+pub fn offer_page(supplier: pack_db::Id, after: Option<OfferPosition>)
+    -> Result<pack_db::Select<report::Price>, pack_db::BuildError>
+{
+    use pack_db::{Order, PageLimit};
+    use report::Price;
+
+    let mut offers = Price::select(PageLimit::new(2).unwrap())?;
+    offers.eq(&Price::supplier()?, &supplier)?;
+    offers.page_by(
+        (Price::retired()?.optional(), Price::sku()?, Price::id()?),
+        (Order::DescNullsLast, Order::Asc, Order::Asc),
+        after,
+    )
+}
+```
+
+- Pass `None` for page one. To continue, pass `Some((last.retired, last.sku.clone(), last.id))`. A checkpoint like `Some((None, sku, id))` resumes inside the active offers. Keep the underlying data stable across pages when you need a consistent scan.
+- Wrap each nullable key with `optional()` and choose `AscNullsFirst`, `AscNullsLast`, `DescNullsFirst` or `DescNullsLast`. Implicit placement returns `BuildError::MissingNullOrder`. The same key and order work in `batches_in` and `join_per_parent`.
+- PostgreSQL text cursor comparisons and sorting use `COLLATE "C"` so the order agrees with Rust byte comparisons even on case-insensitive columns. Use the same collation in a supporting index. Ordinary `order_by` keeps the column's configured collation.
+- Positions containing `Text` own their bytes. Generic callers can clone a checkpoint to reuse it. Exhaustive matches on `Order` must handle the four explicit placements. Matches on `BuildError` must account for `MissingNullOrder`.
+- Run `scripts/showcase bulk` to see a [stock scan](../crates/db/examples/bulk.rs) resume among unassigned items and compare the full result with a single PostgreSQL sort.
+
+## Streaming inside a transaction
+
+Choose a stream for a single ordered result that can exceed 64 rows. PostgreSQL holds a [forward-only cursor](https://www.postgresql.org/docs/16/sql-declare.html) on the transaction's connection. Use [keyset batches](#keyset-pages-and-batch-reads) when you need a checkpoint to resume on another connection.
+
+Import `StreamingSession` and call `tx.stream_all(selection, visit)` for whole models or `tx.stream_fields(selection, fields, visit)` for a projection. **The selection's page size controls rows per fetch.** Both methods visit the entire filtered scope unless you stop them. All filters, including a starting keyset condition, and the requested order remain in effect.
+
+For example, walk a supplier's [active prices](#projections-and-aggregates) in ID order. Return the first ID that would put the running total over budget. The visitor retains only the running total.
+
+```rust
+pub fn over_budget<S: pack_db::StreamingSession>(
+    tx: &mut S,
+    supplier: pack_db::Id,
+    budget_cents: i128,
+) -> Result<Option<pack_db::Id>, pack_db::FetchError<S::Error>> {
+    use pack_db::{Order, PageLimit};
+    use report::Price;
+    use std::ops::ControlFlow::{Break, Continue};
+
+    let id = Price::id()?;
+    let mut prices = Price::select(PageLimit::new(16).unwrap())?;
+    prices.eq(&Price::supplier()?, &supplier)?
+        .is_null(&Price::retired()?)?
+        .order_by(&id, Order::Asc)?;
+
+    let mut total = 0_i128;
+    let result = tx.stream_fields(prices, (id, Price::cents()?), |(id, cents)| {
+        total += i128::from(cents);
+        if total > budget_cents { Break(id) } else { Continue(()) }
+    })?;
+    Ok(result.break_value())
+}
+```
+
+Use `db.transaction(|tx| over_budget(tx, supplier, 10_000))` to run the example. Exhaustion returns `Continue(())` even for an empty selection. `Break(value)` stops delivery immediately. Each fetch buffers up to 64 raw rows, and only visited rows are decoded. PostgreSQL may still need to sort the full result.
+
+- The stream exclusively borrows the transaction. Keep the visitor short. A new statement at Read Committed can see changes committed after the cursor opened. The active cursor keeps its original view.
+- The driver closes the cursor before returning a result or a local decoding error. `FetchError::Decode` reports a zero-based position across fetches. A cleanup failure takes precedence. Propagate driver failures. Roll back if Rust catches a visitor panic. Rattle aborts on panic. Return `ControlFlow::Break(value)` to stop a stream cleanly.
+- Earlier visits may already have run when an error occurs. Transaction rollback cannot undo external side effects. The driver never retries a visitor. For work that must follow a commit, see [transaction callbacks](#transaction-callbacks).
+
+Run `scripts/showcase bulk` for the [inventory stream](../crates/db/examples/bulk.rs). A second connection adds an item during the scan. A later stream stops partway through a fetch and the same transaction confirms cleanup through `pg_cursors` before writing and committing.
 
 ## Projections and aggregates
 
@@ -972,7 +1042,7 @@ Use `window` to keep every matching row and calculate values across related rows
 pub type RankedPrice = ((pack_db::Id, i64), (u64, Option<i128>));
 
 pub fn price_report(suppliers: &[pack_db::Id])
-    -> Result<impl pack_db::ReadQuery<Output = RankedPrice>, pack_db::BuildError>
+    -> Result<impl pack_db::SingleQuery<Output = RankedPrice>, pack_db::BuildError>
 {
     use pack_db::{FrameBound, FrameMode, Order, PageLimit, Window};
     use report::Price;
@@ -1005,11 +1075,82 @@ For prices 50, 50 and 125, ordering only by cents gives ranks 1, 1 and 3. `dense
 | --- | --- |
 | `Rows` | One row in window order |
 | `Groups` | All peers with equal ordering values. Requires an order |
-| `Range` | The current peer group for a current-row boundary. Only current and unbounded endpoints are supported |
+| `Range` | The current peer group for a current-row boundary. Use [range_by](#neighboring-values-and-price-ranges) for distances |
 
 Bounds are inclusive. Use `UnboundedPreceding`, `Preceding(n)`, `CurrentRow`, `Following(n)` or `UnboundedFollowing`. PostgreSQL's [default frame](https://www.postgresql.org/docs/16/functions-window.html) extends through the current row's last peer, or the entire partition without ordering. Use `over(count_rows())` for a count including NULLs. An empty frame returns zero for counts and `None` for sums. PostgreSQL does not support `count_distinct()` over a window.
 
 Window values share the 64-column result limit with the ordinary fields. Each numeric frame offset takes one of the 15 filter bindings every time the expression occurs. Run `scripts/showcase upserts` for [the example with ties, empty frames and a partition change](../crates/db/examples/upserts.rs).
+
+### Neighboring values and price ranges
+
+For each offer, show the previous and next price, the supplier's highest price, and how many offers fall within 30 cents but have a different price. A previous row needs a stable tie-breaker. A price band needs exactly one ordering expression so its distance has a single unit.
+
+```rust
+pub type PriceNeighbors = (pack_db::Id, (Option<i64>, Option<i64>, Option<i64>, u64));
+
+pub fn price_neighbors(supplier: pack_db::Id)
+    -> Result<impl pack_db::SingleQuery<Output = PriceNeighbors>, pack_db::BuildError>
+{
+    use pack_db::{count_rows, FrameBound::*, FrameExclusion, FrameMode, Order, PageLimit, Window};
+    use report::Price;
+
+    let id = Price::id()?;
+    let cents = Price::cents()?;
+    let sequence = Window::new()
+        .order_by(cents, Order::Asc)?
+        .order_by(id, Order::Asc)?
+        .frame(FrameMode::Rows, UnboundedPreceding, UnboundedFollowing)?;
+    let band = Window::new()
+        .range_by(cents, Order::Asc, Preceding(30), Following(30))?
+        .exclude(FrameExclusion::Group);
+
+    let mut offers = Price::select(PageLimit::new(20).unwrap())?;
+    offers.eq(&Price::supplier()?, &supplier)?
+        .is_null(&Price::retired()?)?
+        .order_by(&cents, Order::Asc)?
+        .order_by(&id, Order::Asc)?;
+    offers.window(id, (
+        sequence.lag(cents), sequence.lead(cents),
+        sequence.last_value(cents), band.over(count_rows()),
+    ))
+}
+```
+
+Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each offer at 50 counts just the one at 80. The offer at 80 has two and the one at 125 has none.
+
+- `lag` and `lead` move one row within the partition regardless of the frame. Use `lag_by(cents, 2, Some(&0))?` to return zero when there is no second preceding row. A present row with a NULL value still returns `None`. Zero offset selects this row and negative offsets reverse direction. Each default must satisfy the column's validation.
+- `first_value`, `last_value` and `nth_value(cents, 2)?` read the frame **after** exclusions. Positions start at one. An empty frame, absent position or NULL field gives `None`. The explicit full frame above makes `last_value` see the end of the partition.
+- `FrameExclusion::CurrentRow` removes only this row. `Group` also removes its ordering peers. `Ties` removes the other peers and keeps this row if it belongs to the frame. `NoOthers` keeps the original frame. Calling `exclude` alone uses the default frame.
+- Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
+- Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
+
+## Inspecting a query plan
+
+On PostgreSQL 16 or later, use `db.explain(query)` to see how the planner expects to read the data. For example, check which scans feed the [price window report](#window-reports) before deciding whether to add an index.
+
+```rust
+pub fn inspect_prices(
+    db: &pack_db::Postgres<'_>,
+    suppliers: &[pack_db::Id],
+) -> Result<pack_db::QueryPlan, pack_db::ExplainError> {
+    let plan = db.explain(price_report(suppliers)?)?;
+    for node in plan.nodes() {
+        if let Some(table) = &node.relation {
+            println!("{table} via {:?}, estimated row count {}", node.kind, node.rows);
+        }
+    }
+    Ok(plan)
+}
+```
+
+The return value is the root of a tree. Follow `children` for the structure or use `nodes()` to walk it in pre-order. Each node includes its operation, estimated output rows, average row width in bytes, startup and total cost, and any relation or index name. PostgreSQL uses [relative cost units](https://www.postgresql.org/docs/16/using-explain.html). A sequential scan can be the cheapest choice for a small table.
+
+- `db.explain` opens a read-only session. `tx.explain` uses the current transaction's catalog and planner settings. Both send [EXPLAIN (GENERIC_PLAN, FORMAT JSON)](https://www.postgresql.org/docs/16/sql-explain.html) with placeholders. The inspected SELECT never runs. There is no ANALYZE option.
+- **Bound values stay in the client.** Estimates ignore the actual filter values and page size. A query planned with specific values may use a different index. The typed result omits SQL, filters and other expressions. Catalog names remain visible, so treat plans as schema information.
+- Pass a `SingleQuery` such as a selection, projection, association join, window, set operation or common table expression. If a helper returns `impl ReadQuery`, expose `impl SingleQuery` when it builds one statement. Multi-query preloads depend on parent data and are excluded.
+- The statement including its prefix must fit 8192 bytes. The typed decoder accepts one JSON document up to 8192 bytes and 32 levels of nesting. Oversized documents return `ExplainError::PlanTooLarge`. Invalid structures return `InvalidPlan`. A server response beyond the driver's frame limit fails at the wire layer.
+
+Run `scripts/showcase upserts` for the [supplier catalog](../crates/db/examples/upserts.rs). It changes both the supplier and SKU while keeping the same projected query and checks that both sessions see the same generic plan.
 
 ## Distinct values and first matches
 
@@ -1718,6 +1859,49 @@ Both branches break ties by lowest ID. When they pick the same offer, `union` re
 
 Run `scripts/showcase bulk` for an [inventory example](../crates/db/examples/bulk.rs) that selects two aisle groups from a single page of four arrivals in one database read.
 
+## Recursive associations
+
+Use `recursive` to follow a self association in one PostgreSQL statement. For example, two libraries can each have a section numbered 1. Declare both parts of the link so every step stays in the starting library. Enforce a unique key on `(library_id, number)` and a foreign key from `(library_id, parent_number)` to that pair.
+
+```rust
+pub mod directory {
+    use pack_db::{associations, model, BuildError, Id, Order, PageLimit, Recursive, Text};
+
+    model! {
+        pub struct Section("sections") {
+            pub library: Id => "library_id",
+            pub number: Id,
+            pub parent: Option<Id> => "parent_number",
+            pub title: Text(32),
+            pub published: bool,
+        }
+    }
+
+    associations! {
+        pub has_many Section::children(library, number) => Section::owner(library, parent?);
+    }
+
+    pub fn subtree(library: Id, number: Id, depth: u8)
+        -> Result<Recursive<Section>, BuildError>
+    {
+        let mut visible = Section::select(PageLimit::new(16).unwrap())?;
+        visible.eq(&Section::published()?, &true)?
+            .order_by(&Section::title()?, Order::Asc)?;
+        visible.recursive(Section::children()?, (library, number), depth)
+    }
+}
+```
+
+Pass the authorized library ID to `db.all(directory::subtree(library, number, 2)?)`. Each `AtDepth` contains a `record` and a `depth`. The root is at zero, children at one and grandchildren at two. An absent or unpublished root gives an empty page. An unpublished child blocks the entire path through it.
+
+- Use `Section::owner()?` in place of `Section::children()?` to walk toward the root. Both directions start at the supplied section. For single-column links pass just the owner's `Id` or `Uuid`.
+- To read only titles, pass `subtree(library, number, 2)?.select(Section::title()?)?` to `db.all` or `tx.all`. Relationship and ordering columns stay inside the query. Depth takes one of the 64 result columns.
+- PostgreSQL 14 or newer uses [CYCLE](https://www.postgresql.org/docs/16/queries-with.html#QUERIES-WITH-CYCLE) to stop at a repeated identity on a path. The repeated visit is omitted. Results come in depth order, then the requested ordering within each level, with missing identity columns added as tie-breakers. All these terms share the eight-column ordering budget.
+- Maximum depth counts edges and accepts 0 through 63. The page limit covers all levels together. A result can end partway through a level. The query stops expanding at the smaller of the requested depth and the page size minus one. A broad level can still require a large sort. Index the foreign key and choose a depth appropriate to the data.
+- The root and maximum depth use two of the 15 filter bindings, or three for a composite root. Scope filters bind once. Put visibility rules on the source before calling `recursive`.
+
+Run `scripts/showcase lending` for a [cyclic catalog](../crates/db/examples/lending.rs) with an unpublished branch and projected ancestor reads.
+
 ## Association joins
 
 Use a join to read pairs of records in one SQL statement. Both `db.all` and `tx.all` accept the resulting query. Start with a selection on the left model and follow a declared relationship. You can [keep joining](#joining-multiple-associations) from either end.
@@ -1792,9 +1976,9 @@ pub mod recent_loans {
 
 Start with `db.all(recent_loans::page(None, None)?)?`. If member 1 has IDs 14, 12 and 1, the first page shows 14 and 12. Pass `Some((member_id, last_book_id))` with 1 and 12 to show only 1 for that member. Everyone else starts at their newest book again. To move to the next set of members, pass the last member ID as `after_member`. The parent query determines membership even if you supply a checkpoint for someone outside the page.
 
-- Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable non-null key unique within the parent. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
+- Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable key unique within the parent. [Nullable and text tuples](#nullable-and-text-cursors) work here too. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
 - Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query preserves your parent ordering and appends missing parent key columns in ascending order. Keep foreign key columns out of the child order because they are constant within a group. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
-- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs two bindings per child ordering field, plus one extra binding for a two-column owner. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
+- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs up to two bindings per child ordering field, plus one extra binding for a two-column owner. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
 
 Run `scripts/showcase lending` to [compare both approaches](../crates/db/examples/lending.rs) across a tie. [Notes](../examples/notes/README.md) pages revisions newest first. [Dispatch](../examples/dispatch/README.md) filters tickets before taking two per project.
 

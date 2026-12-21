@@ -182,7 +182,7 @@ impl<P: Path, R: Entity, K: Mode> JoinPath<P, R, K> {
         if self.orders() >= MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
         }
-        self.orderings.push((column.name, direction));
+        self.orderings.push((column.name, direction.into()));
         Ok(self)
     }
 
@@ -201,7 +201,7 @@ impl<P: Path, R: Entity, K: Mode> JoinPath<P, R, K> {
 pub struct Slot {
     names: Vec<&'static str>,
     prefix: Vec<u8>,
-    orderings: Vec<(&'static str, Order)>,
+    orderings: Vec<(&'static str, Sort)>,
     start: usize,
     parent: usize,
     keys: Vec<KeySlot>,
@@ -403,10 +403,7 @@ fn order(sql: &mut Vec<u8>, slots: &[Slot]) {
             first = false;
             sql.extend_from_slice(&slot.prefix);
             quoted(sql, name);
-            sql.extend_from_slice(match direction {
-                Order::Asc => b" ASC",
-                Order::Desc => b" DESC",
-            });
+            direction.render(sql);
         }
     }
 }

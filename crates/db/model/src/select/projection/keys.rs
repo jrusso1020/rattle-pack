@@ -1,8 +1,6 @@
 //! Typed grouping keys, deterministic ordering and distinct projections.
-use super::super::{verified, Dialect, Order};
-use super::{
-    render_names, BuildError, FetchError, Fields, Model, Projection, RawRows, Select, Term,
-};
+use super::super::{verified, Dialect, Order, Sort};
+use super::{quoted, BuildError, FetchError, Fields, Model, Projection, RawRows, Select, Term};
 
 enum Mode {
     All,
@@ -46,7 +44,7 @@ impl<M: Model> Pluck<M> {
                     return Err(FetchError::Build(BuildError::UnsupportedDialect));
                 }
                 let mut sql = b"SELECT DISTINCT ON (".to_vec();
-                render_names(&mut sql, &names);
+                query.render_keys(&mut sql, b"", &names);
                 sql.extend_from_slice(b") ");
                 query.fetch_projected(sql, fields, execute)
             }
@@ -55,7 +53,26 @@ impl<M: Model> Pluck<M> {
 }
 
 impl<M: Model> Select<M> {
-    pub(super) fn field_order(&self) -> Vec<(Term, Order)> {
+    // PostgreSQL requires the same expression, including its collation,
+    // in DISTINCT / GROUP BY keys and their corresponding ORDER BY terms.
+    pub(super) fn render_keys(&self, sql: &mut Vec<u8>, prefix: &[u8], names: &[&str]) {
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                sql.extend_from_slice(b", ");
+            }
+            sql.extend_from_slice(prefix);
+            quoted(sql, name);
+            if self
+                .orderings
+                .iter()
+                .any(|(key, sort)| key == name && sort.bytewise)
+            {
+                sql.extend_from_slice(br#" COLLATE "C""#);
+            }
+        }
+    }
+
+    pub(super) fn field_order(&self) -> Vec<(Term, Sort)> {
         self.orderings
             .iter()
             .map(|&(name, dir)| (Term::Field(name), dir))
@@ -75,7 +92,7 @@ impl<M: Model> Select<M> {
             return Err(FetchError::Build(BuildError::DistinctOrder));
         }
         let mut sql = b"SELECT DISTINCT ".to_vec();
-        render_names(&mut sql, &names);
+        self.render_keys(&mut sql, b"", &names);
         let number = self.render_source(&mut sql);
         self.finish_keys(&mut sql, self.field_order(), &names, number, false);
         self.read_projection(&sql, names.len(), fields, execute)
@@ -106,7 +123,7 @@ impl<M: Model> Select<M> {
     pub(super) fn finish_keys(
         &self,
         sql: &mut Vec<u8>,
-        mut orderings: Vec<(Term, Order)>,
+        mut orderings: Vec<(Term, Sort)>,
         keys: &[&'static str],
         number: u8,
         joined: bool,
@@ -116,16 +133,13 @@ impl<M: Model> Select<M> {
                 .iter()
                 .any(|(term, _)| matches!(term, Term::Field(name) if *name == key))
             {
-                orderings.push((Term::Field(key), Order::Asc));
+                orderings.push((Term::Field(key), Order::Asc.into()));
             }
         }
         for (index, (term, direction)) in orderings.iter().enumerate() {
             sql.extend_from_slice(if index == 0 { b" ORDER BY " } else { b", " });
             term.render(sql, joined);
-            sql.extend_from_slice(match direction {
-                Order::Asc => b" ASC",
-                Order::Desc => b" DESC",
-            });
+            direction.render(sql);
         }
         sql.extend_from_slice(b" LIMIT ");
         verified::append_placeholder(sql, self.dialect == Dialect::Sqlite, number);
@@ -134,7 +148,7 @@ impl<M: Model> Select<M> {
 
 // PostgreSQL chooses the first row for each key. The exact key prefix
 // identifies the group. Require one more ordering field to choose a row.
-fn has_winner_order(order: &[(&str, Order)], keys: &[&str]) -> bool {
+fn has_winner_order(order: &[(&str, Sort)], keys: &[&str]) -> bool {
     for (index, &(name, _)) in order.iter().enumerate() {
         if let Some(&key) = keys.get(index) {
             if key != name {

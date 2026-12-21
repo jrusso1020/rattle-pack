@@ -15,8 +15,9 @@ use super::{
     Aggregates, AssociationKey, BatchCursor, BelongsTo, CompositeBelongsTo, CompositeHasMany,
     CursorKey, Dialect, Entity, FetchError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany,
     HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError,
-    Projection, Query, RawRows, ReadQuery, Select, Through,
+    Projection, Query, RawRow, RawRows, ReadQuery, Select, Through,
 };
+use std::ops::ControlFlow;
 
 /// One group per requested owner in input order, including empty groups.
 pub type ChildGroups<C, K> = Vec<Loaded<C, K>>;
@@ -197,6 +198,41 @@ pub trait Session: Sized {
     fn fetch<M: Model>(&mut self, query: Query<'_, M>) -> Result<Vec<M>, FetchError<Self::Error>> {
         query.fetch(|sql, params, max| self.query(sql, params, max))
     }
+}
+
+/// A transaction that can visit a filtered selection in bounded fetches.
+/// Each stream borrows the session until the driver confirms cleanup.
+pub trait StreamingSession: Session {
+    /// Visit the entire filtered scope in query order. The page limit controls
+    /// rows per fetch. Return ControlFlow::Break(value) to stop early.
+    fn stream_all<M: Model, B>(
+        &mut self,
+        query: Select<M>,
+        visit: impl FnMut(M) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, FetchError<Self::Error>> {
+        let fields = query.whole_projection();
+        self.stream_fields(query, fields, visit)
+    }
+
+    /// Like stream_all, decoding only the selected fields of each visited row.
+    fn stream_fields<M: Model, P: Projection<M, Fields>, B>(
+        &mut self,
+        query: Select<M>,
+        fields: P,
+        visit: impl FnMut(P::Output) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, FetchError<Self::Error>> {
+        query.stream_fields(self, fields, visit)
+    }
+
+    /// Driver hook for trusted generated SELECTs. Never use request text as SQL.
+    /// On Break, stop calling the visitor and close before returning its value.
+    fn stream_select<B>(
+        &mut self,
+        sql: &str,
+        params: &[&[u8]],
+        size: PageLimit,
+        visit: impl FnMut(RawRow) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Self::Error>;
 }
 
 /// Optional locking reads on an open transaction. Drivers choose their supported lock modes.

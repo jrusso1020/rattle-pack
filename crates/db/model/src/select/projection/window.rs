@@ -1,6 +1,6 @@
 //! PostgreSQL window calculations on filtered rows, before the final page limit.
 use super::super::{
-    render_order_terms, sealed, verified, Dialect, Order, PageLimit, PhantomData, ReadQuery,
+    render_order_terms, sealed, verified, Dialect, Order, PageLimit, PhantomData, ReadQuery, Sort,
     MAX_ORDERINGS,
 };
 use super::{
@@ -9,61 +9,19 @@ use super::{
     MAX_COLUMNS,
 };
 
-/// ROWS counts individual rows. GROUPS counts peer groups. RANGE here accepts
-/// current and unbounded boundaries without type-specific distance arithmetic.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FrameMode {
-    Rows,
-    Groups,
-    Range,
-}
-
-/// Inclusive bounds relative to the current row or peer group.
-#[derive(Clone, Copy)]
-pub enum FrameBound {
-    UnboundedPreceding,
-    Preceding(u16),
-    CurrentRow,
-    Following(u16),
-    UnboundedFollowing,
-}
-
-impl FrameBound {
-    fn position(self) -> u8 {
-        match self {
-            Self::UnboundedPreceding => 0,
-            Self::Preceding(_) => 1,
-            Self::CurrentRow => 2,
-            Self::Following(_) => 3,
-            Self::UnboundedFollowing => 4,
-        }
-    }
-
-    fn render(self, out: &mut Output) {
-        match self {
-            Self::UnboundedPreceding => out.sql.extend_from_slice(b"UNBOUNDED PRECEDING"),
-            Self::CurrentRow => out.sql.extend_from_slice(b"CURRENT ROW"),
-            Self::UnboundedFollowing => out.sql.extend_from_slice(b"UNBOUNDED FOLLOWING"),
-            Self::Preceding(n) | Self::Following(n) => {
-                out.bindings.push(n.to_string().into_bytes());
-                verified::append_placeholder(&mut out.sql, false, out.bindings.len() as u8);
-                out.sql
-                    .extend_from_slice(if matches!(self, Self::Preceding(_)) {
-                        b" PRECEDING"
-                    } else {
-                        b" FOLLOWING"
-                    });
-            }
-        }
-    }
-}
+mod frame;
+mod navigation;
+use frame::Frame;
+pub use frame::{FrameBound, FrameExclusion, FrameMode, RangeInterval};
+pub use navigation::Navigation;
 
 /// A reusable, model-specific OVER clause. Its ordering is independent of the page.
 #[must_use]
 pub struct Window<M: Model> {
     partitions: Vec<&'static str>,
-    orderings: Vec<(&'static str, Order)>,
-    frame: Option<(FrameMode, FrameBound, FrameBound)>,
+    orderings: Vec<(&'static str, Sort)>,
+    frame: Option<Frame>,
+    exclusion: FrameExclusion,
     model: PhantomData<M>,
 }
 
@@ -73,7 +31,8 @@ impl<M: Model> Clone for Window<M> {
         Self {
             partitions: self.partitions.clone(),
             orderings: self.orderings.clone(),
-            frame: self.frame,
+            frame: self.frame.clone(),
+            exclusion: self.exclusion,
             model: PhantomData,
         }
     }
@@ -92,6 +51,7 @@ impl<M: Model> Window<M> {
             partitions: Vec::new(),
             orderings: Vec::new(),
             frame: None,
+            exclusion: FrameExclusion::NoOthers,
             model: PhantomData,
         }
     }
@@ -112,33 +72,13 @@ impl<M: Model> Window<M> {
         field: Column<M, T>,
         direction: Order,
     ) -> Result<Self, BuildError> {
+        if self.frame.as_ref().is_some_and(Frame::distance_order) {
+            return Err(BuildError::WindowFrame);
+        }
         if self.orderings.len() == MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
         }
-        self.orderings.push((field.name, direction));
-        Ok(self)
-    }
-
-    /// Without a frame PostgreSQL includes all peers of the current row.
-    /// Two offsets in the same direction may define an empty frame.
-    pub fn frame(
-        mut self,
-        mode: FrameMode,
-        start: FrameBound,
-        end: FrameBound,
-    ) -> Result<Self, BuildError> {
-        use FrameBound::*;
-        if matches!(start, UnboundedFollowing)
-            || matches!(end, UnboundedPreceding)
-            || start.position() > end.position()
-            || (mode == FrameMode::Range
-                && [start, end]
-                    .iter()
-                    .any(|b| matches!(b, Preceding(_) | Following(_))))
-        {
-            return Err(BuildError::WindowFrame);
-        }
-        self.frame = Some((mode, start, end));
+        self.orderings.push((field.name, direction.into()));
         Ok(self)
     }
 
@@ -191,21 +131,11 @@ impl<M: Model> Window<M> {
             out.sql.extend_from_slice(b"ORDER BY ");
             render_order_terms(&mut out.sql, &self.orderings);
         }
-        if let Some((mode, start, end)) = self.frame {
-            if mode == FrameMode::Groups && self.orderings.is_empty() {
-                return Err(BuildError::WindowFrame);
-            }
+        if let Some(frame) = &self.frame {
             if !self.orderings.is_empty() || !self.partitions.is_empty() {
                 out.sql.push(b' ');
             }
-            out.sql.extend_from_slice(match mode {
-                FrameMode::Rows => b"ROWS BETWEEN ",
-                FrameMode::Groups => b"GROUPS BETWEEN ",
-                FrameMode::Range => b"RANGE BETWEEN ",
-            });
-            start.render(out);
-            out.sql.extend_from_slice(b" AND ");
-            end.render(out);
+            frame.render(out, !self.orderings.is_empty(), self.exclusion)?;
         }
         // A model field called rank or sum must still sort by its source value.
         out.sql
@@ -233,6 +163,15 @@ pub struct Output {
 }
 
 impl Output {
+    fn bind(&mut self, value: Vec<u8>) -> Result<(), BuildError> {
+        if !verified::fits_filter_slots(self.bindings.len(), 1) {
+            return Err(BuildError::TooManyBindings);
+        }
+        self.bindings.push(value);
+        verified::append_placeholder(&mut self.sql, false, self.bindings.len() as u8);
+        Ok(())
+    }
+
     fn begin_value(&mut self) -> Result<(), BuildError> {
         if self.width == MAX_COLUMNS {
             return Err(BuildError::ColumnCount);

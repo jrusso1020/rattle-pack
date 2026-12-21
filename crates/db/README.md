@@ -90,7 +90,9 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Track creation and modification times | `Table::timestamps`, `#[updated_at]` | [Automatic timestamps](../../docs/database.md#automatic-timestamps) |
 | Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
-| Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) |
+| Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) and [nullable and text keys](../../docs/database.md#nullable-and-text-cursors) |
+| Inspect a plan without running the read | `db.explain`, `tx.explain`, `QueryPlan` | [PostgreSQL 16+ plans](../../docs/database.md#inspecting-a-query-plan) |
+| Stream a filtered result inside a transaction | `StreamingSession`, `stream_all`, `stream_fields` | [Streaming](../../docs/database.md#streaming-inside-a-transaction) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
 | Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
 | Reuse a row or create it by unique key | `find_or_create`, `create_or_find`, `Creation` | [Concurrent writers](../../docs/database.md#find-or-create) |
@@ -119,8 +121,10 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Compare an inner row with its outer row | `eq_outer`, `gt_outer`, `lt_outer`, `exists` | [Correlated subqueries](../../docs/database.md#correlated-subqueries) |
 | Filter by a page or a scalar value | `in_query`, `eq_query`, `correlate` | [Projected subqueries](../../docs/database.md#comparing-against-a-selected-column) |
 | Combine typed result pages | `project`, `union`, `intersect`, `except` and their `_all` variants | [Set operations](../../docs/database.md#combining-query-results) |
+| Compare nearby rows and values | `lag`, `lead`, `nth_value`, `range_by`, `exclude` | [Neighbors and price ranges](../../docs/database.md#neighboring-values-and-price-ranges) |
 | Reuse a page in one statement | `project`, `cte`, `filter` | [Common table expressions](../../docs/database.md#common-table-expressions) |
 | Filter parents without repeating them | `exists`, `exists_where`, `missing` | [Association filters](../../docs/database.md#association-filters) |
+| Follow parents or descendants | `recursive`, `select`, `AtDepth` | [Recursive associations](../../docs/database.md#recursive-associations) |
 | Read pairs in one statement | `inner_join`, `left_join`, `on` | [Association joins](../../docs/database.md#association-joins) |
 | Read selected fields from each model | `join.select(left, right)`, `db.all` | [Selecting joined fields](../../docs/database.md#selecting-joined-fields) |
 | Join nested or sibling associations | `join.inner_join`, `join.left_join_from_source` | [Joining multiple associations](../../docs/database.md#joining-multiple-associations) |

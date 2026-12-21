@@ -752,6 +752,7 @@ pub(super) struct JoinPart {
     pub(super) right: &'static str,
     pub(super) uuid: bool,
     pub(super) left_nullable: bool,
+    pub(super) right_nullable: bool,
 }
 
 impl<L: Model, R: Model> JoinKeys<L, R> {
@@ -773,6 +774,7 @@ impl<L: Model, R: Model> JoinKeys<L, R> {
             right: right.name,
             uuid: K::UUID,
             left_nullable: left.nullable,
+            right_nullable: right.nullable,
         });
         self
     }

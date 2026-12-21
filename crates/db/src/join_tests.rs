@@ -974,3 +974,60 @@ fn joined_page_hides_parent_sort_and_child_cursor_columns() -> Result<(), BuildE
     ));
     Ok(())
 }
+
+#[test]
+fn recursive_projection_shares_scope_and_checks_depth() -> Result<(), BuildError> {
+    let mut authors = Author::select(two())?;
+    authors.eq(&Author::name()?, &Text::parse(b"A'$1", 8).unwrap())?;
+    let query = authors
+        .recursive(Author::students()?, Id::new(3).unwrap(), 63)?
+        .select(Author::name()?)?;
+    let result = query.run(Dialect::Postgres, |sql, params, cap| {
+        assert_eq!(cap, 2);
+        assert_eq!(params, [b"A'$1".as_slice(), b"3", b"1", b"2"]);
+        assert!(!sql.contains("A'$1"));
+        assert_eq!(sql.matches(r#""name" = $1"#).count(), 1);
+        assert!(sql.contains(r#"CYCLE "author_id""#));
+        Ok::<_, ()>(vec![vec![v("A'$1"), v("0")], vec![v("A'$1"), v("2")]])
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::Decode {
+            row: 1,
+            error: RowError::Invalid { column: 1, .. }
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn recursive_links_validate_source_dialect_depth_and_shared_budget() -> Result<(), BuildError> {
+    let root = Id::new(3).unwrap();
+    let up = || Author::select(two())?.recursive(Author::teacher()?, root, 2);
+    assert_eq!(
+        up()?
+            .run::<(), _>(Dialect::Sqlite, |_, _, _| unreachable!())
+            .err(),
+        Some(FetchError::Build(BuildError::UnsupportedDialect))
+    );
+    assert_eq!(
+        Author::select(two())?
+            .recursive(Author::students()?, root, 64)
+            .err(),
+        Some(BuildError::RecursiveDepth)
+    );
+    let mut full = Author::select(two())?;
+    full.where_in(&Author::key()?, &[root; 14])?;
+    assert_eq!(
+        full.recursive(Author::students()?, root, 1).err(),
+        Some(BuildError::TooManyBindings)
+    );
+    let other = Table::<Author>::new("library", "other", &["author_id", "name", "mentor_id"])?;
+    assert_eq!(
+        Select::new(other, two())
+            .recursive(Author::teacher()?, root, 1)
+            .err(),
+        Some(BuildError::JoinSource)
+    );
+    Ok(())
+}
