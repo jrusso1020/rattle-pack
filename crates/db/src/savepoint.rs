@@ -160,6 +160,23 @@ mod tests {
         );
     }
 
+    // Rattle aborts the process on panic. Exercise the guard on a normal
+    // early exit while the transaction is still available for inspection.
+    #[cfg(panic = "abort")]
+    #[test]
+    fn abandoning_an_unreleased_scope_requires_rollback() {
+        let mut tx = Fake::default();
+        {
+            let scope = Scope {
+                session: &mut tx,
+                released: false,
+            };
+            scope.session.begin().unwrap();
+        }
+        assert_eq!(tx.calls, ["start", "abort"]);
+    }
+
+    #[cfg(panic = "unwind")]
     #[test]
     fn catching_an_unwind_cannot_commit_a_partial_scope() {
         let mut tx = Fake::default();
