@@ -57,6 +57,7 @@ impl<M: Model> Insert<M> {
                     .ok_or(BuildError::InconsistentBatch { row: index + 1 })?;
                 row.fields.swap(slot, at);
             }
+            row.check_version()?;
         }
 
         let prefix = format!("{} VALUES ", first.insert_prefix());

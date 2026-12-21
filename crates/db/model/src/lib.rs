@@ -24,8 +24,9 @@ pub use write::{
 };
 
 pub use association::{
-    BelongsTo, ForeignKey, HasMany, HasOne, JoinKeys, Loaded, LoadedParents, LoadedThrough,
-    PreloadError, Through,
+    BelongsTo, ChildChange, ForeignKey, HasMany, HasOne, JoinKeys, LinkChanges, LinkSession,
+    Loaded, LoadedParents, LoadedThrough, Nested, NestedChangeset, NestedError, NestedResult,
+    NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,

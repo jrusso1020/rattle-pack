@@ -44,7 +44,7 @@ pub use projection::{
     OptionalColumn, Pluck, Projection,
 };
 
-const MAX_COLUMNS: usize = 64;
+pub(super) const MAX_COLUMNS: usize = 64;
 const MAX_FILTERS: usize = 64;
 const MAX_ORDERINGS: usize = 8;
 pub(crate) const MAX_FILTER_BINDINGS: usize = 15;
@@ -154,7 +154,7 @@ pub struct Column<M: Model, T> {
     pub(super) name: &'static str,
     pub(super) nullable: bool,
     pub(super) validate: Option<Validator<T>>,
-    reader: Option<Reader<M, T>>,
+    pub(super) reader: Option<Reader<M, T>>,
     model: PhantomData<M>,
     value: PhantomData<T>,
 }

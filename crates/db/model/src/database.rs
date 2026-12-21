@@ -1,5 +1,11 @@
 //! Driver contract shared by typed queries and explicit transactions.
 //! A session must close or roll back an uncommitted transaction on drop.
+mod callbacks;
+pub use callbacks::{CallbackError, CallbackTransaction, TransactionReport};
+
+mod plan;
+pub use plan::{PlanError, PlanResult, PlanSteps, TransactionPlan};
+
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
 use super::write::{
     run_batch, run_returning, BulkResult, BulkSession, Conflict, CreationResult, Delete, Insert,
@@ -142,6 +148,12 @@ pub trait Session: Sized {
     fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error>;
 
     read_methods!(mut);
+
+    /// True only for definitive commit rejection with no committed changes.
+    /// Never opt in for transport errors or an uncertain outcome.
+    fn commit_rejected(_error: &Self::Error) -> bool {
+        false
+    }
 
     fn commit(self) -> Result<(), Self::Error>;
     fn rollback(self) -> Result<(), Self::Error>;
@@ -463,6 +475,25 @@ pub trait Database {
         })
     }
 
+    /// Describe the first named operation of a transaction. No connection is
+    /// opened until the plan runs. All names must be unique static identifiers.
+    fn plan<T, E, F>(&self, name: &'static str, op: F) -> TransactionPlan<'_, Self, plan::First<F>>
+    where
+        Self: Sized,
+        F: FnOnce(&mut Self::Tx) -> Result<T, E>,
+    {
+        TransactionPlan::first(self, name, op)
+    }
+
+    /// Run once with synchronous, scoped after-commit and rollback callbacks.
+    /// Inspect both fields of [TransactionReport] before handling any failure.
+    fn transaction_with_callbacks<'env, T, E, C>(
+        &self,
+        op: impl FnOnce(&mut CallbackTransaction<'_, 'env, Self::Tx, C>) -> Result<T, E>,
+    ) -> TransactionReport<T, E, Self::Error, C> {
+        callbacks::run(self.begin(), op)
+    }
+
     /// Commit on success, explicitly roll back a callback error, preserve both
     /// errors if rollback fails. A failed commit is never followed by a retry.
     fn transaction<T, E, F>(&self, op: F) -> Result<T, TransactionError<E, Self::Error>>
@@ -480,6 +511,15 @@ pub trait TransactionIsolation: Database {
 
     /// Start a dedicated transaction at the requested isolation level.
     fn begin_at(&self, level: Self::Level) -> Result<Self::Tx, Self::Error>;
+
+    /// Like [Database::transaction_with_callbacks] at the requested isolation.
+    fn transaction_with_callbacks_at<'env, T, E, C>(
+        &self,
+        level: Self::Level,
+        op: impl FnOnce(&mut CallbackTransaction<'_, 'env, Self::Tx, C>) -> Result<T, E>,
+    ) -> TransactionReport<T, E, Self::Error, C> {
+        callbacks::run(self.begin_at(level), op)
+    }
 
     /// Run once at the requested isolation level. The caller owns any retry.
     fn transaction_at<T, E, F>(

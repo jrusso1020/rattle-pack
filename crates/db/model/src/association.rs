@@ -6,6 +6,14 @@ use super::{
     Insert, Model, PageLimit, RawRows, Select, Update,
 };
 
+mod replace;
+pub use replace::{LinkChanges, LinkSession, ReplaceError, ReplaceResult};
+
+mod nested;
+pub use nested::{
+    ChildChange, Nested, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
+};
+
 const MAX_CHILDREN: usize = 64;
 
 enum ParentFilter {
@@ -264,7 +272,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     /// Delete one child by its parent and a key unique within that parent.
     /// A missing child or a different owner yields no row.
     pub fn delete_by_key<T: BindValue>(
-        self,
+        &self,
         parent: Id,
         key: Column<C, T>,
         value: &T,

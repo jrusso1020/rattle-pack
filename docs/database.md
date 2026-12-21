@@ -122,6 +122,8 @@ pub mod report {
             pub id: Id,
             pub supplier: Id => "supplier_id",
             pub sku: Text(24),
+            pub reference: Text(24),
+            pub version: Id => "catalog_version",
             pub cents: i64,
             pub retired: Option<Id> => "retired_in",
         }
@@ -285,7 +287,7 @@ let edit = Note::update(Note::id()?, &id)?
 let changed = db.update(edit)?;
 ```
 
-Use `Database` for a single write. For a note and its revision, use `db.transaction` with `WriteSession` in scope and call `tx.insert` or `tx.update`. Propagate every error out of the callback so decoding or business validation failures roll back both records. See [the full flow](../examples/notes/src/model.rs) for error conversion.
+Use `Database` for a single write. For a note and its revision, use [named transaction steps](#named-transaction-steps) or `db.transaction` with `WriteSession` in scope and call `tx.insert` or `tx.update`. Propagate every error out of the callback so decoding or business validation failures roll back both records. See [the full flow](../examples/notes/src/model.rs) for error conversion.
 
 - `set` binds the declared value type and applies the field's text length and predicate. Omit a field to use its database default on insert or leave it unchanged on update. Use `set_null` for an explicit NULL on a nullable field. Keep input allowlists in your application.
 - `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
@@ -338,6 +340,100 @@ pub mod ticket_changes {
 - Choose a child key unique within the parent. Authorize access to that parent in your application. The association supplies the key. Add a foreign key constraint in the migration to enforce referential integrity.
 - These builders protect the foreign key against reassignment and clearing. Conflict targets must include it, including for find-or-create. A target that omits it returns `BuildError::ProtectedColumn` before execution.
 - Use `insert(&parent)` for a batch of known parents. Like `set_from`, `insert_by_key` is for a single insert and cannot be combined with find-or-create.
+
+## Nested changesets
+
+Run `scripts/showcase nested` for a [playlist editor](../crates/db/examples/nested.rs). A single submission renames a playlist, adds a track, changes another title and keeps an omitted track. The application decides which fields callers may edit. The association routes each child by ID and supplies the playlist ID.
+
+```rust
+pub mod playlists {
+    use pack_db::{
+        associations, cast, model, Database, Id, NestedChangeset, NestedError, NestedResult,
+        PageLimit, Text, WithChildren, WriteSession,
+    };
+
+    model! { pub struct Playlist("playlists") { pub id: Id, pub name: Text(32) } }
+    model! {
+        pub struct Track("tracks") {
+            pub id: Id,
+            pub playlist: Option<Id> => "playlist_id",
+            pub title: Text(48),
+        }
+    }
+    associations! { pub has_many Playlist::tracks(id) => Track::owner(playlist?); }
+
+    pub type Edit = NestedChangeset<Playlist, Track, Text, Text, Option<Id>>;
+
+    pub fn edit(
+        current: Option<&WithChildren<Playlist, Track>>,
+        fields: &[(&str, &str)],
+        tracks: &[Vec<(&str, &str)>],
+    ) -> Result<Edit, Vec<NestedError>> {
+        let scope = Playlist::tracks().unwrap()
+            .nested(Track::id().unwrap(), PageLimit::new(8).unwrap()).unwrap();
+        let parent = cast!(Playlist { name }, fields => name);
+        scope.cast(current, parent, tracks, |row| cast!(Track { title }, row => title))
+    }
+
+    pub fn save<D: Database>(db: &D, changes: Edit) -> NestedResult<Playlist, Track, D::Error>
+    where D::Tx: WriteSession {
+        changes.save(db,
+            |write, name| write.set(Playlist::name()?, &name),
+            |write, title| write.set(Track::title()?, &title),
+        )
+    }
+}
+```
+
+Pass `None` to create a playlist with new tracks. For updates, authorize the playlist and [preload](#nested-preloads) the tracks the caller may edit. Supply that trusted result as `Some(&current)`. A filtered page limits edits to the children on that page. Never build this snapshot from request data. Use a unique parent key, a non-null child identity unique within its parent and a database foreign key. Inserts rely on database-generated identities.
+
+| Submitted track | Effect |
+| --- | --- |
+| Only a title | Insert a track under the saved playlist. |
+| A title and the ID of a loaded track | Update by both track ID and playlist ID. |
+| Empty, malformed, repeated or unrelated ID | Reject the entire submission. An ID on a new playlist also fails. |
+| A playlist ID or an unknown field | Reject the submission. Only the declared identity field is removed before `cast!` checks the other fields. |
+| A track omitted from the submission | Leave it unchanged. An empty collection saves only the parent. |
+
+**Before writing**, `cast` collects parent errors first, then child errors in input order. For example, `NestedError::Child { index: 1, error }` belongs to the second track. Use `error.field` and `error.code.key()` to render the message. The limit applies to the submitted rows. The example accepts up to eight and rejects a ninth before invoking the child callback. Each row accepts at most 64 decoded pairs including the ID. A wider row returns an indexed form error before the child callback. A loaded snapshot supports up to 64 records. A successful changeset exposes `parent()` and `children()` for offline inspection.
+
+**During saving**, each builder requires explicit assignments. Call `set_null` to clear a nullable field and `constraint` to map an immediate rejection to a field. The result contains the saved parent and its inserted and updated children, in input order. Reload for the full playlist. A moved or deleted track yields `NestedWriteError::ChildMismatch`. A failed child statement carries its index and `WriteError`. Either aborts the transaction. Ownership checks alone do not detect concurrent title edits under the same owner.
+
+Use `changes.apply(tx, ...)` inside a [transaction plan](#named-transaction-steps) and propagate its error so earlier steps roll back. With `save`, handle begin, failed rollback and uncertain commit separately through `TransactionError`. There is no automatic retry.
+
+### Removing children explicitly
+
+Both operations are disabled by default. Choose permissions in application code for the authorized collection. A removal row must contain exactly the child identity field and the reserved `_remove` field. It bypasses both the ordinary field validator and the assignment callback. Never use the callback as your authorization check.
+
+| Request | Required permission | Result |
+| --- | --- | --- |
+| `id=6` and `_remove=unlink` | `allow_unlink()` on a nullable relationship | Clear the foreign key and retain the track. |
+| `id=7` and `_remove=delete` | `allow_delete()` | Delete the track itself. |
+| No row for an existing track | None | Retain the track and its link, even with both permissions enabled. |
+
+This example opts into both operations for an editor. Use only `allow_unlink()` when the caller can detach tracks but cannot delete them. The model, association and database column must all permit a missing owner for unlinking.
+
+```rust
+pub fn curate(
+    current: &pack_db::WithChildren<playlists::Playlist, playlists::Track>,
+    name: &str,
+    rows: &[Vec<(&str, &str)>],
+) -> Result<playlists::Edit, Vec<pack_db::NestedError>> {
+    use pack_db::{cast, PageLimit};
+    use playlists::{Playlist, Track};
+
+    let scope = Playlist::tracks().unwrap()
+        .nested(Track::id().unwrap(), PageLimit::new(8).unwrap()).unwrap()
+        .allow_unlink()
+        .allow_delete();
+    let parent = cast!(Playlist { name }, &[("name", name)] => name);
+    scope.cast(Some(current), parent, rows, |row| cast!(Track { title }, row => title))
+}
+```
+
+Pass a successful changeset to `playlists::save` above. All operations share the same input limit and run in order. Each supplied ID must occur exactly once in the input and belong to the preloaded scope. A removal with repeated controls, an unknown action, a missing ID or extra fields invalidates the submission. A removal checks the owner and child ID again in SQL. A missing or moved track aborts the save, including any earlier removals. The error index always refers to the original input.
+
+**Preview API change.** `changes.children()` now returns a slice of `ChildChange` values. Match `Insert(value)`, `Update(id, value)`, `Unlink(id)` or `Delete(id)`. Replace tuple access `change.0` with `change.id()`. A removal has no fields to assign. Only inserts and updates appear in the saved collection. The `HasMany::delete_by_key` receiver now borrows the association. Existing method calls work unchanged.
 
 ## Nested preloads
 
@@ -625,6 +721,63 @@ PostgreSQL inserts a new row or replaces just the current price in one statement
 
 For `insert_all`, use the same policy on each row and one proposal per target. Insertions and updates both count. Before splitting a replacement batch into statements, the library rejects repeated non-NULL key tuples with identical bound bytes. `DuplicateConflictKey { row }` gives the zero-based index of the repeat. Explicitly out-of-scope proposals are excluded from this check. Omitted predicate values are conservatively included because the database supplies defaults. Database-specific equivalences from collations, triggers or custom types can differ from byte equality. PostgreSQL can reject collisions within a statement or apply them sequentially across statements. Normalize inputs accordingly.
 
+### Accepting only newer versions
+
+A supplier can send the same catalog twice or deliver older prices late. Use `if_newer` with a positive, non-null `Id` column. It adds that field to the replacements and requires the incoming version to exceed the stored version. Keep the comparison and update in one statement so a writer that waited for a lock compares against the latest stored row.
+
+```rust
+pub mod catalog_updates {
+    use super::report::Price;
+    use pack_db::{BuildError, Conflict, Id, Insert, Text};
+
+    pub fn proposal(supplier: Id, sku: Text, reference: Text, cents: i64, version: Id)
+        -> Result<Insert<Price>, BuildError>
+    {
+        let policy = Conflict::on(Price::supplier()?)
+            .and(Price::sku()?)?
+            .where_null(Price::retired()?)?
+            .replace(Price::cents()?)?
+            .if_newer(Price::version()?)?;
+
+        Price::insert()?
+            .set(Price::supplier()?, &supplier)?
+            .set(Price::sku()?, &sku)?
+            .set(Price::reference()?, &reference)?
+            .set(Price::cents()?, &cents)?
+            .set(Price::version()?, &version)?
+            .on_conflict(policy)
+    }
+}
+```
+
+A new quote stores the supplied version. A newer quote changes cents and version together, keeping the original reference. Equal and older versions return `Ok(None)` from `db.insert`. They contribute zero to `insert_all` and no rows to `insert_all_returning`. Set the version on every input, even when the database column has a default. Do not also call `replace` on the version or use it as a conflict key or index predicate. For ordinary edits with an expected current version, use `optimistic_lock`.
+
+A skipped quote is a successful transaction. To refresh a cache only when a price actually changed, register the [commit callback](#transaction-callbacks) only when PostgreSQL returned a row.
+
+```rust
+pub mod catalog_cache {
+    use super::report::Price;
+    use pack_db::{postgres::Error, Database, Id, Insert, Postgres, TransactionReport,
+                  WriteError, WriteSession};
+
+    pub fn save<C>(db: &Postgres<'_>, proposal: Insert<Price>,
+                   refresh: impl FnOnce(Id) -> Result<(), C>)
+        -> TransactionReport<Option<Price>, WriteError<Error>, Error, C>
+    {
+        db.transaction_with_callbacks(|tx| {
+            let saved = tx.insert(proposal)?;
+            if let Some(price) = &saved {
+                let id = price.id;
+                tx.after_commit(move || refresh(id));
+            }
+            Ok(saved)
+        })
+    }
+}
+```
+
+Run `scripts/showcase upserts` to see a late version 3 wait for version 4 and then skip the update.
+
 ## Find or create
 
 Use `find_or_create` when the row usually exists. Use `create_or_find` when most calls insert. Both return the stored model and leave existing fields unchanged. Import `Creation`, `Conflict` and `Database` from `pack_db`. The [supplier example](../crates/db/examples/upserts.rs) defines `price` above its two-writer test.
@@ -754,6 +907,34 @@ Each function issues one statement on the join table. The same `list` can build 
 
 Run [Lending](../crates/db/examples/lending.rs) with `scripts/showcase lending` to check the shared book, independent pins, reverse traversal and rollback with PostgreSQL.
 
+## Replacing a reading list
+
+Use `replace` when the caller knows the **entire desired collection**. If Grace has pinned book 1 and saved book 2, submitting books 3 and 1 removes the link to 2, adds 3 with its default pin and leaves 1 pinned. A second request with books 1 and 3 performs no writes. Passing `&[]` clears her links. No book is deleted.
+
+```rust
+pub mod reading_lists {
+    use super::requests::{Book, Member, Reading};
+    use pack_db::{postgres::Error, BuildError, Postgres, ReplaceResult, Through};
+
+    pub fn reading_list() -> Result<Through<Member, Reading, Book>, BuildError> {
+        Ok(Member::readings()?.through(Reading::book()?))
+    }
+
+    pub fn save(db: &Postgres<'_>, list: &Through<Member, Reading, Book>,
+                member: &Member, books: &[Book]) -> ReplaceResult<Error> {
+        list.replace(db, member, books)
+    }
+}
+```
+
+- `replace` takes the IDs from loaded records. Use `list.replace_by_keys(db, member_id, &book_ids)` for IDs. Both run one transaction. The returned `LinkChanges` groups target IDs into `added`, `removed` and `retained`, each in ascending order. Duplicate input fails with `ReplaceError::DuplicateTarget`.
+- Inside an existing transaction, use `list.replace_in(tx, member_id, &book_ids)?`. Propagate failures out of the transaction so earlier changes roll back. A commit error may leave the outcome uncertain. Check the stored set before attempting another write.
+- Authorize the owner and all desired targets. Require a unique owner key, immediate foreign keys, a unique non-null pair on the link and full visibility of that owner's links. An absent owner fails even when clearing an empty list. For a partial edit, use [single-link writes](#many-to-many-writes). A filtered page is unsafe as replacement input.
+- On PostgreSQL, replacements require Read Committed. They lock the owner even for an empty list, then read the current links in ordered, locked pages of 64. The next writer for that owner sees the previous commit. The last successful replacement determines the set. Use the same owner and traversal direction for competing replacements. This does not detect a stale client or coordinate arbitrary SQL, reverse-direction writes or triggers that change membership.
+- The operation holds both sets of IDs in memory and issues one write per changed link. Keep the submitted collection within your application's size limits.
+
+Run `scripts/showcase lending` to observe two competing writers and a failed update that restores Grace's original pins.
+
 ## Scoped deletes
 
 ```text
@@ -854,6 +1035,145 @@ Import `Database`, `LockingSession`, `RowLock` and `WriteError` from `pack_db`. 
 Use `tx.set_lock_timeout(Duration::from_millis(100))` to bound each lock acquisition in this transaction, including writes. The loopback driver accepts whole milliseconds from 1 to 2999. A zero or fractional value is rejected locally. Multiple waits can still exceed the three-second socket timeout. Keep transactions short and acquire locks in a consistent order.
 
 [PostgreSQL](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS) can reject either a timed-out lock or a NOWAIT request with SQLSTATE 55P03. Match `FetchError::Adapter(postgres::Error::LockNotAvailable)` for a locked read or `WriteError::Adapter(postgres::Error::LockNotAvailable)` for a write. Exhaustive matches on the driver error need the new variant. Propagate it for a full rollback or wrap an expected conflict in a [savepoint](#savepoints) before trying another job. A deadlock requires rolling back the whole transaction.
+
+## Named transaction steps
+
+Use `db.plan` when several operations commit together and you need to know which one failed. [Notes](../examples/notes/src/model.rs) writes a note and appends a revision. [Dispatch](../examples/dispatch/src/store.rs) follows a ticket change with its activity. Both check the returned rows inside the same transaction.
+
+Here is the core of the ticket workflow. The first callback returns the ticket. The second borrows it to record the activity. The caller gets the ticket after commit.
+
+```text
+repo.plan("move_ticket", write)
+    .tap("append_activity", record)
+    .run()
+```
+
+The following Notes example puts the first two steps in a reusable helper. A caller adds a third step that selects the return value.
+
+```rust
+pub mod note_plan {
+    use pack_db::postgres::{Error, PgTransaction};
+    use pack_db::{
+        associations, model, BuildError, Database, Id, PlanResult, PlanSteps,
+        Postgres, Text, TransactionPlan, WriteError, WriteSession,
+    };
+
+    model! { pub struct Note("notes") { pub id: Id, pub body: Text(256), pub version: Id } }
+    model! {
+        pub struct Revision("note_revisions") {
+            pub note: Id => "note_id",
+            pub version: Id,
+            pub body: Text(256),
+        }
+    }
+    associations! { pub has_many Note::revisions(id) => Revision::owner(note); }
+
+    #[derive(Debug)]
+    pub enum Failure {
+        Write(WriteError<Error>),
+        UnexpectedRow,
+    }
+
+    impl From<BuildError> for Failure {
+        fn from(error: BuildError) -> Self { Self::Write(WriteError::Build(error)) }
+    }
+
+    impl From<WriteError<Error>> for Failure {
+        fn from(error: WriteError<Error>) -> Self { Self::Write(error) }
+    }
+
+    pub fn create<'a>(db: &'a Postgres<'a>, body: Text)
+        -> TransactionPlan<'a, Postgres<'a>, impl PlanSteps<PgTransaction, Output = Note, Error = Failure>>
+    {
+        db.plan("create_note", move |tx| {
+            let insert = Note::insert()?.set(Note::body()?, &body)?;
+            let note = tx.insert(insert)?.ok_or(Failure::UnexpectedRow)?;
+            if note.body != body || note.version.get() != 1 {
+                return Err(Failure::UnexpectedRow);
+            }
+            Ok(note)
+        })
+        .tap("append_revision", |tx, note| {
+            let insert = Note::revisions()?.insert(note)?
+                .set(Revision::version()?, &note.version)?
+                .set(Revision::body()?, &note.body)?;
+            let row = tx.insert(insert)?.ok_or(Failure::UnexpectedRow)?;
+            if row.note != note.id || row.version != note.version || row.body != note.body {
+                return Err(Failure::UnexpectedRow);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn save(db: &Postgres<'_>, body: Text) -> PlanResult<Id, Failure, Error> {
+        let plan = create(db, body).then("return_id", |_, note| Ok(note.id));
+        assert_eq!(plan.names(), ["create_note", "append_revision", "return_id"]);
+        plan.run()
+    }
+}
+```
+
+- `tap` borrows the prior result. A successful history insert passes the same note forward. `then` takes ownership and can change the result type. To carry several values forward, return a tuple or struct. All steps use one application error type.
+- Call `names()` or `validate()` offline. Validation checks the names only. Choose unique static names of 1–63 bytes starting with a lowercase ASCII letter or underscore, followed by those characters or digits. Keep request data out of names. Leave the plan type inferred for inline use. A helper can return an extensible plan with `impl PlanSteps` as above.
+- `run()` consumes the plan. Use `run_at(Isolation::RepeatableRead)` for [explicit isolation](#transaction-isolation). Each operation receives the same mutable session. A separate call on `db` opens another connection. Both `tap` and `then` happen **before commit**. Keep external side effects outside the plan.
+
+| Failure | Meaning |
+| --- | --- |
+| `TransactionError::Operation(PlanError::InvalidName { index })` or `DuplicateName { name }` | Validation failed before opening a connection. Positions start at zero. |
+| `TransactionError::Begin(error)` | No step ran. |
+| `TransactionError::Operation(PlanError::Step { name, error })` | That step returned an error. Later steps were skipped and rollback succeeded. |
+| `TransactionError::Rollback { operation, rollback }` | Rollback failed. Inspect both the named operation and the driver error. |
+| `TransactionError::Commit(error)` | All steps succeeded, but the commit failed or its outcome is unknown. Reconcile durable state before retrying. |
+
+A plan never replays steps. Return an error to abort. For example, an `Ok(None)` from a scoped update counts as success until you convert it to a domain error. Run `scripts/showcase notes` for a [three-step example](../crates/db/examples/transaction.rs) that verifies a duplicate revision undoes both prior inserts.
+
+## Transaction callbacks
+
+Suppose a search index needs the ID of a newly committed note. Save the note and its first revision together. Schedule indexing only after both writes commit. The callback can borrow an index client or move an ID into its closure. It cannot keep the transaction session.
+
+```rust
+pub mod indexed_notes {
+    use super::note_plan::{Failure, Note, Revision};
+    use pack_db::{postgres::Error, Database, Id, Postgres, Text, TransactionReport, WriteSession};
+
+    pub fn create<C>(db: &Postgres<'_>, body: Text,
+                     index: impl FnOnce(Id) -> Result<(), C>)
+        -> TransactionReport<Id, Failure, Error, C>
+    {
+        db.transaction_with_callbacks(|tx| {
+            let insert = Note::insert()?.set(Note::body()?, &body)?;
+            let note = tx.insert(insert)?.ok_or(Failure::UnexpectedRow)?;
+            let revision = Note::revisions()?.insert(&note)?
+                .set(Revision::version()?, &note.version)?
+                .set(Revision::body()?, &note.body)?;
+            tx.insert(revision)?.ok_or(Failure::UnexpectedRow)?;
+            let id = note.id;
+            tx.after_commit(move || index(id));
+            Ok(id)
+        })
+    }
+}
+```
+
+Inspect **both** fields of the returned report. `report.result` is the ordinary transaction result. A committed note still returns `Ok(id)` if indexing fails. Handle `report.callback_errors` separately. Each failure is tagged `AfterCommit` or `AfterRollback` and carries the error returned by that callback. Repeating a successful insert to repair an index can create duplicate notes.
+
+Use `tx.after_rollback(|| ...)` for cleanup. Within a [savepoint](#savepoints), register callbacks on the child handle passed to `tx.savepoint`. For [explicit isolation](#transaction-isolation), import `TransactionIsolation` and call `db.transaction_with_callbacks_at(level, op)`.
+
+| Event | What runs |
+| --- | --- |
+| Outermost commit succeeds | Commit callbacks in registration order, including released children |
+| Outer operation returns an error and rollback succeeds | Rollback callbacks for the outer scope and released children |
+| Savepoint releases successfully | Both queues move to the parent and wait for its outcome |
+| Savepoint rolls back and releases successfully | Child rollback callbacks run immediately, even if the parent later commits |
+| Savepoint cleanup fails | Propagate the error. Child cleanup waits for a confirmed enclosing rollback |
+| Driver confirms a commit rejection, such as a serialization failure | Rollback callbacks run. The result remains `TransactionError::Commit` |
+| Begin fails, outer rollback fails or commit outcome is uncertain | Neither pending queue runs. Reconcile uncertain writes before retrying |
+
+The PostgreSQL adapter treats constraint, serialization, deadlock, lock availability and explicit server rejections as definitive commit failures. It suppresses pending callbacks on `UnknownOutcome` and on `TransactionAborted`, which can also mean the session closed before sending COMMIT. Always propagate unexpected statement and savepoint errors so the outer transaction can request an explicit rollback.
+
+Callbacks run synchronously, once per registration. A returned error is recorded and later callbacks still run. A panic stops dispatch. On Rattle it aborts the process. Process termination can lose pending work. For reliable delivery, persist an outbox entry in the same transaction and process it independently. Keep callbacks short. Savepoint cleanup may run while the outer transaction still holds locks.
+
+Run `scripts/showcase notes` to see a [failed callback after a successful commit](../crates/db/examples/transaction.rs). Run `scripts/showcase isolation` for a [rejected commit](../crates/db/examples/isolation.rs).
 
 ## Transaction isolation
 
@@ -1023,7 +1343,7 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 2. Choose numbered placeholders with `Dialect`. The SELECT renderer supports PostgreSQL `$1` and SQLite `?1` syntax. PostgreSQL is the only implemented driver. The SQLite test double checks placeholder choice. A real driver must also handle native type conversion, schema names, transactions, cancellation and errors.
 3. Translate the ordered text bindings to the driver's parameters. Return text columns in projection order with SQL NULL represented by `None`. Honor the requested cap and reject excess rows. Make the adapter's standalone SELECT read-only. Application-authored SQL, including write statements, may be database specific.
 4. Implement transaction reads and writes on one session. Driver authors upgrading from a custom `Session::all` implementation now supply `Session::dialect` and `Session::select`. The default read methods use those hooks to run trusted generated SELECTs. Enforce the supplied result cap in the driver. Keep `Session::query` for trusted static statements. The optional [WriteSession](../crates/db/model/src/write.rs) currently receives PostgreSQL statements. [BulkSession](../crates/db/model/src/write/bulk.rs) adds count-only execution and requires the server's actual affected count. [ReturningSession](../crates/db/model/src/write/returning.rs) supports bounded returned rows and requires aborting on excess rows. Add dialect-specific write rendering before enabling these capabilities on another backend. Close or discard unfinished sessions on drop. Distinguish an unconfirmed commit from a confirmed rejection and never silently repeat an operation.
-5. Implement `LockingSession` only if the driver can preserve [row locks](#row-locks) through a transaction. Define the supported modes in the associated `Lock` type. For [explicit isolation](#transaction-isolation), implement `TransactionIsolation` with a driver-specific `Level` type. Implement the optional `SavepointSession` for nested work only if the driver supports independent rollback and release. The [shared callback lifecycle](../crates/db/src/savepoint.rs) prevents commit after incomplete cleanup. PostgreSQL shadows earlier marks with the same name. Confirm naming behavior for each backend.
+5. Implement `LockingSession` only if the driver can preserve [row locks](#row-locks) through a transaction. Define the supported modes in the associated `Lock` type. For [explicit isolation](#transaction-isolation), implement `TransactionIsolation` with a driver-specific `Level` type. Implement the optional `SavepointSession` for nested work only if the driver supports independent rollback and release. The [shared callback lifecycle](../crates/db/src/savepoint.rs) prevents commit after incomplete cleanup. PostgreSQL shadows earlier marks with the same name. Confirm naming behavior for each backend. Override `Session::commit_rejected` only for definitive rejection. Its default suppresses both pending [callback](#transaction-callbacks) queues after any commit error.
 6. For typed DDL, implement `SchemaDialect` over validated changes, with stable rendering and tests for escaping. Optionally implement [MigrationSession](../crates/db/model/src/migration.rs) on the transaction. Lock before reading history and preserve the exact script identity. All writes must participate in that transaction. Drivers without this capability can still implement Database.
 7. Exercise the [portable tests](../crates/db/model/src/database.rs), [association examples](../crates/db/model/examples/associations.rs) and a real two-session test like the [PostgreSQL example](../crates/db/examples/transaction.rs). Include NULL, empty fields, invalid rows, conflicting writes and rollback errors.
 

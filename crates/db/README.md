@@ -78,12 +78,16 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
 | Return every changed record within a limit | `insert_all_returning`, `update_all_returning`, `delete_all_returning` | [Bulk results](../../docs/database.md#returning-bulk-records) |
 | Reuse a row or create it by unique key | `find_or_create`, `create_or_find`, `Creation` | [Concurrent writers](../../docs/database.md#find-or-create) |
+| Skip stale or repeated supplier quotes | `Conflict::if_newer` | [Versioned upserts](../../docs/database.md#accepting-only-newer-versions) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
+| Validate and save a parent and children together | `HasMany::nested`, `cast`, `save`, `apply` | [Nested changesets](../../docs/database.md#nested-changesets) |
+| Unlink or delete a loaded child during a save | `allow_unlink`, `allow_delete`, `ChildChange` | [Explicit removal](../../docs/database.md#removing-children-explicitly) |
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
 | Issue, activate or revoke a member’s card | `insert`, `update`, `delete` | [Has-one writes](../../docs/database.md#writing-through-a-has-one-association) |
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Add, pin or remove a reading-list entry | `attach`, `update_link`, `detach` | [Many-to-many writes](../../docs/database.md#many-to-many-writes) |
+| Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
@@ -94,6 +98,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Recover a rejected group inside a transaction | `tx.savepoint`, `SavepointSession`, `SavepointError` | [Booking fallback](../../docs/database.md#savepoints) |
 | Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
 | Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
+| Identify a failed step and roll back earlier writes | `plan`, `tap`, `then`, `run` | [Named steps](../../docs/database.md#named-transaction-steps) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
 
 Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts) and two writers competing for the same price. Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
@@ -112,6 +117,8 @@ Run `scripts/showcase notes` from the repository root with the [showcase prerequ
 2. Run a typed SELECT through the same session. The transaction sees the new note. A second connection cannot see it.
 3. Return an application error and check the note is absent after rollback.
 4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.
+5. Start a [named transaction](../../docs/database.md#named-transaction-steps). Insert a note and revision, then attempt a duplicate. Check that the error identifies `duplicate_revision` and that both successful inserts rolled back.
+6. Register an [after-commit callback](../../docs/database.md#transaction-callbacks) inside a savepoint. Check that a failed callback leaves one committed note and revision and the next callback still runs.
 
 Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgres::new(5432, "pack", "pack_app")` inside the isolated sandbox.
 
@@ -136,6 +143,8 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `tx.insert(change)`, `tx.update(change)`, `tx.delete(change)` | Same operations inside a transaction with `WriteSession` in scope |
 | `tx.lock(select, mode)`, `tx.lock_first(select, mode)` | [Lock rows](../../docs/database.md#row-locks) through commit or rollback |
 | `db.transaction_at(level, op)`, `db.begin_at(level)` | Choose [isolation](../../docs/database.md#transaction-isolation) for a callback or a manually completed transaction |
+| `db.plan(name, op)` | Build an inspectable plan. Add named steps with `then` or `tap` and execute once with `run` or `run_at` |
+| `db.transaction_with_callbacks(op)` | Register `after_commit` and `after_rollback` on the borrowed transaction. Inspect both the database result and [callback failures](../../docs/database.md#transaction-callbacks) |
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 

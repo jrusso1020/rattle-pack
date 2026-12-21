@@ -2,9 +2,9 @@
 use pack_db::postgres::{Constraint, Error};
 use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
 use pack_db::{
-    associations, model, BuildError, Database, FetchError, HasOne, Id, Migration, Order, PageLimit,
-    Postgres, PostgresSchema, PreloadError, ReadQuery, ReturningSession, Session, Text,
-    TransactionError, WriteError, WriteSession,
+    associations, model, BuildError, Database, FetchError, HasOne, Id, Isolation, Migration, Order,
+    PageLimit, Postgres, PostgresSchema, PreloadError, ReadQuery, ReplaceError, ReturningSession,
+    Session, Text, TransactionError, TransactionIsolation, WriteError, WriteSession,
 };
 
 model! {
@@ -218,6 +218,95 @@ fn reading_lists(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Resul
     assert_eq!(by_book.get(books[1].id).unwrap()[0].id, ada);
     assert!(by_book.get(books[2].id).unwrap().is_empty());
     println!("Removing Ada's link preserved the shared book and Grace's pin.");
+    Ok(())
+}
+
+fn replace_lists(db: &Postgres<'_>, members: &[Member], books: &[Book]) -> Result<(), BuildError> {
+    let list = Member::readings()?.through(Reading::book()?);
+    let grace = &members[1];
+    let first = books[0].id;
+    let second = books[1].id;
+    let third = books[2].id;
+    let change = list.replace(db, grace, &books[..2]).unwrap();
+    assert_eq!(change.retained, [first]);
+    assert_eq!(change.added, [second]);
+    let repeat = list
+        .replace_by_keys(db, grace.id, &[second, first])
+        .unwrap();
+    assert_eq!(repeat.retained, [first, second]);
+    assert!(repeat.added.is_empty() && repeat.removed.is_empty());
+
+    // The invalid target fails after two removals and one successful addition.
+    let missing = Id::new(999).unwrap();
+    let failed = list.replace_by_keys(db, grace.id, &[third, missing]);
+    assert!(matches!(failed,
+        Err(TransactionError::Operation(ReplaceError::Write(WriteError::Adapter(Error::Constraint(v)))))
+        if v.kind == Constraint::ForeignKey));
+    let restored = list
+        .replace_by_keys(db, grace.id, &[first, second])
+        .unwrap();
+    assert_eq!(restored.retained, [first, second]);
+    assert!(restored.removed.is_empty());
+    assert!(matches!(
+        list.replace_by_keys(db, missing, &[]),
+        Err(TransactionError::Operation(ReplaceError::Owner))
+    ));
+
+    let ada = members[0].id;
+    let rejected = db.transaction_at(Isolation::RepeatableRead, |tx| {
+        list.replace_in(tx, ada, &[])
+    });
+    assert!(matches!(
+        rejected,
+        Err(TransactionError::Operation(ReplaceError::Isolation))
+    ));
+    let cleared = list.replace_by_keys(db, ada, &[]).unwrap();
+    assert_eq!(cleared.removed, [second]);
+    println!("Grace kept her pin across a repeat and a failed replacement. Ada cleared her list.");
+    competing_replacements(db, ada, third, second)
+}
+
+fn competing_replacements(
+    db: &Postgres<'_>,
+    ada: Id,
+    first: Id,
+    next: Id,
+) -> Result<(), BuildError> {
+    use std::time::{Duration, Instant};
+    let list = Member::readings()?.through(Reading::book()?);
+    let mut owner = db.begin().unwrap();
+    let initial = list.replace_in(&mut owner, ada, &[first]).unwrap();
+    assert_eq!(initial.added, [first]);
+    assert!(initial.removed.is_empty());
+
+    let waiting = std::thread::spawn(move || {
+        let db = Postgres::new(5432, "pack", "postgres").unwrap();
+        let list = Member::readings()
+            .unwrap()
+            .through(Reading::book().unwrap());
+        list.replace_by_keys(&db, ada, &[next]).unwrap()
+    });
+    // Wait for an actual blocked backend, independent of thread scheduling.
+    let start = Instant::now();
+    loop {
+        let rows = owner.query(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            &[], 1
+        ).unwrap();
+        if rows == [vec![Some(b"t".to_vec())]] {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "replacement never blocked"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    owner.commit().unwrap();
+    let change = waiting.join().unwrap();
+    assert_eq!(change.removed, [first]);
+    assert_eq!(change.added, [next]);
+    println!("The second writer waited and replaced the first writer's newly committed link.");
     Ok(())
 }
 
@@ -464,6 +553,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
         .is_some());
 
     reading_lists(db, &members, &books)?;
+    replace_lists(db, &members, &books)?;
     // The join's foreign key protects a book while a reading list refers to it.
     assert!(
         matches!(db.delete(Book::delete(Book::id()?, &books[0].id)?),
@@ -527,7 +617,9 @@ fn full_page(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(tx.insert_all_returning(cards, page).unwrap().len(), 64);
     let mut entries = Vec::new();
     let reading_list = Member::readings()?.through(Reading::book()?);
+    let mut all_books = Vec::new();
     for book in tx.insert_all_returning(copies, page).unwrap() {
+        all_books.push(book.id);
         entries.push(reading_list.attach_by_keys(book.holder.unwrap(), book.id)?);
     }
     assert_eq!(tx.insert_all_returning(entries, page).unwrap().len(), 64);
@@ -631,13 +723,15 @@ fn full_page(db: &Postgres<'_>) -> Result<(), BuildError> {
         .last(Member::select(page)?.page_by(Member::id()?, Order::Asc, None)?)
         .unwrap()
         .unwrap();
-    tx.insert(
-        Member::books()?
-            .insert(&last)?
-            .set(Book::title()?, &title)?,
-    )
-    .unwrap()
-    .unwrap();
+    let extra = tx
+        .insert(
+            Member::books()?
+                .insert(&last)?
+                .set(Book::title()?, &title)?,
+        )
+        .unwrap()
+        .unwrap();
+    all_books.push(extra.id);
     let invalid = HasOne::new(
         |m: &Member| m.id,
         |b: &Book| b.holder,
@@ -657,6 +751,15 @@ fn full_page(db: &Postgres<'_>) -> Result<(), BuildError> {
     ).unwrap();
     assert_eq!(duplicates, vec![vec![Some(b"2".to_vec())]]);
     println!("64 borrowers and cards loaded in three SELECTs. A duplicate at row 65 was rejected.");
+    // One complete set spans two pages. Clearing it must include the last row.
+    let expanded = reading_list
+        .replace_in(&mut tx, last.id, &all_books)
+        .unwrap();
+    assert_eq!(expanded.added.len(), 64);
+    assert_eq!(expanded.retained.len(), 1);
+    let cleared = reading_list.replace_in(&mut tx, last.id, &[]).unwrap();
+    all_books.sort_unstable();
+    assert_eq!(cleared.removed, all_books);
     tx.rollback().unwrap();
     println!("64 members, loans and reading-list entries. Shared and per-parent limits each used three SELECTs.");
     Ok(())

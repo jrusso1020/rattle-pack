@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Check the committed playlist and track identities from a separate session.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then exec scripts/showcase nested; fi
+[[ $# == 1 && -f $1 ]] || exit 2
+. scripts/isolated-db
+start_database
+docker cp "$1" "$client:/tmp/nested"
+docker exec "$client" /tmp/nested
+[[ $(sql -Atc 'SELECT id, name FROM playlists ORDER BY id') == $'1|Evening\n2|Day\n3|Short queue' ]]
+tracks=$(sql -Atc 'SELECT id, playlist_id, title FROM tracks ORDER BY id')
+[[ $tracks == $'1|2|Crescent\n2|1|Stars\n3|2|Sun\n4|1|Dusk\n5|3|Keep\n6||Archive' ]]
+echo 'Independent SQL confirmed three playlists, five linked tracks, one unlinked track and no discarded row.'

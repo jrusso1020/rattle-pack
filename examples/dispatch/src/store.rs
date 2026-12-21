@@ -4,7 +4,7 @@ use pack_db::postgres::{Error, PgTransaction};
 use pack_db::validate::inclusion;
 use pack_db::{
     associations, model, BuildError, ConstraintKind, Database, FieldError, Id, LikePattern, Order,
-    PageLimit, Postgres, Predicate, Select, Session, Text, TransactionError, WriteError,
+    PageLimit, PlanError, Postgres, Predicate, Select, Session, Text, TransactionError, WriteError,
     WriteSession,
 };
 
@@ -71,14 +71,20 @@ impl From<WriteError<Error>> for Problem {
 
 // Only validated returned records may cross the commit boundary.
 // An ambiguous commit is a storage failure. Never resend the write.
-fn atomic<T, F: FnOnce(&mut PgTransaction) -> ResultOf<T>>(
+fn write_ticket(
     repo: &Postgres<'_>,
-    op: F,
-) -> ResultOf<T> {
-    repo.transaction(op).map_err(|error| match error {
-        TransactionError::Operation(problem) => problem,
-        _ => Problem::Storage,
-    })
+    name: &'static str,
+    write: impl FnOnce(&mut PgTransaction) -> ResultOf<Ticket>,
+) -> ResultOf<Ticket> {
+    repo.plan(name, write)
+        .tap("append_activity", record)
+        .run()
+        .map_err(|failure| match failure {
+            TransactionError::Operation(PlanError::Step { name: step, error }) if step == name => {
+                error
+            }
+            _ => Problem::Storage,
+        })
 }
 
 fn limit() -> PageLimit {
@@ -123,7 +129,7 @@ pub fn projects(repo: &Postgres<'_>, after: Option<Id>) -> ResultOf<Vec<Project>
 }
 
 pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
-    atomic(repo, |tx| {
+    repo.transaction(|tx| {
         let insert = Project::insert()?
             .set(Project::name()?, &name)?
             .constraint(
@@ -136,6 +142,10 @@ pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
             return Err(Problem::Storage);
         }
         Ok(project)
+    })
+    .map_err(|error| match error {
+        TransactionError::Operation(problem) => problem,
+        _ => Problem::Storage,
     })
 }
 
@@ -203,7 +213,7 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
 }
 
 pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> ResultOf<Ticket> {
-    atomic(repo, |tx| {
+    write_ticket(repo, "create_ticket", |tx| {
         let insert = Project::tickets()?
             .insert_by_key(project)?
             .set(Ticket::title()?, &change.title)?
@@ -217,13 +227,12 @@ pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> Res
         {
             return Err(Problem::Storage);
         }
-        record(tx, &ticket)?;
         Ok(ticket)
     })
 }
 
 pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> ResultOf<Ticket> {
-    atomic(repo, |tx| {
+    write_ticket(repo, "move_ticket", |tx| {
         // Check the transition and the caller's version in the same UPDATE.
         let previous = match change.status.as_bytes() {
             b"open" => "done",
@@ -254,7 +263,6 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
         {
             return Err(Problem::Storage);
         }
-        record(tx, &ticket)?;
         Ok(ticket)
     })
 }

@@ -1078,3 +1078,115 @@ mod membership {
         Ok(())
     }
 }
+
+#[test]
+fn newer_version_advances_with_selected_fields_on_full_and_partial_indexes(
+) -> Result<(), BuildError> {
+    use super::{Conflict, Insert};
+    let row = |key, partial| {
+        let mut policy = Conflict::on(Child::id()?).replace(Child::title()?)?;
+        if partial {
+            policy = policy.where_null(Child::memo()?)?;
+        }
+        Child::insert()?
+            .set(Child::id()?, &Id::new(key).unwrap())?
+            .set(Child::title()?, &Text::parse(b"new", 24).unwrap())?
+            .set(Child::version()?, &Id::new(3).unwrap())?
+            .on_conflict(policy.if_newer(Child::version()?)?)
+    };
+    let single = row(1, false)?.statement()?;
+    assert!(single.sql().contains(r#"ON CONFLICT ("id") DO UPDATE SET "title" = EXCLUDED."title", "version" = EXCLUDED."version" WHERE EXCLUDED."version" > pack_target."version" RETURNING"#));
+    assert_eq!(single.bindings().len(), 3);
+    let batch = Insert::batch_returning(vec![row(1, true)?, row(2, true)?])?;
+    assert_eq!(batch[0].bindings().len(), 6);
+    assert!(batch[0].sql().contains(r#"WHERE pack_target."memo" IS NULL AND EXCLUDED."memo" IS NULL AND EXCLUDED."version" > pack_target."version" RETURNING"#));
+    assert_eq!(
+        Insert::batch(vec![row(1, true)?, row(1, true)?]).err(),
+        Some(BuildError::DuplicateConflictKey { row: 1 })
+    );
+    Ok(())
+}
+
+#[test]
+fn guarded_updates_reject_ambiguous_or_unassigned_versions() -> Result<(), BuildError> {
+    use super::Conflict;
+    let version = Child::version()?;
+    let policy = || Conflict::on(Child::id().unwrap());
+    assert_eq!(
+        policy().if_newer(Child::id()?).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        policy().if_newer(version)?.and(version).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        policy().if_newer(version)?.where_not_null(version).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        policy().where_null(version)?.if_newer(version).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        policy().if_newer(version)?.if_newer(Child::parent()?).err(),
+        Some(BuildError::DuplicatePredicate)
+    );
+    assert_eq!(
+        policy().replace(version)?.if_newer(version).err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        policy().if_newer(version.nullable()).err(),
+        Some(BuildError::NullKey)
+    );
+    let missing = Child::insert()?
+        .set(Child::id()?, &Id::new(2).unwrap())?
+        .on_conflict(policy().if_newer(version)?)?;
+    assert_eq!(
+        missing.statement().err(),
+        Some(BuildError::MissingAssignment { column: "version" })
+    );
+    Ok(())
+}
+
+#[test]
+fn version_checks_cover_every_row_and_manual_alias() -> Result<(), BuildError> {
+    use super::{Conflict, Insert};
+    let version = Child::version()?;
+    let input = |n| Child::insert()?.set(Child::id()?, &Id::new(n).unwrap());
+    let guard = Conflict::on(Child::id()?).if_newer(version)?;
+    let valid = || {
+        input(1)?
+            .set(version, &Id::new(1).unwrap())?
+            .on_conflict(Conflict::on(Child::id()?).if_newer(version)?)
+    };
+    let null = || {
+        input(2)?
+            .set_null(version.nullable())?
+            .on_conflict(Conflict::on(Child::id()?).if_newer(version)?)
+    };
+    assert_eq!(null()?.statement().err(), Some(BuildError::NullKey));
+    assert_eq!(
+        Insert::batch(vec![valid()?, null()?]).err(),
+        Some(BuildError::NullKey)
+    );
+    let bad = input(2)?
+        .set(Column::<Child, i64>::new("version")?, &-1)?
+        .on_conflict(guard)?;
+    assert_eq!(
+        Insert::batch(vec![valid()?, bad]).err(),
+        Some(BuildError::InvalidValue {
+            column: "version",
+            code: FieldCode::InvalidId
+        })
+    );
+    let unguarded = input(2)?
+        .set(version, &Id::new(2).unwrap())?
+        .on_conflict(Conflict::on(Child::id()?).replace(version)?)?;
+    assert_eq!(
+        Insert::batch(vec![valid()?, unguarded]).err(),
+        Some(BuildError::InconsistentBatch { row: 1 })
+    );
+    Ok(())
+}

@@ -9,7 +9,9 @@ start_database
 docker cp "$1" "$client:/tmp/upserts"
 docker exec "$client" /tmp/upserts
 rows=$(sql -Atc 'SELECT supplier_id, sku, reference, cents, retired_in FROM prices ORDER BY supplier_id, sku, retired_in NULLS FIRST')
-[[ $rows == $'1|bolt|original|125|\n1|bolt|archive|80|1\n1|nut|new|50|\n2|bolt|original|150|\n3|gear|leader|200|\n4|gear|contender|250|' ]]
+[[ $rows == $'1|bolt|original|125|\n1|bolt|archive|80|1\n1|nut|new|50|\n2|bolt|original|150|\n3|gear|leader|200|\n4|gear|contender|250|\n5|washer|new|40|\n5|wire|first|90|' ]]
+versions=$(sql -Atc 'SELECT supplier_id, sku, catalog_version FROM prices WHERE catalog_version <> 1 ORDER BY supplier_id, sku')
+[[ $versions == $'5|washer|4\n5|wire|4' ]]
 totals=$(sql -Atc 'SELECT min(cents), max(cents), sum(cents), count(DISTINCT sku), count(retired_in), sum(cents) FILTER (WHERE retired_in IS NULL) FROM prices WHERE supplier_id = 1')
 [[ $totals == '50|125|255|2|1|175' ]]
 page=$(sql -Atc 'SELECT sum(cents), avg(cents) FROM (SELECT cents FROM prices WHERE supplier_id = 1 ORDER BY cents, id LIMIT 2) AS page')
@@ -25,4 +27,4 @@ best=$(sql -Atc 'SELECT sku, supplier_id, cents FROM (SELECT *, row_number() OVE
 [[ $best == $'bolt|1|125\ngear|3|200' ]]
 echo 'Independent SQL confirmed supplier totals, nullable groups and the cheapest active quotes.'
 echo 'Independent SQL confirmed the ordered subtotal, average, historical totals and active scope.'
-echo 'Independent SQL confirmed all five active prices, both race winners and the unchanged archive.'
+echo 'Independent SQL confirmed all seven active prices, both race winners and the unchanged archive.'
