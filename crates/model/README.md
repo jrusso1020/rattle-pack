@@ -40,7 +40,13 @@ filters and ordering. The type `T` controls which value may be bound to that
 column. For example, `Column::<Ticket, Id>::new("project_id")` takes an `Id`
 filter and can be used only with a `Select<Ticket>`.
 
-`Select` combines equality, strictly greater-than and IN filters with AND.
+`Select` combines equality, strictly greater-than, IN and NULL filters with AND.
+Use `query.is_null(&author)?` for missing authors or `query.is_not_null(&author)?`
+for present authors, including empty strings. Both require a projected column
+and consume no bindings. A query accepts up to 64 filter terms, including
+association filters. A further term returns `BuildError::TooManyFilters`
+without changing the query. See the [PostgreSQL example](../../adapters/postgres/examples/migrations.rs).
+
 Append order terms with `order_by`. Use a unique final ordering key for
 repeatable paging. Each SELECT includes a required page limit and supplies it
 as the final binding. There are up to 15 filter bindings, plus the limit,

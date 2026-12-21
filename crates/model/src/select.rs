@@ -4,6 +4,7 @@ use super::{fetch_rows, verified, FetchError, Id, Model, PageLimit, Param, RawRo
 use std::marker::PhantomData;
 
 const MAX_COLUMNS: usize = 64;
+const MAX_FILTERS: usize = 64;
 const MAX_ORDERINGS: usize = 8;
 pub(crate) const MAX_FILTER_BINDINGS: usize = 15;
 
@@ -16,6 +17,8 @@ pub enum BuildError {
     UnknownColumn,
     EmptyFilter,
     TooManyBindings,
+    /// A SELECT accepts at most 64 filter terms, including NULL checks.
+    TooManyFilters,
     TooManyOrderings,
 }
 
@@ -129,6 +132,8 @@ pub enum Dialect {
 enum Operator {
     Equal,
     Greater,
+    IsNull,
+    IsNotNull,
     In,
 }
 
@@ -197,6 +202,16 @@ impl<M: Model> Select<M> {
         self.filter(column, Operator::Greater, std::slice::from_ref(value))
     }
 
+    /// Test for a missing value without consuming a binding.
+    pub fn is_null<T>(&mut self, column: &Column<M, T>) -> Result<&mut Self, BuildError> {
+        self.null_filter(column.name, Operator::IsNull)
+    }
+
+    /// Test for a present value without consuming a binding.
+    pub fn is_not_null<T>(&mut self, column: &Column<M, T>) -> Result<&mut Self, BuildError> {
+        self.null_filter(column.name, Operator::IsNotNull)
+    }
+
     /// Add an IN criterion using one separate binding per value.
     pub fn where_in<T: BindValue>(
         &mut self,
@@ -228,13 +243,32 @@ impl<M: Model> Select<M> {
         }
     }
 
+    fn check_filter(&self, column: &str) -> Result<(), BuildError> {
+        self.check_column(column)?;
+        // A NULL predicate takes no bindings, so limit the term count too.
+        if self.filters.len() >= MAX_FILTERS {
+            return Err(BuildError::TooManyFilters);
+        }
+        Ok(())
+    }
+
+    fn null_filter(&mut self, column: &'static str, op: Operator) -> Result<&mut Self, BuildError> {
+        self.check_filter(column)?;
+        self.filters.push(Filter {
+            column,
+            op,
+            bindings: Vec::new(),
+        });
+        Ok(self)
+    }
+
     fn filter<T: BindValue>(
         &mut self,
         column: &Column<M, T>,
         op: Operator,
         values: &[T],
     ) -> Result<&mut Self, BuildError> {
-        self.check_column(column.name)?;
+        self.check_filter(column.name)?;
         if values.is_empty() {
             return Err(BuildError::EmptyFilter);
         }
@@ -282,6 +316,8 @@ impl<M: Model> Select<M> {
             quoted(&mut sql, filter.column);
             match filter.op {
                 Operator::Equal => sql.extend_from_slice(b" = "),
+                Operator::IsNull => sql.extend_from_slice(b" IS NULL"),
+                Operator::IsNotNull => sql.extend_from_slice(b" IS NOT NULL"),
                 Operator::Greater => sql.extend_from_slice(b" > "),
                 Operator::In => sql.extend_from_slice(b" IN ("),
             }

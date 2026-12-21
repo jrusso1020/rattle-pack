@@ -1,8 +1,60 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_model::database::{Database, Session, TransactionError};
 use pack_model::migration::MigrationError;
-use pack_model::Migration;
+use pack_model::{Column, Id, Migration, Model, PageLimit, Row, RowError, Select, Table, Text};
 use pack_postgres::Postgres;
+
+struct Book {
+    id: Id,
+    title: Text,
+    author: Option<Vec<u8>>,
+}
+
+impl Model for Book {
+    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
+        let row = Row::new(fields, 3)?;
+        Ok(Self {
+            id: row.id(0)?,
+            title: row.text(1, 64)?,
+            author: row.optional(2)?.map(|bytes| bytes.to_vec()),
+        })
+    }
+}
+
+fn check_authors(db: &Postgres<'_>) {
+    let mut tx = db.begin().unwrap();
+    tx.query(
+        "INSERT INTO public.books VALUES (2, $1, NULL)",
+        &[b"Anonymous"],
+        0,
+    )
+    .unwrap();
+    let books = || {
+        Select::<Book>::new(
+            Table::new("public", "books", &["id", "title", "author"]).unwrap(),
+            PageLimit::new(2).unwrap(),
+        )
+    };
+    let author = Column::<Book, Text>::new("author").unwrap();
+    let mut credited = books();
+    credited.is_not_null(&author).unwrap();
+    let rows = tx.all(credited).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id.get(), 1);
+    assert_eq!(rows[0].title.as_bytes(), b"Ada's book");
+    assert_eq!(
+        rows[0].author.as_deref(),
+        Some(b"Unknown; anonymous".as_slice())
+    );
+
+    let mut anonymous = books();
+    anonymous.is_null(&author).unwrap();
+    let rows = tx.all(anonymous).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id.get(), 2);
+    assert!(rows[0].author.is_none());
+    tx.rollback().unwrap();
+}
 
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
@@ -45,15 +97,7 @@ fn main() {
     .unwrap();
     let upgrade = db.migrate(&changes).unwrap();
     assert_eq!(upgrade.applied().len(), 1);
-    let rows = db
-        .select(
-            "SELECT title, author FROM public.books WHERE id = 1",
-            &[],
-            1,
-        )
-        .unwrap();
-    assert!(rows[0][0].as_deref() == Some(b"Ada's book".as_slice()));
-    assert!(rows[0][1].as_deref() == Some(b"Unknown; anonymous".as_slice()));
+    check_authors(&db);
     assert_eq!(db.migrate(&changes).unwrap().applied().len(), 0);
     println!("Preserved the original book through version 2. Repeat applied zero changes.");
 
