@@ -1,9 +1,9 @@
 //! The application joins typed models to a particular storage adapter.
 use crate::input::{valid_priority, valid_status, Filters, Move, NewTicket};
-use pack_db::postgres::PgTransaction;
+use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    model, BelongsTo, BuildError, Column, Database, HasMany, Id, Model, Order, PageLimit, Param,
-    Postgres, Query, Select, Session, Text, TransactionError,
+    associations, model, BuildError, Column, Database, Id, Model, Order, PageLimit, Postgres,
+    Select, Session, Text, TransactionError, WriteError, WriteSession,
 };
 
 model! {
@@ -33,6 +33,11 @@ model! {
     }
 }
 
+associations! {
+    pub has_many Project::tickets(id) => Ticket::owner(project);
+    pub has_many Ticket::activities(id) => Activity::parent(ticket);
+}
+
 #[derive(Debug)]
 pub enum Problem {
     Missing,
@@ -48,9 +53,10 @@ impl From<BuildError> for Problem {
 
 type ResultOf<T> = Result<T, Problem>;
 
-fn write<M: Model>(tx: &mut PgTransaction, query: Query<'_, M>) -> ResultOf<Option<M>> {
-    let mut models = tx.fetch(query).map_err(|_| Problem::Storage)?;
-    Ok(models.pop())
+impl From<WriteError<Error>> for Problem {
+    fn from(_: WriteError<Error>) -> Self {
+        Self::Storage
+    }
 }
 
 // Only validated returned records may cross the commit boundary.
@@ -102,10 +108,10 @@ pub fn projects(repo: &Postgres<'_>, after: Option<Id>) -> ResultOf<Vec<Project>
 
 pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
     atomic(repo, |tx| {
-        let project: Project = write(tx, Query::one(
-            "INSERT INTO public.projects (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING id, name",
-            &[Param::Text(name.as_bytes())],
-        ))?.ok_or(Problem::Conflict)?;
+        let insert = Project::insert()?
+            .set(Project::name()?, &name)?
+            .on_conflict_do_nothing(Project::name()?)?;
+        let project = tx.insert(insert)?.ok_or(Problem::Conflict)?;
         if project.name != name {
             return Err(Problem::Storage);
         }
@@ -123,11 +129,7 @@ pub fn board(repo: &Postgres<'_>, project: Id, filters: Filters) -> ResultOf<Vec
     if owner.id != project {
         return Err(Problem::Storage);
     }
-    let tickets = HasMany::new(
-        |p: &Project| p.id,
-        |t: &Ticket| t.project,
-        Ticket::project()?,
-    );
+    let tickets = Project::tickets()?;
     repo.children(&tickets, &owner, ticket_page(filters)?)
         .map_err(|_| Problem::Storage)
 }
@@ -142,7 +144,7 @@ pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
     let tickets = repo
         .all(ticket_page(filters)?)
         .map_err(|_| Problem::Storage)?;
-    let owners = BelongsTo::new(|t: &Ticket| t.project, |p: &Project| p.id, Project::id()?);
+    let owners = Ticket::owner()?;
     let links = repo
         .parents(&owners, &tickets, project_page(None)?)
         .map_err(|_| Problem::Storage)?;
@@ -156,11 +158,16 @@ pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
     Ok(entries)
 }
 
-pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
-    let mut query = ticket_page(Filters::default())?;
+fn ticket_by_id(project: Id, id: Id) -> ResultOf<Select<Ticket>> {
+    let mut query = Ticket::select(PageLimit::new(1).unwrap())?;
     query
         .eq(&Ticket::project()?, &project)?
         .eq(&Ticket::id()?, &id)?;
+    Ok(query)
+}
+
+pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
+    let query = ticket_by_id(project, id)?;
     let ticket = repo
         .optional(query)
         .map_err(|_| Problem::Storage)?
@@ -172,10 +179,11 @@ pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
 }
 
 fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
-    let event: Activity = write(tx, Query::one(
-        "INSERT INTO public.activity (ticket_id, version, status) VALUES ($1, $2, $3) RETURNING ticket_id, version, status",
-        &[Param::Id(ticket.id), Param::Id(ticket.version), Param::Text(ticket.status.as_bytes())],
-    ))?.ok_or(Problem::Storage)?;
+    let insert = Activity::insert()?
+        .set(Activity::ticket()?, &ticket.id)?
+        .set(Activity::version()?, &ticket.version)?
+        .set(Activity::status()?, &ticket.status)?;
+    let event = tx.insert(insert)?.ok_or(Problem::Storage)?;
     if event.ticket != ticket.id || event.version != ticket.version || event.status != ticket.status
     {
         return Err(Problem::Storage);
@@ -185,10 +193,16 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
 
 pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> ResultOf<Ticket> {
     atomic(repo, |tx| {
-        let ticket: Ticket = write(tx, Query::one(
-            "INSERT INTO public.tickets (project_id, title, priority) SELECT id, $2, $3 FROM public.projects WHERE id = $1 RETURNING id, project_id, title, priority, status, version",
-            &[Param::Id(project), Param::Text(change.title.as_bytes()), Param::Text(change.priority.as_bytes())],
-        ))?.ok_or(Problem::Missing)?;
+        let insert = Ticket::insert()?
+            .set_from(
+                Ticket::project()?,
+                Project::table()?,
+                Project::id()?,
+                &project,
+            )?
+            .set(Ticket::title()?, &change.title)?
+            .set(Ticket::priority()?, &change.priority)?;
+        let ticket = tx.insert(insert)?.ok_or(Problem::Missing)?;
         if ticket.project != project
             || ticket.title != change.title
             || ticket.priority != change.priority
@@ -204,22 +218,27 @@ pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> Res
 
 pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> ResultOf<Ticket> {
     atomic(repo, |tx| {
-        let updated: Option<Ticket> = write(tx, Query::one(
-            "UPDATE public.tickets SET status = $4, version = version + 1
-             WHERE project_id = $1 AND id = $2 AND version = $3
-             AND ((status = 'open' AND $4 = 'doing') OR (status = 'doing' AND $4 = 'done') OR (status = 'done' AND $4 = 'open'))
-             RETURNING id, project_id, title, priority, status, version",
-            &[Param::Id(project), Param::Id(id), Param::Id(change.version), Param::Text(change.status.as_bytes())],
-        ))?;
-        let Some(ticket) = updated else {
-            let existing: Option<Ticket> = write(tx, Query::one(
-                "SELECT id, project_id, title, priority, status, version FROM public.tickets WHERE project_id = $1 AND id = $2",
-                &[Param::Id(project), Param::Id(id)],
-            ))?;
-            return Err(if existing.is_some() {
-                Problem::Conflict
-            } else {
+        // Check the transition and the caller's version in the same UPDATE.
+        let previous = match change.status.as_bytes() {
+            b"open" => "done",
+            b"doing" => "open",
+            b"done" => "doing",
+            _ => return Err(Problem::Conflict),
+        };
+        let prior = Text::parse(previous.as_bytes(), 5).map_err(|_| Problem::Storage)?;
+        let update = Ticket::update(Ticket::id()?, &id)?
+            .filter(Ticket::project()?, &project)?
+            .filter(Ticket::status()?, &prior)?
+            .optimistic_lock(Ticket::version()?, change.version)?
+            .set(Ticket::status()?, &change.status)?;
+        let Some(ticket) = tx.update(update)? else {
+            let existing = tx
+                .all(ticket_by_id(project, id)?)
+                .map_err(|_| Problem::Storage)?;
+            return Err(if existing.is_empty() {
                 Problem::Missing
+            } else {
+                Problem::Conflict
             });
         };
         if ticket.id != id
@@ -242,11 +261,7 @@ pub fn history(
 ) -> ResultOf<Vec<Activity>> {
     let ticket = find(repo, project, id)?;
     let query = page(Activity::select(limit())?, Activity::version()?, after)?;
-    let activity = HasMany::new(
-        |t: &Ticket| t.id,
-        |a: &Activity| a.ticket,
-        Activity::ticket()?,
-    );
+    let activity = Ticket::activities()?;
     repo.children(&activity, &ticket, query)
         .map_err(|_| Problem::Storage)
 }

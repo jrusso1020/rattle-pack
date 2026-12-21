@@ -19,3 +19,11 @@ wait "$pid"
 echo 'Read-only status and concurrent installers passed.'
 run_example
 [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3}' ]]
+[[ $(sql -At <<'SQL'
+SELECT count(*) = 2
+   AND count(*) FILTER (WHERE id = 1 AND author IS NULL) = 1
+   AND count(*) FILTER (WHERE id = 2 AND author = 'Ada''s name; $2') = 1
+FROM public.books;
+SQL
+) == t ]]
+echo 'Independent SQL confirmed the edited value and NULL.'

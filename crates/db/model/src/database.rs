@@ -1,6 +1,7 @@
 //! Driver contract shared by typed queries and explicit transactions.
 //! A session must close or roll back an uncommitted transaction on drop.
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
+use super::write::{Insert, Update, WriteResult, WriteSession};
 use super::{
     BelongsTo, Dialect, FetchError, HasMany, Loaded, LoadedParents, Model, PageLimit, PreloadError,
     Query, RawRows, Select,
@@ -42,6 +43,22 @@ pub trait Database {
     fn dialect(&self) -> Dialect;
     fn select(&self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error>;
     fn begin(&self) -> Result<Self::Tx, Self::Error>;
+
+    /// Insert one record in a new transaction. Use tx.insert to compose writes.
+    fn insert<M: Model>(&self, change: Insert<M>) -> WriteResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        self.transaction(|tx| tx.insert(change))
+    }
+
+    /// Update a single scoped record. No match returns None.
+    fn update<M: Model>(&self, change: Update<M>) -> WriteResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        self.transaction(|tx| tx.update(change))
+    }
 
     /// Validate the manifest against recorded history without applying DDL.
     fn migration_status(&self, changes: &[Migration]) -> MigrationResult<Self::Error>

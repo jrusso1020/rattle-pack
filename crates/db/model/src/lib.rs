@@ -11,6 +11,9 @@ pub mod migration;
 pub mod schema;
 pub use migration::Migration;
 mod select;
+pub mod write;
+pub use crate::declare_associations as associations;
+pub use write::{Insert, Update, WriteError, WriteResult, WriteSession, WriteStatement};
 
 pub use association::{BelongsTo, HasMany, Loaded, LoadedParents, PreloadError};
 pub use select::{BindValue, BuildError, Column, Dialect, Order, Select, Table};

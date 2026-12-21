@@ -1,6 +1,8 @@
 //! A bounded SELECT builder. SQL tokens and parameter bytes take separate paths.
 
-use super::{fetch_rows, verified, FetchError, Id, Model, PageLimit, Param, RawRows, Text};
+use super::{
+    fetch_rows, verified, FetchError, FieldCode, Id, Model, PageLimit, Param, RawRows, Text,
+};
 use std::marker::PhantomData;
 
 const MAX_COLUMNS: usize = 64;
@@ -20,13 +22,20 @@ pub enum BuildError {
     /// A SELECT accepts at most 64 filter terms, including NULL checks.
     TooManyFilters,
     TooManyOrderings,
+    EmptyWrite,
+    InvalidValue {
+        column: &'static str,
+        code: FieldCode,
+    },
+    MultipleSources,
+    NotNullable,
 }
 
 /// A model's fixed table and projection, in row-decoder order.
 pub struct Table<M: Model> {
-    schema: &'static str,
-    name: &'static str,
-    columns: &'static [&'static str],
+    pub(super) schema: &'static str,
+    pub(super) name: &'static str,
+    pub(super) columns: &'static [&'static str],
     model: PhantomData<M>,
 }
 
@@ -61,23 +70,41 @@ impl<M: Model> Table<M> {
     }
 }
 
+type Validator<T> = fn(&T) -> Result<(), FieldCode>;
+
 /// A trusted schema declaration with a model and Rust binding type.
 ///
 /// The column must occur in the table's projection. The application declares its
 /// binding type to match the column's database type.
 pub struct Column<M: Model, T> {
-    name: &'static str,
+    pub(super) name: &'static str,
+    pub(super) nullable: bool,
+    pub(super) validate: Option<Validator<T>>,
     model: PhantomData<M>,
     value: PhantomData<T>,
 }
 
 impl<M: Model, T> Column<M, T> {
+    /// Also check application constraints before binding an assigned value.
+    pub fn validate_with(mut self, validate: fn(&T) -> Result<(), FieldCode>) -> Self {
+        self.validate = Some(validate);
+        self
+    }
+
+    /// Declare that a hand-written column accepts SQL NULL.
+    pub fn nullable(mut self) -> Self {
+        self.nullable = true;
+        self
+    }
+
     pub fn new(name: &'static str) -> Result<Self, BuildError> {
         if !verified::valid_identifier(name.as_bytes()) {
             return Err(BuildError::InvalidIdentifier);
         }
         Ok(Self {
             name,
+            nullable: false,
+            validate: None,
             model: PhantomData,
             value: PhantomData,
         })

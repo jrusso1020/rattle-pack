@@ -15,7 +15,7 @@ For Rattle, [configure the workspace](../../README.md#use-a-package) and depend 
 
 ## Try a schema
 
-The migration describes how to install a table. The model describes the fields this application reads. This program checks the generated query and prints the migration without opening a connection.
+The migration describes how to install a table. The model describes the fields this application reads. This program checks the generated reads and writes and prints the migration without opening a connection.
 
 ```rust
 use pack_db::schema::{self, Change, Kind, Table};
@@ -33,6 +33,12 @@ fn main() {
     query.eq(&Book::id().unwrap(), &Id::new(7).unwrap()).unwrap();
     assert_eq!(query.bind_values(), [b"7".to_vec(), b"10".to_vec()]);
 
+    let title = Text::parse(b"Ada's book", 128).unwrap();
+    let insert = Book::insert().unwrap()
+        .set(Book::title().unwrap(), &title).unwrap()
+        .statement().unwrap();
+    assert_eq!(insert.bindings(), [Some(b"Ada's book".to_vec())]);
+
     let books = Table::new("books")
         .add("id", Kind::Identity)
         .add("title", schema::Text::new().printable(128));
@@ -42,7 +48,7 @@ fn main() {
 }
 ```
 
-Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key and an optional subtitle. See the [model guide](../../docs/database.md#typed-models) for field types and row validation.
+Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key, an optional subtitle, a parent lookup and a conditional checkout. See the [model guide](../../docs/database.md#typed-models) for field types and row validation.
 
 Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
 
@@ -51,7 +57,9 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
-| Load related records | `Select`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
+| Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
+| Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
+| Load related records | `associations!`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
 
 ## Start with a transaction
@@ -70,12 +78,16 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `db.all(select)` | A bounded page on a new read-only connection |
 | `db.optional(select)` | Zero or one result, overriding the query limit to detect a second match |
 | `db.children`, `db.children_many`, `db.parents` | Explicit association reads with key validation, one shared page per query |
+| `db.insert(change)`, `db.update(change)` | One automatic transaction returning an optional decoded record |
+| `tx.insert(change)`, `tx.update(change)` | Same operations inside a transaction with `WriteSession` in scope |
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 
 Use only trusted generated SQL and static statements. No passwords, TLS, remote connections or pooling are supported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
+
+See [typed writes and associations](../../docs/database.md#typed-writes-and-associations) for scope and rollback behavior. The [PostgreSQL checklist](../../docs/database-roadmap.md) tracks coverage and outstanding work.
 
 ## Moving from separate database packages
 

@@ -20,13 +20,55 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
         let saved = Note::create(repo, change)?;
         return Ok((Status::Created, saved.id.get().to_string().into_bytes()));
     }
+    if method == b"PUT" && path.starts_with(b"/notes/") {
+        let mut parts = path[7..].splitn(2, |b| *b == b'?');
+        let Some(id) = parts.next().and_then(Id::parse) else {
+            return Ok((Status::NotFound, Vec::new()));
+        };
+        let Some(query) = parts.next() else {
+            return Ok((Status::NotFound, Vec::new()));
+        };
+        let Some(version) = query.strip_prefix(b"version=").and_then(Id::parse) else {
+            return Ok((Status::BadRequest, Vec::new()));
+        };
+        let Some(change) = NewNote::cast(&request.body) else {
+            return Ok((Status::BadRequest, Vec::new()));
+        };
+        return match Note::revise(repo, id, version, change) {
+            Ok(note) => Ok((Status::Ok, note.version.get().to_string().into_bytes())),
+            Err(StorageError::Missing) => Ok((Status::NotFound, Vec::new())),
+            Err(StorageError::Conflict) => Ok((Status::Conflict, Vec::new())),
+            Err(error) => Err(error),
+        };
+    }
     let mut reads = Dispatcher::new();
     assert!(reads.route(b"GET", b"/notes/:id", HandlerFn(read_note)));
+    assert!(reads.route(b"GET", b"/notes/:id/revisions", HandlerFn(read_revisions)));
     let mut context = repo;
     if let Some(response) = reads.handle(&request, &[], &mut context)? {
         return Ok(response.into_parts());
     }
     Ok((Status::NotFound, Vec::new()))
+}
+
+fn read_revisions(
+    _request: &Request,
+    params: &[Param],
+    repo: &mut &Postgres<'_>,
+) -> Result<Option<Response>, StorageError> {
+    if let Some(id) = param(params, b"id").and_then(Id::parse) {
+        if let Some(note) = Note::find(repo, id)? {
+            let mut body = Vec::new();
+            for entry in note.history(repo)? {
+                body.extend_from_slice(entry.version.get().to_string().as_bytes());
+                body.push(b' ');
+                body.extend_from_slice(entry.body.as_bytes());
+                body.push(b'\n');
+            }
+            return Ok(Some(Response::new(Status::Ok, body)));
+        }
+    }
+    Ok(None)
 }
 
 fn read_note(

@@ -1,5 +1,9 @@
 //! The application owns its record shape and which fields a caller can set.
-use pack_db::{model, Database, Id, PageLimit, Param, Postgres, Query, Session, Text};
+use pack_db::postgres::{Error, PgTransaction};
+use pack_db::{
+    associations, model, BuildError, Database, Id, Order, PageLimit, Postgres, Session, Text,
+    TransactionError, WriteError, WriteSession,
+};
 
 const BODY_LIMIT: u16 = 256;
 
@@ -7,7 +11,20 @@ model! {
     pub struct Note("notes") {
         pub id: Id,
         pub body: Text(BODY_LIMIT),
+        pub version: Id,
     }
+}
+
+model! {
+    pub struct Revision("note_revisions") {
+        pub note: Id => "note_id",
+        pub version: Id,
+        pub body: Text(BODY_LIMIT),
+    }
+}
+
+associations! {
+    pub has_many Note::revisions(id) => Revision::owner(note);
 }
 
 pub struct NewNote(Text);
@@ -18,36 +35,106 @@ impl NewNote {
     }
 }
 
-/// The HTTP layer maps all storage failures to the same response.
-pub struct StorageError;
+pub enum StorageError {
+    Missing,
+    Conflict,
+    Failure,
+}
+
+impl From<BuildError> for StorageError {
+    fn from(_: BuildError) -> Self {
+        Self::Failure
+    }
+}
+
+impl From<WriteError<Error>> for StorageError {
+    fn from(_: WriteError<Error>) -> Self {
+        Self::Failure
+    }
+}
+
+fn atomic<F: FnOnce(&mut PgTransaction) -> Result<Note, StorageError>>(
+    db: &Postgres<'_>,
+    op: F,
+) -> Result<Note, StorageError> {
+    db.transaction(op).map_err(|error| match error {
+        TransactionError::Operation(reason) => reason,
+        _ => StorageError::Failure,
+    })
+}
 
 impl Note {
+    fn record(self, tx: &mut PgTransaction) -> Result<Self, StorageError> {
+        let insert = Revision::insert()?
+            .set(Revision::note()?, &self.id)?
+            .set(Revision::version()?, &self.version)?
+            .set(Revision::body()?, &self.body)?;
+        let revision = tx.insert(insert)?.ok_or(StorageError::Failure)?;
+        if revision.note != self.id
+            || revision.version != self.version
+            || revision.body != self.body
+        {
+            return Err(StorageError::Failure);
+        }
+        Ok(self)
+    }
+
     pub fn create(db: &Postgres<'_>, change: NewNote) -> Result<Self, StorageError> {
-        db.transaction(|tx| {
-            let mut rows = tx
-                .fetch(Query::<Note>::one(
-                    "INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body",
-                    &[Param::Text(change.0.as_bytes())],
-                ))
-                .map_err(|_| StorageError)?;
-            let note = rows.pop().ok_or(StorageError)?;
-            if note.body != change.0 {
-                return Err(StorageError);
+        atomic(db, |tx| {
+            let insert = Self::insert()?.set(Self::body()?, &change.0)?;
+            let note = tx.insert(insert)?.ok_or(StorageError::Failure)?;
+            if note.body != change.0 || note.version.get() != 1 {
+                return Err(StorageError::Failure);
             }
-            Ok(note)
+            note.record(tx)
         })
-        .map_err(|_| StorageError)
+    }
+
+    pub fn revise(
+        db: &Postgres<'_>,
+        id: Id,
+        expected: Id,
+        change: NewNote,
+    ) -> Result<Self, StorageError> {
+        atomic(db, |tx| {
+            let update = Self::update(Self::id()?, &id)?
+                .optimistic_lock(Self::version()?, expected)?
+                .set(Self::body()?, &change.0)?;
+            let Some(note) = tx.update(update)? else {
+                let mut query = Self::select(PageLimit::new(1).unwrap())?;
+                query.eq(&Self::id()?, &id)?;
+                let found = tx.all(query).map_err(|_| StorageError::Failure)?;
+                return Err(if found.is_empty() {
+                    StorageError::Missing
+                } else {
+                    StorageError::Conflict
+                });
+            };
+            if note.id != id
+                || note.body != change.0
+                || Some(note.version.get()) != expected.get().checked_add(1)
+            {
+                return Err(StorageError::Failure);
+            }
+            note.record(tx)
+        })
     }
 
     pub fn find(db: &Postgres<'_>, id: Id) -> Result<Option<Self>, StorageError> {
-        let mut query = Self::select(PageLimit::new(1).unwrap()).map_err(|_| StorageError)?;
-        let key = Self::id().map_err(|_| StorageError)?;
-        query.eq(&key, &id).map_err(|_| StorageError)?;
-        let note = db.optional(query).map_err(|_| StorageError)?;
+        let mut query = Self::select(PageLimit::new(1).unwrap())?;
+        query.eq(&Self::id()?, &id)?;
+        let note = db.optional(query).map_err(|_| StorageError::Failure)?;
         if note.as_ref().is_some_and(|row| row.id != id) {
-            return Err(StorageError);
+            return Err(StorageError::Failure);
         }
         Ok(note)
+    }
+
+    pub fn history(&self, db: &Postgres<'_>) -> Result<Vec<Revision>, StorageError> {
+        let mut query = Revision::select(PageLimit::new(10).unwrap())?;
+        query.order_by(&Revision::version()?, Order::Desc)?;
+        db.children(&Self::revisions()?, self, query)
+            .map_err(|_| StorageError::Failure)
     }
 }
 
@@ -69,10 +156,10 @@ mod tests {
     fn validates_database_values_before_exposing_a_note() {
         let id = Some(b"7".to_vec());
         assert!(Note::from_row(std::slice::from_ref(&id)).is_err());
-        assert!(Note::from_row(&[id.clone(), None]).is_err());
-        assert!(Note::from_row(&[id.clone(), Some(b" ".to_vec())]).is_err());
-        assert!(Note::from_row(&[None, Some(b"valid".to_vec())]).is_err());
-        let note = Note::from_row(&[id, Some(b"  hello  ".to_vec())]).unwrap();
+        assert!(Note::from_row(&[id.clone(), None, id.clone()]).is_err());
+        assert!(Note::from_row(&[id.clone(), Some(b" ".to_vec()), id.clone()]).is_err());
+        assert!(Note::from_row(&[None, Some(b"valid".to_vec()), id.clone()]).is_err());
+        let note = Note::from_row(&[id.clone(), Some(b"  hello  ".to_vec()), id]).unwrap();
         assert_eq!(note.id.get(), 7);
         assert_eq!(note.body.as_bytes(), b"  hello  ");
     }
