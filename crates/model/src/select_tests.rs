@@ -296,3 +296,56 @@ fn belongs_to_checks_presence_uniqueness_and_adequate_cap() {
         Err(PreloadError::UnexpectedParent { row: 0 })
     ));
 }
+
+#[test]
+fn null_predicates_preserve_association_and_limit_slots() {
+    let mut query = ticket_query(6);
+    let key = Column::<Ticket, Id>::new("id").unwrap();
+    let project = Column::<Ticket, Id>::new("project_id").unwrap();
+    query
+        .gt(&key, &id(3))
+        .unwrap()
+        .is_not_null(&project)
+        .unwrap();
+    has_many()
+        .preload_many(&[Project(id(5)), Project(id(8))], query, |sql, params, cap| {
+            assert!(sql.ends_with(
+                r#"WHERE "id" > $1 AND "project_id" IS NOT NULL AND "project_id" IN ($2, $3) LIMIT $4"#
+            ));
+            assert_eq!(params, [b"3", b"5", b"8", b"6"]);
+            assert_eq!(cap, 6);
+            Ok::<RawRows, ()>(vec![])
+        })
+        .unwrap();
+
+    let mut query = ticket_query(3);
+    query.with_dialect(Dialect::Sqlite);
+    query.is_null(&project).unwrap().eq(&key, &id(4)).unwrap();
+    assert!(query
+        .sql()
+        .ends_with(r#"WHERE "project_id" IS NULL AND "id" = ?1 LIMIT ?2"#));
+    assert_eq!(query.bind_values(), [b"4".to_vec(), b"3".to_vec()]);
+}
+
+#[test]
+fn zero_binding_terms_still_have_column_and_count_limits() {
+    let mut query = ticket_query(2);
+    let key = Column::<Ticket, Id>::new("id").unwrap();
+    let missing = Column::<Ticket, Id>::new("other").unwrap();
+    assert!(matches!(
+        query.is_null(&missing),
+        Err(BuildError::UnknownColumn)
+    ));
+    query.where_in(&key, &[id(1); 15]).unwrap();
+    for _ in 0..63 {
+        query.is_not_null(&key).unwrap();
+    }
+    let prior = query.sql();
+    assert!(prior.ends_with("IS NOT NULL LIMIT $16"));
+    assert!(matches!(
+        query.is_null(&key),
+        Err(BuildError::TooManyFilters)
+    ));
+    assert_eq!(prior, query.sql());
+    assert_eq!(query.bind_values().len(), 16);
+}
