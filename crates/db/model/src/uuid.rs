@@ -18,14 +18,6 @@ impl Uuid {
 
     /// Parse exactly 8-4-4-4-12 hex digits with hyphens, in either case.
     pub fn parse(text: &[u8]) -> Option<Self> {
-        fn hex(b: u8) -> Option<u8> {
-            match b {
-                b'0'..=b'9' => Some(b - b'0'),
-                b'a'..=b'f' => Some(b - b'a' + 10),
-                b'A'..=b'F' => Some(b - b'A' + 10),
-                _ => None,
-            }
-        }
         if text.len() != 36 {
             return None;
         }
@@ -38,7 +30,7 @@ impl Uuid {
                 }
                 pos += 1;
             }
-            *byte = (hex(text[pos])? << 4) | hex(text[pos + 1])?;
+            *byte = (super::hex_digit(text[pos])? << 4) | super::hex_digit(text[pos + 1])?;
             pos += 2;
         }
         Some(Self(bytes))

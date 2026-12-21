@@ -9,16 +9,20 @@ const BODY_LIMIT: u16 = 256;
 
 model! {
     pub struct Note("notes") {
+        #[generated]
         pub id: Id,
         pub body: Text(BODY_LIMIT),
         pub version: Id,
+        #[generated]
         pub created_at: Timestamp,
+        #[generated]
         pub public_id: Uuid,
     }
 }
 
 model! {
     pub struct Revision("note_revisions") {
+        #[insert_only]
         pub note: Id => "note_id",
         pub version: Id,
         pub body: Text(BODY_LIMIT),
@@ -194,6 +198,30 @@ impl Note {
 mod tests {
     use super::*;
     use pack_db::Model;
+
+    #[test]
+    fn writes_respect_database_defaults_and_revision_ownership() -> Result<(), BuildError> {
+        let id = Id::new(1).unwrap();
+        assert_eq!(
+            Note::insert()?.set(Note::id()?, &id).err(),
+            Some(BuildError::ReadOnly { column: "id" })
+        );
+        let edit = Note::update(Note::id()?, &id)?;
+        assert_eq!(
+            edit.set(Note::public_id()?, &Uuid::from_bytes([0; 16]))
+                .err(),
+            Some(BuildError::ReadOnly {
+                column: "public_id"
+            })
+        );
+        assert_eq!(
+            Revision::update(Revision::version()?, &id)?
+                .set(Revision::note()?, &id)
+                .err(),
+            Some(BuildError::ReadOnly { column: "note_id" })
+        );
+        Ok(())
+    }
 
     #[test]
     fn accepts_only_canonical_positive_identities() {

@@ -1,9 +1,9 @@
 //! Grouped reports share projections, row bounds and parameter accounting with SELECT.
 use super::super::{verified, BindValue, Dialect, Order, Param, PhantomData, MAX_ORDERINGS};
 use super::{
-    fetch_decoded, render_list, render_names, Aggregate, Aggregates, BuildError, Decimal,
-    FetchError, Fields, Id, Model, Projection, RawRows, Row, Select, Term, Text, Timestamp,
-    MAX_COLUMNS,
+    fetch_decoded, render_list, render_names, Aggregate, Aggregates, BuildError, Date, Decimal,
+    FetchError, Fields, Id, LocalTimestamp, Model, Projection, RawRows, Row, Select, Term, Text,
+    Time, Timestamp, MAX_COLUMNS,
 };
 
 /// One pair per group. Either half can be a scalar or tuple.
@@ -56,6 +56,13 @@ comparisons!(Option<i128>, i128, |n: &i128| n.to_string().into_bytes());
 comparisons!(Option<Decimal>, Decimal, BindValue::to_bind_bytes);
 comparisons!(Option<Id>, Id, BindValue::to_bind_bytes);
 comparisons!(Option<Text>, Text, BindValue::to_bind_bytes);
+comparisons!(Option<Date>, Date, BindValue::to_bind_bytes);
+comparisons!(Option<Time>, Time, BindValue::to_bind_bytes);
+comparisons!(
+    Option<LocalTimestamp>,
+    LocalTimestamp,
+    BindValue::to_bind_bytes
+);
 comparisons!(Option<Timestamp>, Timestamp, BindValue::to_bind_bytes);
 comparisons!(Option<i64>, i64, BindValue::to_bind_bytes);
 

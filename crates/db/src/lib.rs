@@ -12,6 +12,23 @@
 //! associations! { pub has_many Edition::copies(id: Uuid) => CopyRecord::owner(edition?); }
 //! ```
 //!
+//! Binary limits must fit the adapter's text parameter budget.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Binary};
+//! model! { pub struct Cover("covers") { pub data: Binary(4096) } }
+//! ```
+//!
+//! [LocalTimestamp] stores a calendar reading. Assigning a UTC instant
+//! requires an explicit choice of local date and time.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, LocalTimestamp, Timestamp};
+//! model! { pub struct Booking("bookings") { pub cutoff: LocalTimestamp } }
+//! let instant = Timestamp::from_unix_micros(0).unwrap();
+//! let _ = Booking::insert().unwrap().set(Booking::cutoff().unwrap(), &instant);
+//! ```
+//!
 //! Each [TransactionPlan] step consumes the exact output type of the previous
 //! step with [TransactionPlan::then] or borrows it with [TransactionPlan::tap].
 //!
@@ -412,6 +429,27 @@
 //! let _ = list.attach_by_keys(Id::new(1).unwrap(), Uuid::from_bytes([0; 16]));
 //! ```
 //!
+//! A field cannot be both database-generated and assignable on insert.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Id};
+//! model! { pub struct Customer("customers") { #[generated] #[insert_only] pub id: Id } }
+//! ```
+//!
+//! An automatic update timestamp must be a required Timestamp.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Timestamp};
+//! model! { pub struct Record("records") { #[updated_at] pub modified: Option<Timestamp> } }
+//! ```
+//!
+//! Unknown field options are errors, even on otherwise writable records.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Id};
+//! model! { pub struct Customer("customers") { #[genrated] pub id: Id } }
+//! ```
+//!
 //! A join starts on the declared source model.
 //!
 //! ```compile_fail,E0277
@@ -444,17 +482,18 @@ pub use pack_model::database::{
 };
 pub use pack_model::{
     associations, cast, count_rows, migration, model, schema, validate, Aggregate, Aggregates,
-    AssociationKey, BatchCursor, BelongsTo, BindValue, BuildError, BulkResult, BulkSession,
+    AssociationKey, BatchCursor, BelongsTo, Binary, BindValue, BuildError, BulkResult, BulkSession,
     BulkStatement, CastValue, Changeset, ChildChange, Column, Conflict, ConstraintKind, Creation,
-    CreationResult, CursorKey, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode,
-    FieldError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner,
-    Insert, Join, JoinKeys, Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents,
-    LoadedThrough, Migration, Model, Nested, NestedCast, NestedChangeset, NestedError,
-    NestedResult, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
-    Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RawRow, RawRows,
-    ReadQuery, ReplaceError, ReplaceResult, ReturningResult, ReturningSession, Row, RowError,
-    Select, Siblings, Table, Text, Through, Timestamp, Update, Uuid, WithChild, WithChildren,
-    WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
+    CreationResult, CursorKey, Date, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode,
+    FieldError, FieldWrite, Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id,
+    Inner, Insert, Join, JoinKeys, Left, LikePattern, LinkChanges, LinkSession, Loaded,
+    LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested, NestedCast,
+    NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError, OptionalColumn,
+    Order, PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError, PreloadMany,
+    Projection, Query, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult,
+    ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time, Timestamp,
+    Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
+    WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

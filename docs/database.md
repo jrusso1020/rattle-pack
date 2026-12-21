@@ -19,11 +19,104 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 
 - Declare `Book("books")` to use the public schema or `Book("catalog", "books")` for a specific schema. Column names default to field names. [Dispatch](../examples/dispatch/src/store.rs) uses `pub project: Id => "project_id"` to keep its record field independent of the database name.
 - Use `Id` for positive identities, `i64` for signed integers, `bool` for booleans and `Text(128)` for nonblank printable ASCII up to 128 bytes. `Text(5, valid_status)` also calls an application predicate taking `&Text`. Rejection reports the zero-based column and `InvalidValue`.
+- Use [`Binary(128)`](#binary-fields) for up to 128 raw bytes, including zeros and empty values.
+- Use [calendar dates and local times](#calendar-dates-and-local-times) for opening hours, a service date or a deadline in local time. Use a [UTC timestamp](#utc-timestamps) for a specific instant.
 - Wrap the type in `Option` for nullable columns. For example, `Option<Text>(128)` accepts SQL NULL and still validates every present subtitle. Equality and range filters take the underlying value. Use `query.is_null(&Book::subtitle()?)?` for missing values or `query.is_not_null(&Book::subtitle()?)?` for present ones. These predicates consume no parameter slots.
 - `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select`, `insert`, `update`, `delete`, `edit` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
 - `Book::COLUMNS` lists source names in decoder order. Match that order in hand-written SELECT and RETURNING lists. Records check exact row width and values, but same-type swaps in raw SQL can go undetected. Implement `Model` directly for custom decoding.
 
-The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body, version and creation time. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
+The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body, version, creation time and public UUID. Its separate `NewNote` input permits only a body. Model declarations do not generate DDL or modify recorded migrations.
+
+### Generated and insert-only fields
+
+Use `#[generated]` when PostgreSQL supplies a value. Use `#[insert_only]` when the application supplies it once. Both fields stay available in filters, conflict targets and the returned record.
+
+```rust
+pub mod inventory {
+    use pack_db::{model, BuildError, Id, Insert, Text, Timestamp, Uuid};
+
+    model! {
+        pub struct Item("stock") {
+            #[generated]
+            pub id: Id,
+            #[insert_only]
+            pub sku: Text(24),
+            pub depot: Id => "depot_id",
+            pub aisle: Option<Text>(8),
+            #[generated]
+            pub ready_to_ship: bool,
+        }
+    }
+    model! {
+        pub struct Run("import_runs") {
+            #[generated]
+            pub id: Uuid,
+            #[generated]
+            pub started_at: Timestamp,
+        }
+    }
+
+    pub fn new_item(sku: &Text, depot: Id) -> Result<Insert<Item>, BuildError> {
+        Item::insert()?.set(Item::sku()?, sku)?.set(Item::depot()?, &depot)
+    }
+
+    pub fn start_run() -> Result<Insert<Run>, BuildError> {
+        Run::insert()?.default_values()
+    }
+}
+```
+
+| Declaration | Insert a value | Update or replace on conflict |
+| --- | --- | --- |
+| Plain field | Yes | Yes |
+| `#[insert_only]` | Yes | No |
+| `#[generated]` | No | No |
+| `#[updated_at]` | Database default | Maintained automatically |
+
+Run `scripts/showcase bulk` for the [complete inventory example](../crates/db/examples/bulk.rs). The database calculates `ready_to_ship` from the item's state and aisle. The example reads that value from the rows returned by a bulk edit and an upsert. Single writes and returning batches decode the full model projection. Count-only methods return counts. An insert that skips a conflict returns no row.
+
+- `BuildError::ReadOnly { column }` names the physical column. The rule covers `set`, `set_null`, tracked edits including unchanged assignments, link writes and optimistic increments. The check uses `Model::field_write`, so manually constructing a column for the same SQL name preserves the policy. Manual models default to `FieldWrite::Writable`.
+- `default_values()` explicitly requests database defaults for every field. It uses one PostgreSQL statement per row in a batch. A plain empty builder returns `EmptyWrite`. Combining defaults and assignments returns `MixedDefaults`. Mixing different row shapes in a batch returns `InconsistentBatch`.
+- [Notes](../examples/notes/src/model.rs) leaves ID, creation time and UUID to PostgreSQL. [Dispatch](../examples/dispatch/src/store.rs) sets the project when creating a ticket and protects it during moves. Use input allowlists and database grants too. A model contract applies to that model's typed writes. Other models and direct SQL have their own rules.
+
+### Automatic timestamps
+
+Use `schema::Table::timestamps()` to add required `created_at` and `updated_at` columns. PostgreSQL supplies both values on insert. Declare the creation time as `#[generated]` and the modification time as `#[updated_at]` so the model maintains it on typed updates.
+
+```rust
+pub mod releases {
+    use pack_db::{model, BuildError, Id, Text, Timestamp, Update};
+    use pack_db::schema::{Kind, Table, Text as SqlText};
+
+    model! {
+        pub struct Release("releases") {
+            #[generated]
+            pub id: Id,
+            pub title: Text(48),
+            #[generated]
+            pub created_at: Timestamp,
+            #[updated_at]
+            pub updated_at: Timestamp,
+        }
+    }
+
+    pub fn table() -> Table {
+        Table::new("releases")
+            .add("id", Kind::Identity)
+            .add("title", SqlText::new().printable(48))
+            .timestamps()
+    }
+
+    pub fn rename(record: &Release, title: &Text) -> Result<Option<Update<Release>>, BuildError> {
+        Ok(record.edit(Release::id()?)?.set(Release::title()?, title)?.into_update())
+    }
+}
+```
+
+- Use `Change::CreateTable(releases::table())` in a migration. For existing tables or custom names, add each column with `Kind::StatementTimestamp` and map the matching model field, for example `#[updated_at] pub modified: Timestamp => "changed_at"`. Existing rows receive the statement time when the column is added. A model can have one automatic update column and it must be a required `Timestamp`.
+- [PostgreSQL's statement clock](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) gives all changed rows in a statement the same instant. Different statements in one transaction or separate chunks of an import can have different times. Keep a version counter for concurrency checks. Existing `Kind::Timestamp { default_now: true }` uses the transaction start time.
+- An unchanged tracked edit returns `None` and emits no UPDATE. An explicit update or conflict replacement that assigns equal values, including two NULLs, preserves the old time. The statement can still affect the row and fire triggers. Incrementing an optimistic version advances the clock even when the other assignments match. Skipped conflicts and stale updates leave it untouched.
+- Only typed writes that include the update clock in their model projection maintain it. Give the writer SELECT and UPDATE privileges on that column. Other SQL writers must maintain it separately. No trigger is installed. See the [inventory example](../crates/db/examples/bulk.rs) for a replay with changed and unchanged rows.
 
 ### UUID keys and relationships
 
@@ -68,6 +161,84 @@ pub mod catalog_keys {
 - UUID owners work with direct `has_many`, `has_one` and `belongs_to` reads, nested preloads, joins and scoped writes. An insert by key returns no row when the owner is missing. A loaded parent uses `Edition::copies()?.insert(&edition)?`. [Many-to-many links](#many-to-many-reads) can mix key types. [Nested changesets](#nested-writes-with-uuid-keys) also support either key type. Version counters still use `Id`.
 - To keep numeric relationships and add a public lookup key, follow [Notes](../examples/notes) or [Dispatch](../examples/dispatch). Each adds a unique UUID column to existing data. A UUID conveys no authority to read or change a record. Always apply the caller's access scope. Adding a random default can rewrite existing rows and lock the table. Plan large migrations separately.
 
+### Binary fields
+
+Store a small thumbnail as PostgreSQL `bytea`. Give the column and model the same byte limit. An existing cover starts with SQL NULL. Assigning an empty slice stores a present, zero-length value. Use `set_null` to remove it.
+
+```rust
+pub mod covers {
+    use pack_db::schema::{Change, Column, Kind};
+    use pack_db::{model, Binary, BuildError, Update, Uuid};
+
+    model! {
+        pub struct CoverArt("covers") {
+            #[insert_only]
+            pub edition: Uuid => "edition_id",
+            pub thumbnail: Option<Binary>(4095),
+        }
+    }
+
+    pub fn add_thumbnail() -> Change {
+        let column = Column::new("thumbnail", Kind::Binary(4095)).nullable();
+        Change::AddColumn("covers", column)
+    }
+
+    pub fn save(edition: Uuid, image: &Binary) -> Result<Update<CoverArt>, BuildError> {
+        CoverArt::update(CoverArt::edition()?, &edition)?
+            .set(CoverArt::thumbnail()?, image)
+    }
+}
+```
+
+- Pass raw bytes to `Binary::new(&[0, 255])` or `CoverArt::thumbnail()?.cast(bytes)`. A column cast also enforces any smaller field limit. Read the original bytes with `as_bytes()`. No UTF-8 conversion is involved.
+- Choose a maximum from 1 to `Binary::MAX_BYTES` (4,095). A larger value fails with `FieldCode::TooLong`. The migration adds an `octet_length` check for independent writers. Empty data is valid for any limit.
+- Keep PostgreSQL's default [hex output](https://www.postgresql.org/docs/16/datatype-binary.html). The driver uses text parameters. Two prefix bytes and two digits per byte fit its 8,192-byte budget. Only the database decoder interprets the prefix. A raw input that looks like hex survives unchanged. Malformed or legacy escape output fails decoding.
+
+Run `scripts/showcase migrations` for the [version 5 upgrade](../crates/db/examples/migrations.rs) and [independent byte comparison](../scripts/test-migrations).
+
+### Calendar dates and local times
+
+A room opens at 09:30 on a particular service day. Both values should stay the same when the database session changes time zone. Store them separately. Use a local timestamp when a rule combines a date and a wall-clock time, such as the booking cutoff on the previous evening.
+
+| Model type | Migration kind | PostgreSQL column | Example input |
+| --- | --- | --- | --- |
+| `Date` | `Kind::Date` | `date` | `2024-02-29` |
+| `Time` | `Kind::Time` | `time without time zone` | `09:30:00.125` |
+| `LocalTimestamp` | `Kind::LocalTimestamp` | `timestamp without time zone` | `2024-02-28T18:00:00.000001` |
+
+```rust
+pub mod schedule {
+    use pack_db::{model, BuildError, Date, Id, LocalTimestamp, Time, Update};
+
+    model! {
+        pub struct RoomHours("room_hours") {
+            #[insert_only]
+            pub room: Id => "room_id",
+            #[insert_only]
+            pub day: Date => "service_day",
+            pub opens: Time => "opens_at",
+            pub closes: Time => "closes_at",
+            pub cutoff: Option<LocalTimestamp> => "booking_cutoff",
+        }
+    }
+
+    pub fn set_cutoff(room: Id, day: Date, at: LocalTimestamp)
+        -> Result<Update<RoomHours>, BuildError>
+    {
+        RoomHours::update(RoomHours::room()?, &room)?
+            .filter(RoomHours::day()?, &day)?
+            .set(RoomHours::cutoff()?, &at)
+    }
+}
+```
+
+Run `scripts/showcase constraints` for the [migration, insert, update and projection](../crates/db/examples/constraints.rs). A check constraint rejects a closing time equal to the opening time. [Independent SQL](../scripts/test-constraints) verifies that the original hours and the edited cutoff survive in another session.
+
+- Parse ASCII bytes with `Date::parse(b"2024-02-29")`, `Time::parse(b"09:30:00")` or `LocalTimestamp::parse(b"2024-02-28 18:00:00")`. Each returns `None` on invalid input. The local timestamp accepts a space or `T` between the date and time. Keep PostgreSQL's ISO `DateStyle`.
+- Use years 0001 through 9999 and zero to six fractional digits. Times display with six digits. A standalone `Time` allows [PostgreSQL's end of day](https://www.postgresql.org/docs/16/datatype-datetime.html) at `24:00:00`. For a local timestamp use midnight on the next date.
+- All three types reject offsets and `Z`. A local timestamp alone cannot distinguish repeated hours during a daylight saving change. Resolve the zone in your application when you need an instant. Use `Timestamp` for automatic update times.
+- Columns support typed filters, ordering, grouping, `min()` and `max()`. Use `Option<LocalTimestamp>` for an optional cutoff, then `RoomHours::cutoff()?.optional()` to read it in a projection.
+
 ### UTC timestamps
 
 Use `Timestamp` for PostgreSQL `timestamptz` and `Option<Timestamp>` for a nullable instant. For example, a job can have a known start and no completion time yet.
@@ -103,7 +274,7 @@ Use the default PostgreSQL ISO `DateStyle`. The parser accepts `YYYY-MM-DD`, a s
 
 Equality, ordering, filters and aggregate comparisons all use the instant. For example, `report.having(Job::finished_at()?.max().gt(&cutoff))?` keeps groups whose latest finish was after the cutoff. Bound parameters and display use UTC with six fractional digits. The original offset is discarded. This follows the precision of [Ecto's UTC microsecond type](https://hexdocs.pm/ecto/Ecto.Schema.html#module-the-datetime-types) and the [Active Record UTC default](https://api.rubyonrails.org/classes/ActiveRecord/Timestamp.html).
 
-For a database clock, declare `Kind::Timestamp { default_now: true }` in a migration and omit the field from the insert. Read the generated value from the returned model. PostgreSQL's [CURRENT_TIMESTAMP](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) is the transaction start time. Multiple writes can share it. [Notes](../examples/notes) preserves `created_at` through edits. [Dispatch](../examples/dispatch) orders events by version and uses `None` for events that predate time recording. The library does not automatically set or refresh timestamps.
+For a database clock, declare `Kind::Timestamp { default_now: true }` in a migration and omit the field from the insert. Read the generated value from the returned model. PostgreSQL's [CURRENT_TIMESTAMP](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) is the transaction start time. Multiple writes can share it. [Notes](../examples/notes) preserves `created_at` through edits. [Dispatch](../examples/dispatch) orders events by version and uses `None` for events that predate time recording. For automatic updates, opt in on the model and supply the [matching schema defaults](#automatic-timestamps).
 
 ### Exact decimals
 
@@ -220,7 +391,7 @@ pub mod audit {
 }
 ```
 
-- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `Uuid`, `Timestamp`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
+- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `Uuid`, `Date`, `Time`, `LocalTimestamp`, `Timestamp`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
 - Use `batches_in` to divide a scan into `..split` and `split..`. Only the second worker owns the split. A range like `start..=end` includes both endpoints. Bounds follow the declared traversal order, so a descending field can start at a higher value. A checkpoint always excludes the last processed tuple. Reuse the same scope, range and ordering on restart. Keep authorization filters on the selection.
 - Each endpoint and each continuation costs `2n - 1` filter parameters and comparisons for `n` columns. A two-column range with both endpoints reserves nine of the 15 parameters including the continuation, leaving six for application filters. A batch reserves space even on the first read.
 - Run `scripts/showcase bulk` for [the full audit](../crates/db/examples/bulk.rs). It resumes within the first depot, then checks that two adjacent ranges cover the same 72 records in PostgreSQL order. The example collects IDs to verify the test. A worker can process a page at a time.
@@ -277,7 +448,7 @@ pub mod report {
 | Expression | Output | Empty or all NULL |
 | --- | --- | --- |
 | `column.count()`, `column.count_distinct()` | `u64` counting present values or distinct present values | `0` |
-| `column.min()`, `column.max()` | `Option<T>` for `Id`, `Text`, `Timestamp`, `Decimal` or `i64` | `None` |
+| `column.min()`, `column.max()` | `Option<T>` for `Id`, `Text`, `Date`, `Time`, `LocalTimestamp`, `Timestamp`, `Decimal` or `i64` | `None` |
 | `decimal.sum()`, `decimal.avg()` | `Option<Decimal>` with the server's scale | `None` |
 | `integer.sum()` | `Option<i128>` with checked decoding | `None` |
 | `integer.avg()` | `Option<Decimal>` with the server's text and scale available through `as_str()` | `None` |
@@ -411,7 +582,7 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 - `set` binds the declared value type and applies the field's text length and predicate. Omit a field to use its database default on insert or leave it unchanged on update. Use `set_null` for an explicit NULL on a nullable field. Keep input allowlists in your application.
 - `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
-- `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
+- `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject implicit empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
 ### Writing through a has-many association
 

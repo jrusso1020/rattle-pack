@@ -21,8 +21,8 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [ ] Inverse identity across traversal levels. Check repeated paths and avoid duplicate loads or reference cycles.
 - [ ] Composite and alternate keys for model identity, associations and scoped writes. Exercise a shared key component across two tenants.
 - [ ] Schema prefixes across reads, writes, migrations and associations. Test identical table names in two schemas.
-- [ ] Generated and read-only fields. Reject assignments and refresh returned values after writes.
-- [ ] Automatic creation and update timestamps. Define clock ownership and check no-op edits, bulk writes and upserts.
+- [x] [Generated and insert-only fields](database.md#generated-and-insert-only-fields) in [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs). [Write tests](../crates/db/src/write_tests.rs) cover rejected assignments. [Inventory](../crates/db/examples/bulk.rs) reads defaults and recomputed values.
+- [x] [Automatic creation and update timestamps](database.md#automatic-timestamps) use PostgreSQL statement time. [Inventory](../crates/db/examples/bulk.rs) and [independent SQL](../scripts/test-bulk) cover replays, changed rows, bulk writes, upserts and rollback.
 - [ ] Virtual fields and embedded records. Exercise nested validation, NULL and serialization.
 
 ### PostgreSQL field types
@@ -31,10 +31,10 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] Fixed-precision numeric migrations with explicit rounding behavior for independent SQL writers. [Schema rendering](../crates/db/src/postgres/schema.rs) and [SQL checks for overflow, NaN and rounding](../scripts/test-upserts).
 - [x] [UUID fields](database.md#uuid-keys-and-relationships), typed bindings, nullable values, canonical output and malformed input. [Model tests](../crates/db/src/projection_tests.rs), [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch).
 - [x] Assigned and generated UUID primary keys with typed foreign keys, ordered scans and duplicate handling. [Book migrations](../crates/db/examples/migrations.rs) and [PostgreSQL checks](../scripts/test-migrations).
-- [ ] Date, time and local timestamp fields. Keep civil values independent of the session time zone.
+- [x] [Dates, times and local timestamps](database.md#calendar-dates-and-local-times) preserve local readings at microsecond precision. [Room hours](../crates/db/examples/constraints.rs) and [independent SQL](../scripts/test-constraints) check two session time zones and a rejected edit.
 - [ ] Arrays with element types, empty arrays, NULL elements, escaping and bounds.
 - [ ] JSONB with typed input, round trips, query operators and distinct SQL and JSON nulls.
-- [ ] Binary fields including zero bytes, empty data and payload limits.
+- [x] [Bounded binary fields](database.md#binary-fields) distinguish NULL, empty data and arbitrary bytes. The [book cover upgrade](../crates/db/examples/migrations.rs) and [independent SQL](../scripts/test-migrations) verify all 4,095 bytes and reject a larger direct write.
 - [ ] Enums with mapped labels and failure on unknown database values.
 - [ ] Ranges with inclusive, exclusive, empty and unbounded endpoints.
 - [ ] Custom types with shared casting, binding, decoding and comparison rules.

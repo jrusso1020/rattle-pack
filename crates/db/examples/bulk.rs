@@ -1,22 +1,39 @@
 //! Run scripts/showcase bulk on a fresh disposable PostgreSQL server.
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::validate::inclusion;
 use pack_db::{
     model, BatchCursor, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode,
     FieldError, Id, Insert, Isolation, Migration, Order, PageLimit, Postgres, PostgresSchema,
-    ReturningSession, RowError, Select, Session, Text, TransactionError, TransactionIsolation,
-    WriteError,
+    ReturningSession, RowError, Select, Session, Text, Timestamp, TransactionError,
+    TransactionIsolation, Uuid, WriteError, WriteSession,
 };
 
 model! {
+    pub struct ImportRun("import_runs") {
+        #[generated]
+        pub id: Uuid,
+        #[generated]
+        pub started_at: Timestamp,
+    }
+}
+
+model! {
     pub struct Stock("stock") {
+        #[generated]
         pub id: Id,
+        #[insert_only]
         pub sku: Text(24),
         pub depot: Id => "depot_id",
         pub aisle: Option<Text>(8),
         #[validate(inclusion(&["pending", "ready"]))]
         pub state: Text(7),
         pub version: Id,
+        #[generated]
+        pub ready_to_ship: bool,
+        #[generated]
+        pub created_at: Timestamp,
+        #[updated_at]
+        pub updated_at: Timestamp,
     }
 }
 
@@ -35,7 +52,27 @@ fn install(db: &Postgres<'_>) {
         .add("version", BigInt::new().positive().default_value(1));
     let migration =
         Migration::schema(1, "stock", PostgresSchema, &[Change::CreateTable(stock)]).unwrap();
-    db.migrate(&[migration]).unwrap();
+    let runs = Table::new("import_runs")
+        .add("id", SqlUuid::new().generated())
+        .add("started_at", Kind::Timestamp { default_now: true })
+        .primary_key(&["id"]);
+    let defaults = Migration::schema(
+        2, "fulfillment", PostgresSchema, &[
+            Change::CreateTable(runs),
+            Change::Sql("ALTER TABLE public.stock ADD COLUMN ready_to_ship boolean GENERATED ALWAYS AS (state = 'ready' AND aisle IS NOT NULL) STORED;"),
+        ]
+    ).unwrap();
+    let timestamps = Migration::schema(
+        3,
+        "stock_timestamps",
+        PostgresSchema,
+        &[
+            Change::AddColumn("stock", Column::new("created_at", Kind::StatementTimestamp)),
+            Change::AddColumn("stock", Column::new("updated_at", Kind::StatementTimestamp)),
+        ],
+    )
+    .unwrap();
+    db.migrate(&[migration, defaults, timestamps]).unwrap();
 }
 
 fn item(sku: &str, depot: Id, aisle: Option<&str>) -> Result<Insert<Stock>, BuildError> {
@@ -56,11 +93,14 @@ fn item(sku: &str, depot: Id, aisle: Option<&str>) -> Result<Insert<Stock>, Buil
 // may still be returned by an upsert that replaces just the aisle.
 model! {
     pub struct ReadyStock("stock") {
+        #[insert_only]
         pub sku: Text(24),
         pub depot: Id => "depot_id",
         pub aisle: Text(8),
         #[validate(inclusion(&["ready"]))]
         pub state: Text(7),
+        #[updated_at]
+        pub updated_at: Timestamp,
     }
 }
 
@@ -125,6 +165,9 @@ fn returned_stock(db: &Postgres<'_>) -> Result<(), BuildError> {
     let saved = db.insert_all_returning(rows("south")?, five).unwrap();
     assert_eq!(saved.len(), 5);
     assert!(saved.iter().all(|s| s.depot == depot
+        && s.created_at == s.updated_at
+        && s.created_at == saved[0].created_at
+        && !s.ready_to_ship
         && s.aisle.is_none()
         && s.state.as_bytes() == b"pending"
         && s.version.get() == 1));
@@ -136,17 +179,29 @@ fn returned_stock(db: &Postgres<'_>) -> Result<(), BuildError> {
     let ready = Stock::state()?.cast(b"ready").unwrap();
     let change = Stock::update(Stock::depot()?, &depot)?
         .optimistic_lock(Stock::version()?, Id::new(1).unwrap())?
+        .set(Stock::aisle()?, &Stock::aisle()?.cast(b"A").unwrap())?
         .set(Stock::state()?, &ready)?;
     let changed = db.update_all_returning(change, five).unwrap();
     assert_eq!(changed.len(), 5);
     assert!(changed
         .iter()
-        .all(|s| s.version.get() == 2 && s.state == ready));
+        .all(|s| s.version.get() == 2 && s.state == ready && s.ready_to_ship));
+
+    assert!(changed
+        .iter()
+        .all(|s| s.created_at == saved[0].created_at && s.updated_at == changed[0].updated_at));
+    let unchanged = changed[0]
+        .edit(Stock::id()?)?
+        .set(Stock::state()?, &ready)?;
+    assert!(unchanged.into_update().is_none());
+
+    replay_stock(db, depot, &saved)?;
     let remove = || Stock::delete(Stock::depot()?, &depot)?.filter(Stock::state()?, &ready);
     let deleted = db
         .transaction(|tx| tx.delete_all_returning(remove()?, five))
         .unwrap();
     assert_eq!(deleted.len(), 5);
+    assert_eq!(deleted.iter().filter(|s| s.ready_to_ship).count(), 1);
     for record in saved {
         assert!(deleted
             .iter()
@@ -154,6 +209,74 @@ fn returned_stock(db: &Postgres<'_>) -> Result<(), BuildError> {
     }
     assert!(db.delete_all_returning(remove()?, five).unwrap().is_empty());
     println!("Five records returned after insert, update and delete. Conflicts used no slots.");
+    Ok(())
+}
+
+fn replay_stock(db: &Postgres<'_>, depot: Id, saved: &[Stock]) -> Result<(), BuildError> {
+    let five = PageLimit::new(5).unwrap();
+    // Backdate this disposable fixture so equal clock ticks cannot hide a rewrite.
+    let mut fixture = db.begin().unwrap();
+    let touched = fixture.query(
+        "UPDATE public.stock SET updated_at = '2000-01-01 00:00:00+00' WHERE depot_id=3 RETURNING id",
+        &[],5
+    ).unwrap();
+    assert_eq!(touched.len(), 5);
+    fixture.commit().unwrap();
+    let old = Timestamp::parse(b"2000-01-01T00:00:00Z").unwrap();
+    // Both gates must pass for a versioned replacement. Roll back the
+    // newer import and check that all five original timestamps survive.
+    let mut trial = db.begin().unwrap();
+    let newer = |version| {
+        item("b", depot, Some("B"))?
+            .set(Stock::version()?, &version)?
+            .on_conflict(
+                Conflict::on(Stock::sku()?)
+                    .where_not_null(Stock::state()?)?
+                    .replace(Stock::aisle()?)?
+                    .if_newer(Stock::version()?)?,
+            )
+    };
+    assert!(trial.insert(newer(Id::new(2).unwrap())?).unwrap().is_none());
+    let updated = trial.insert(newer(Id::new(3).unwrap())?).unwrap().unwrap();
+    assert!(updated.updated_at > old);
+    assert_eq!(updated.version.get(), 3);
+    trial.rollback().unwrap();
+
+    let ready = Stock::state()?.cast(b"ready").unwrap();
+    let same = Stock::update(Stock::depot()?, &depot)?.set(Stock::state()?, &ready)?;
+    let replay = db.update_all_returning(same, five).unwrap();
+    assert_eq!(replay.len(), 5);
+    assert!(replay.iter().all(|s| s.updated_at == old));
+
+    // Losing an aisle blocks fulfillment even when the item is still ready.
+    let upsert = |aisle| {
+        item("a", depot, aisle)?.on_conflict(Conflict::on(Stock::sku()?).replace(Stock::aisle()?)?)
+    };
+    let same = db.insert(upsert(Some("A"))?).unwrap().unwrap();
+    assert_eq!(same.updated_at, old);
+    let blocked = db.insert(upsert(None)?).unwrap().unwrap();
+    assert!(blocked.updated_at > old);
+    assert_eq!(blocked.created_at, same.created_at);
+    let unchanged = db.insert(upsert(None)?).unwrap().unwrap();
+    assert_eq!(unchanged.updated_at, blocked.updated_at);
+    let clear = Stock::update(Stock::depot()?, &depot)?.set_null(Stock::aisle()?)?;
+    let changed = db.update_all_returning(clear, five).unwrap();
+    assert_eq!(changed.len(), 5);
+    assert!(changed
+        .iter()
+        .all(|s| s.updated_at > old && s.created_at == same.created_at));
+    let restore = Stock::update(Stock::depot()?, &depot)?
+        .filter(Stock::sku()?, &blocked.sku)?
+        .set(Stock::aisle()?, &Stock::aisle()?.cast(b"A").unwrap())?;
+    let restored = db.update(restore).unwrap().unwrap();
+    assert!(restored.ready_to_ship);
+    assert_eq!(restored.id, blocked.id);
+    println!("Replays kept the original update time. A changed aisle advanced it without changing creation time.");
+    assert!(blocked.state == ready && blocked.aisle.is_none() && !blocked.ready_to_ship);
+    assert!(saved
+        .iter()
+        .any(|s| s.sku == blocked.sku && s.id == blocked.id));
+    println!("PostgreSQL recomputed fulfillment after a bulk edit and an upsert.");
     Ok(())
 }
 
@@ -283,6 +406,43 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let second = Id::new(2).unwrap();
     let ready = Stock::state()?.cast(b"ready").unwrap();
 
+    let run = || ImportRun::insert()?.default_values();
+    // The second default-only statement must undo the first on overflow.
+    assert!(matches!(
+        db.insert_all_returning(vec![run()?, run()?], PageLimit::new(1).unwrap()),
+        Err(TransactionError::Rollback {
+            operation: WriteError::Adapter(pack_db::postgres::Error::TooManyRows),
+            ..
+        })
+    ));
+    let original = db.insert(run()?).unwrap().unwrap();
+    let more = db
+        .insert_all_returning(vec![run()?, run()?], PageLimit::new(2).unwrap())
+        .unwrap();
+    assert_eq!(more.len(), 2);
+    assert_ne!(more[0].id, more[1].id);
+    assert!(more.iter().all(|r| r.id != original.id));
+    assert_eq!(
+        ImportRun::insert()?
+            .set(ImportRun::id()?, &original.id)
+            .err(),
+        Some(BuildError::ReadOnly { column: "id" })
+    );
+    assert_eq!(
+        Conflict::on(Stock::id()?).replace(Stock::sku()?).err(),
+        Some(BuildError::ReadOnly { column: "sku" })
+    );
+    assert_eq!(
+        Stock::update(Stock::depot()?, &north)?
+            .set(Stock::ready_to_ship()?, &true)
+            .err(),
+        Some(BuildError::ReadOnly {
+            column: "ready_to_ship"
+        })
+    );
+    println!(
+        "The database supplied three run IDs and start times. Protected writes failed before I/O."
+    );
     assert_eq!(db.insert_all::<Stock>(vec![]).unwrap(), 0);
     let mut rows = Vec::new();
     for n in 1..=70 {

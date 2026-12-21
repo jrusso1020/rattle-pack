@@ -84,6 +84,7 @@ impl<M: Model> Conflict<M> {
 
     /// Copy just this field from EXCLUDED on conflict. Repeat for additional fields.
     pub fn replace<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        super::check_write::<M>(column.name, false)?;
         if self.spec.keys.contains(&column.name)
             || self
                 .spec
@@ -176,11 +177,19 @@ impl<M: Model> Insert<M> {
             }
         }
         self.check_version()?;
-        let updates: Vec<_> = spec
+        let mut updates: Vec<_> = spec
             .replacements
             .iter()
             .map(|name| format!("\"{name}\" = EXCLUDED.\"{name}\""))
             .collect();
+        if let Some(column) = self.table.updated_at {
+            let comparisons = spec
+                .replacements
+                .iter()
+                .map(|name| format!(r#"pack_target."{name}" IS DISTINCT FROM EXCLUDED."{name}""#))
+                .collect();
+            updates.push(super::update_clock(column, "pack_target.", comparisons));
+        }
         sql.push_str(" DO UPDATE SET ");
         sql.push_str(&updates.join(", "));
         // A full unique index with the same keys can also arbitrate a conflict.

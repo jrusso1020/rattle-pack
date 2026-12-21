@@ -1155,3 +1155,210 @@ fn uuid_batches_order_by_bytes_and_reject_duplicate_keys() -> Result<(), BuildEr
     ));
     Ok(())
 }
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Hours("hours") {
+        day: Date, opens: Time, cutoff: Option<LocalTimestamp> => "deadline",
+    }
+}
+
+#[test]
+fn calendar_and_time_parsers_enforce_their_own_boundaries() {
+    for valid in ["0001-01-01", "2000-02-29", "2024-02-29", "9999-12-31"] {
+        assert_eq!(Date::parse(valid.as_bytes()).unwrap().to_string(), valid);
+    }
+    for bad in [
+        "",
+        "0000-01-01",
+        "1900-02-29",
+        "2021-02-29",
+        "2024-04-31",
+        "2024-13-01",
+        "2024-00-01",
+        "2024-05-00",
+        "2024-1-01",
+        "2024-01-01Z",
+        "infinity",
+        "2024-01-0é",
+    ] {
+        assert_eq!(Date::parse(bad.as_bytes()), None, "{bad}");
+    }
+    assert_eq!(Date::new(10000, 1, 1), None);
+    assert_eq!(Time::new(1, 2, 3, 1_000_000), None);
+    for bad in [
+        "",
+        "12:00",
+        "12:00:00+02",
+        "12:00:00Z",
+        "11:00:00.",
+        "12:00:00.1234567",
+        "00:00:60",
+        "12:60:00",
+        "24:00:00.000001",
+        "24:00:01",
+        "25:00:00",
+        "00:00:00.1a",
+    ] {
+        assert_eq!(Time::parse(bad.as_bytes()), None, "{bad}");
+    }
+    let end = Time::parse(b"24:00:00").unwrap();
+    let day = Date::new(2024, 2, 29).unwrap();
+    assert!(Time::new(23, 59, 59, 999999).unwrap() < end);
+    assert_eq!(LocalTimestamp::new(day, end), None);
+    for bad in [
+        "2024-02-29 24:00:00",
+        "2024-02-29T00:00:00-03",
+        "2024-02-29T00:00:00Z",
+        "2024-02-29x00:00:00",
+        "2024-02-29",
+    ] {
+        assert_eq!(LocalTimestamp::parse(bad.as_bytes()), None, "{bad}");
+    }
+}
+
+#[test]
+fn local_calendar_values_keep_precision_and_never_acquire_an_offset() -> Result<(), BuildError> {
+    let day = Hours::day()?.cast(b"2024-02-29").unwrap();
+    let opens = Hours::opens()?.cast(b"09:00:00.5").unwrap();
+    let cutoff = Hours::cutoff()?
+        .cast(b"2024-02-29 08:59:59.000001")
+        .unwrap();
+    assert_eq!(cutoff.date(), day);
+    assert!(cutoff.time() < opens);
+    assert_eq!(Param::Date(day).to_bytes(), b"2024-02-29");
+    assert_eq!(Param::Time(opens).to_bytes(), b"09:00:00.500000");
+    assert_eq!(
+        Param::LocalTimestamp(cutoff).to_bytes(),
+        b"2024-02-29T08:59:59.000001"
+    );
+    let row = Hours::from_row(&[val("2024-02-29"), val("09:00:00.500"), None]).unwrap();
+    assert_eq!(
+        row,
+        Hours {
+            day,
+            opens,
+            cutoff: None
+        }
+    );
+    let fields = [
+        val("2024-02-29"),
+        val("09:00:00.5"),
+        val("2024-02-29 08:59:59.000001+01"),
+    ];
+    let raw = Row::new(&fields, 3).unwrap();
+    assert_eq!(raw.date(0), Ok(day));
+    assert_eq!(raw.time(1), Ok(opens));
+    let invalid_zone = RowError::Invalid {
+        column: 2,
+        code: FieldCode::InvalidValue,
+    };
+    assert_eq!(raw.local_timestamp(2), Err(invalid_zone));
+    assert_eq!(Hours::from_row(&fields), Err(invalid_zone));
+    let insert = Hours::insert()?
+        .set(Hours::day()?, &day)?
+        .set(Hours::opens()?, &opens)?
+        .set(Hours::cutoff()?, &cutoff)?
+        .statement()?;
+    assert_eq!(
+        insert.bindings(),
+        &[
+            val("2024-02-29"),
+            val("09:00:00.500000"),
+            val("2024-02-29T08:59:59.000001")
+        ]
+    );
+    let mut report = Hours::select(PageLimit::new(2).unwrap())?.group_by(Hours::day()?)?;
+    report.having(Hours::opens()?.max().gte(&opens))?;
+    let mut tx = reader(vec![vec![
+        val("2024-02-29"),
+        val("2024-02-29 08:59:59.000001"),
+    ]]);
+    assert_eq!(
+        tx.grouped(report, Hours::cutoff()?.min()).unwrap(),
+        [(day, Some(cutoff))]
+    );
+    assert_eq!(tx.bindings, [opens.to_bind_bytes(), b"2".to_vec()]);
+    Ok(())
+}
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Thumbnail("covers") {
+        data: Option<Binary>(4) => "preview",
+    }
+}
+
+#[test]
+fn binary_casts_take_raw_bytes_and_only_rows_decode_hex() -> Result<(), BuildError> {
+    let column = Thumbnail::data()?;
+    let literal = column.cast(br"\x01").unwrap();
+    assert_eq!(literal.as_bytes(), br"\x01");
+    assert_eq!(Param::Binary(&literal).to_bytes(), br"\x5c783031");
+    let payload = column.cast(&[0, 255, 39, 92]).unwrap();
+    let insert = Thumbnail::insert()?.set(column, &payload)?.statement()?;
+    assert_eq!(insert.bindings(), &[val(r"\x00ff275c")]);
+    assert!(!insert.sql().contains("00ff275c"));
+    let row = |input| Thumbnail::from_row(&[input]);
+    assert_eq!(row(None).unwrap().data, None);
+    assert_eq!(row(val(r"\x")).unwrap().data.unwrap().as_bytes(), b"");
+    assert_eq!(row(val(r"\x00FF275c")).unwrap().data, Some(payload));
+    let mut tx = reader(vec![vec![val(r"\x5c783031")], vec![val(r"\x")], vec![None]]);
+    let query = Thumbnail::select(PageLimit::new(3).unwrap())?;
+    let values = tx.pluck(query, column.optional()).unwrap();
+    assert_eq!(
+        values,
+        [Some(literal), Some(Binary::new(b"").unwrap()), None]
+    );
+    for invalid in ["", "abc", r"\Xff", r"\x0", r"\xGG", r"\x01  02", r"\\x00"] {
+        assert_eq!(
+            row(val(invalid)),
+            Err(RowError::Invalid {
+                column: 0,
+                code: FieldCode::InvalidValue
+            })
+        );
+    }
+    let too_long = Binary::new(b"12345").unwrap();
+    assert_eq!(
+        column.cast(too_long.as_bytes()).unwrap_err().code,
+        FieldCode::TooLong
+    );
+    assert!(matches!(
+        Thumbnail::insert()?.set(column, &too_long),
+        Err(BuildError::InvalidValue {
+            column: "preview",
+            code: FieldCode::TooLong
+        })
+    ));
+    assert_eq!(
+        row(val(r"\x0001020304")),
+        Err(RowError::Invalid {
+            column: 0,
+            code: FieldCode::TooLong
+        })
+    );
+    let mut tx = reader(vec![vec![val(r"\x0001020304")]]);
+    assert!(tx
+        .pluck(
+            Thumbnail::select(PageLimit::new(1).unwrap())?,
+            column.optional()
+        )
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn binary_round_trip_fits_the_wire_parameter_limit() {
+    let bytes = (0..4095).map(|i| (i % 256) as u8).collect::<Vec<_>>();
+    let payload = Binary::new(&bytes).unwrap();
+    let bind = payload.to_bind_bytes();
+    assert_eq!(bind.len(), 8192);
+    assert!(bind.is_ascii() && !bind.contains(&0));
+    let fields = [Some(bind), None];
+    let row = Row::new(&fields, 2).unwrap();
+    assert_eq!(row.binary(0, 4095), Ok(payload));
+    assert_eq!(row.binary(1, 4095), Err(RowError::Null { column: 1 }));
+    assert_eq!(Binary::new(&[0; 4096]), Err(FieldCode::TooLong));
+    assert!(!format!("{:?}", Binary::new(b"secret").unwrap()).contains("secret"));
+}

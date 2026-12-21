@@ -1190,3 +1190,271 @@ fn version_checks_cover_every_row_and_manual_alias() -> Result<(), BuildError> {
     );
     Ok(())
 }
+
+mod ownership {
+    use super::*;
+    use crate::{Conflict, FieldWrite, Insert, Model, Table};
+
+    model! {
+        struct Shipment("shipments") {
+            #[generated]
+            key: Id => "shipment_id",
+            #[insert_only]
+            source: Id => "source_id",
+            #[validate(crate::validate::inclusion(&["air", "sea"]))]
+            #[insert_only]
+            route: Option<Text>(3),
+            units: i64,
+            #[generated]
+            received: Option<Id>,
+        }
+    }
+
+    #[test]
+    fn model_policy_checks_physical_columns_in_all_builders() -> Result<(), BuildError> {
+        let id = Id::new(1).unwrap();
+        let generated = BuildError::ReadOnly {
+            column: "shipment_id",
+        };
+        let immutable = BuildError::ReadOnly {
+            column: "source_id",
+        };
+        assert_eq!(Shipment::field_write("shipment_id"), FieldWrite::Generated);
+        assert_eq!(Shipment::field_write("source_id"), FieldWrite::InsertOnly);
+        assert_eq!(Shipment::field_write("units"), FieldWrite::Writable);
+        let hand = Table::new("public", "shipments", Shipment::COLUMNS)?;
+        assert_eq!(
+            Insert::<Shipment>::new(hand)
+                .set(Column::new("shipment_id")?, &id)
+                .err(),
+            Some(generated)
+        );
+        assert_eq!(
+            Shipment::insert()?
+                .set_from(Shipment::key()?, Parent::table()?, Parent::key()?, &id)
+                .err(),
+            Some(generated)
+        );
+        assert_eq!(
+            Shipment::insert()?.set_null(Shipment::received()?).err(),
+            Some(BuildError::ReadOnly { column: "received" })
+        );
+        let update = || Shipment::update(Shipment::key()?, &id);
+        assert_eq!(
+            update()?.set(Shipment::source()?, &id).err(),
+            Some(immutable)
+        );
+        assert_eq!(
+            update()?.set_null(Shipment::route()?).err(),
+            Some(BuildError::ReadOnly { column: "route" })
+        );
+        assert_eq!(
+            update()?.optimistic_lock(Shipment::source()?, id).err(),
+            Some(immutable)
+        );
+        let key = Conflict::on(Shipment::units()?);
+        assert_eq!(key.if_newer(Shipment::source()?).err(), Some(immutable));
+        assert_eq!(
+            Conflict::on(Shipment::units()?)
+                .replace(Shipment::key()?)
+                .err(),
+            Some(generated)
+        );
+        let delete = Shipment::delete(Shipment::key()?, &id)?
+            .optimistic_lock(Shipment::source()?, id)?
+            .statement()?;
+        assert!(delete
+            .sql()
+            .contains(r#"WHERE "shipment_id" = $1 AND "source_id" = $2"#));
+        let record = Shipment {
+            key: id,
+            source: id,
+            route: None,
+            units: 0,
+            received: None,
+        };
+        let edit = || record.edit(Shipment::key()?);
+        assert_eq!(edit()?.set(Shipment::source()?, &id).err(), Some(immutable));
+        assert_eq!(
+            edit()?.set_null(Shipment::received()?).err(),
+            Some(BuildError::ReadOnly { column: "received" })
+        );
+        assert_eq!(
+            edit()?.optimistic_lock(Shipment::source()?).err(),
+            Some(immutable)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn default_values_are_explicit_and_never_drop_assignments() -> Result<(), BuildError> {
+        let defaults = || Shipment::insert()?.default_values();
+        let row = || Shipment::insert()?.set(Shipment::units()?, &3);
+        assert_eq!(
+            row()?.default_values().err(),
+            Some(BuildError::MixedDefaults)
+        );
+        assert_eq!(
+            defaults()?.set(Shipment::units()?, &3).err(),
+            Some(BuildError::MixedDefaults)
+        );
+        assert_eq!(
+            defaults()?.set_null(Shipment::route()?).err(),
+            Some(BuildError::MixedDefaults)
+        );
+        assert_eq!(
+            Insert::batch(vec![defaults()?, row()?]).err(),
+            Some(BuildError::InconsistentBatch { row: 1 })
+        );
+        assert_eq!(
+            Insert::batch(vec![defaults()?, Shipment::insert()?]).err(),
+            Some(BuildError::InconsistentBatch { row: 1 })
+        );
+        let insert = defaults()?
+            .on_conflict_do_nothing(Shipment::key()?)?
+            .statement()?;
+        assert!(insert
+            .sql()
+            .contains(r#"DEFAULT VALUES ON CONFLICT ("shipment_id") DO NOTHING RETURNING"#));
+        assert!(insert.bindings().is_empty());
+        let batch = Insert::batch_returning(vec![defaults()?, defaults()?])?;
+        assert_eq!(batch.len(), 2);
+        for statement in batch {
+            assert_eq!(
+                statement.sql(),
+                r#"INSERT INTO "public"."shipments" DEFAULT VALUES RETURNING "shipment_id", "source_id", "route", "units", "received""#
+            );
+            assert!(statement.bindings().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_returns_database_values_and_preserves_validators() -> Result<(), BuildError> {
+        let id = Id::new(9).unwrap();
+        let bad = Text::parse(b"car", 3).unwrap();
+        assert!(matches!(
+            Shipment::insert()?.set(Shipment::route()?, &bad),
+            Err(BuildError::InvalidValue {
+                column: "route",
+                ..
+            })
+        ));
+        let row = Shipment::insert()?
+            .set(Shipment::source()?, &id)?
+            .set_null(Shipment::route()?)?
+            .set(Shipment::units()?, &7)?
+            .on_conflict(Conflict::on(Shipment::source()?).replace(Shipment::units()?)?)?;
+        let sql = Insert::batch_returning(vec![row])?.remove(0);
+        assert!(sql
+            .sql()
+            .contains(r#"("source_id", "route", "units") VALUES"#));
+        assert!(sql
+            .sql()
+            .ends_with(r#"RETURNING "shipment_id", "source_id", "route", "units", "received""#));
+        assert!(Shipment::from_row(&[
+            Some(b"1".to_vec()),
+            Some(b"9".to_vec()),
+            Some(b"car".to_vec()),
+            Some(b"7".to_vec()),
+            None
+        ])
+        .is_err());
+        Ok(())
+    }
+}
+
+mod timestamps {
+    use super::*;
+    use crate::{Conflict, Timestamp};
+
+    model! {
+        struct Bin("bins") {
+            id: Id,
+            code: Option<Text>(8),
+            version: Id,
+            #[generated] created: Timestamp => "inserted_at",
+            #[updated_at] updated: Timestamp => "changed_at",
+        }
+    }
+
+    #[test]
+    fn automatic_updates_use_mapped_columns_and_no_extra_bindings() -> Result<(), BuildError> {
+        let id = Id::new(1).unwrap();
+        let time = Bin::created()?.cast(b"2024-02-29T23:59:59Z").unwrap();
+        let change = || Bin::update(Bin::id()?, &id);
+        assert_eq!(
+            change()?.set(Bin::updated()?, &time).err(),
+            Some(BuildError::ReadOnly {
+                column: "changed_at"
+            })
+        );
+        assert_eq!(
+            Bin::insert()?.set(Bin::created()?, &time).err(),
+            Some(BuildError::ReadOnly {
+                column: "inserted_at"
+            })
+        );
+        let plain = change()?.set_null(Bin::code()?)?.bulk_statement()?;
+        assert_eq!(plain.bindings(), &[None, Some(b"1".to_vec())]);
+        assert!(plain.sql().contains(r#""changed_at" = CASE WHEN "code" IS DISTINCT FROM $1 THEN statement_timestamp() ELSE "changed_at" END"#));
+        let locked = change()?
+            .optimistic_lock(Bin::version()?, id)?
+            .set_null(Bin::code()?)?
+            .statement()?;
+        assert!(locked.sql().contains(
+            r#""changed_at" = statement_timestamp() WHERE "id" = $2 AND "version" = $3"#
+        ));
+        let insert = Bin::insert()?
+            .set(Bin::id()?, &id)?
+            .set_null(Bin::code()?)?
+            .set(Bin::version()?, &id)?;
+        let policy = Conflict::on(Bin::id()?)
+            .replace(Bin::code()?)?
+            .if_newer(Bin::version()?)?;
+        let stmt = insert.on_conflict(policy)?.statement()?;
+        assert!(stmt.sql().contains(r#"pack_target."code" IS DISTINCT FROM EXCLUDED."code" OR pack_target."version" IS DISTINCT FROM EXCLUDED."version""#));
+        assert!(stmt.sql().contains(
+            r#"ELSE pack_target."changed_at" END WHERE EXCLUDED."version" > pack_target."version""#
+        ));
+        assert_eq!(stmt.bindings().len(), 3);
+        let skipped = Bin::insert()?
+            .set(Bin::id()?, &id)?
+            .on_conflict_do_nothing(Bin::id()?)?
+            .statement()?;
+        assert!(!skipped.sql().contains("statement_timestamp()"));
+        Ok(())
+    }
+
+    #[test]
+    fn upsert_batches_cannot_mix_clock_projections() -> Result<(), BuildError> {
+        let key = Id::new(1).unwrap();
+        let build = |row: crate::Insert<Bin>, id| {
+            row.set(Bin::id()?, &id)?
+                .set_null(Bin::code()?)?
+                .on_conflict(Conflict::on(Bin::id()?).replace(Bin::code()?)?)
+        };
+        let partial = crate::Table::new("public", "bins", &["id", "code"])?;
+        let rows = vec![
+            build(Bin::insert()?, key)?,
+            build(crate::Insert::new(partial), Id::new(2).unwrap())?,
+        ];
+        assert_eq!(
+            crate::Insert::batch(rows).err(),
+            Some(BuildError::InconsistentBatch { row: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn two_update_clocks_are_ambiguous() {
+        model! { struct Ambiguous("bins") {
+            #[updated_at] first: Timestamp,
+            #[updated_at] second: Timestamp,
+        } }
+        assert_eq!(
+            Ambiguous::table().err(),
+            Some(BuildError::DuplicateTimestamp)
+        );
+    }
+}

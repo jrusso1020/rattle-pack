@@ -1,9 +1,10 @@
 //! Run with scripts/showcase constraints on an empty, disposable PostgreSQL.
 use pack_db::postgres::{Error, PgTransaction};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table};
 use pack_db::{
-    model, BuildError, ConstraintKind, Database, FieldCode, FieldError, Id, Insert, Migration,
-    Postgres, SavepointError, SavepointSession, Text, TransactionError, WriteError, WriteResult,
-    WriteSession,
+    model, BuildError, ConstraintKind, Database, Date, FieldCode, FieldError, Id, Insert,
+    LocalTimestamp, Migration, PageLimit, Postgres, PostgresSchema, SavepointError,
+    SavepointSession, Text, Time, TransactionError, WriteError, WriteResult, WriteSession,
 };
 
 model! {
@@ -40,7 +41,7 @@ fn booking(reference: &str, room: i64, slot: i64) -> Result<Insert<Booking>, Bui
         .constraint(ConstraintKind::Exclusion, Booking::slot()?, "occupied_slot")
 }
 
-fn expect_field(result: WriteResult<Booking, Error>, field: &'static str, kind: ConstraintKind) {
+fn expect_field<M>(result: WriteResult<M, Error>, field: &'static str, kind: ConstraintKind) {
     let Err(TransactionError::Operation(WriteError::Field(error))) = result else {
         panic!("expected a field error and a successful rollback");
     };
@@ -123,10 +124,77 @@ fn exercise_scopes(db: &Postgres<'_>) {
     );
 }
 
+model! {
+    pub struct RoomHours("room_hours") {
+        #[insert_only]
+        pub room: Id => "room_id",
+        #[insert_only]
+        pub day: Date => "service_day",
+        pub opens: Time => "opens_at",
+        pub closes: Time => "closes_at",
+        pub cutoff: Option<LocalTimestamp> => "booking_cutoff",
+    }
+}
+
+fn schedule() -> Migration {
+    let hours = Table::new("room_hours")
+        .add("room_id", BigInt::new().references("rooms", "id"))
+        .add("service_day", Kind::Date)
+        .add("opens_at", Kind::Time)
+        .add("closes_at", Kind::Time)
+        .column(Column::new("booking_cutoff", Kind::LocalTimestamp).nullable())
+        .primary_key(&["room_id", "service_day"]);
+    Migration::schema(2, "room_hours", PostgresSchema, &[
+        Change::CreateTable(hours),
+        Change::Sql("ALTER TABLE public.room_hours ADD CONSTRAINT valid_hours CHECK (opens_at < closes_at);"),
+    ]).unwrap()
+}
+
+fn room_hours(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let room = Id::new(1).unwrap();
+    let day = Date::new(2024, 2, 29).unwrap();
+    let opens = Time::parse(b"09:30:00.125").unwrap();
+    let closes = Time::new(24, 0, 0, 0).unwrap();
+    let hours = RoomHours::insert()?
+        .set(RoomHours::room()?, &room)?
+        .set(RoomHours::day()?, &day)?
+        .set(RoomHours::opens()?, &opens)?
+        .set(RoomHours::closes()?, &closes)?
+        .set_null(RoomHours::cutoff()?)?;
+    let saved = db.insert(hours).unwrap().unwrap();
+    assert_eq!(
+        (saved.day, saved.opens, saved.closes, saved.cutoff),
+        (day, opens, closes, None)
+    );
+
+    let cutoff = LocalTimestamp::parse(b"2024-02-28T18:00:00.000001").unwrap();
+    let change = || RoomHours::update(RoomHours::room()?, &room)?.filter(RoomHours::day()?, &day);
+    let edit = change()?.set(RoomHours::cutoff()?, &cutoff)?;
+    assert_eq!(db.update(edit).unwrap().unwrap().cutoff, Some(cutoff));
+    let invalid = change()?.set(RoomHours::closes()?, &opens)?.constraint(
+        ConstraintKind::Check,
+        RoomHours::closes()?,
+        "valid_hours",
+    )?;
+    expect_field(db.update(invalid), "closes", ConstraintKind::Check);
+
+    let mut query = RoomHours::select(PageLimit::new(1).unwrap())?;
+    query.eq(&RoomHours::room()?, &room)?;
+    query.eq(&RoomHours::day()?, &day)?;
+    let columns = (RoomHours::closes()?, RoomHours::cutoff()?.optional());
+    assert_eq!(
+        db.pluck_one(query, columns).unwrap(),
+        Some((closes, Some(cutoff)))
+    );
+    println!("Leap day hours and local cutoff survived a rejected closing time.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    db.migrate(&[Migration::new(1, "bookings", SCHEMA)])
+    db.migrate(&[Migration::new(1, "bookings", SCHEMA), schedule()])
         .unwrap();
+    room_hours(&db).unwrap();
     let saved = db
         .insert(booking("original", 1, 1).unwrap())
         .unwrap()

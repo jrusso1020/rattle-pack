@@ -1,5 +1,5 @@
 //! Typed SELECT lists. Only the closed set of expressions below can emit SQL.
-use super::super::{fetch_decoded, CastValue, Decimal, Timestamp};
+use super::super::{fetch_decoded, CastValue, Date, Decimal, LocalTimestamp, Time, Timestamp};
 use super::{
     quoted, scalar, BuildError, Column, FetchError, FieldCode, Id, Model, RawRows, Row, RowError,
     Select, Text, MAX_COLUMNS,
@@ -137,11 +137,9 @@ fn next(index: &mut usize) -> usize {
 
 impl<M: Model, T: CastValue> Column<M, T> {
     fn decode_field(&self, row: &Row<'_>, column: usize) -> Result<T, RowError> {
-        self.cast(row.required(column)?)
-            .map_err(|err| RowError::Invalid {
-                column,
-                code: err.code,
-            })
+        T::decode_bytes(row.required(column)?)
+            .and_then(|value| self.validated(value))
+            .map_err(|code| RowError::Invalid { column, code })
     }
     fn decode_optional(&self, row: &Row<'_>, column: usize) -> Result<Option<T>, RowError> {
         row.optional(column)?
@@ -284,6 +282,9 @@ macro_rules! extrema {
 extrema!(Id);
 extrema!(Text);
 extrema!(i64);
+extrema!(Date);
+extrema!(Time);
+extrema!(LocalTimestamp);
 extrema!(Timestamp);
 extrema!(Decimal);
 
