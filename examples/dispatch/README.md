@@ -11,7 +11,7 @@ scripts/showcase console
 
 Each command builds the server with proof checking, runs [Dispatch’s migration command](src/schema.rs) against an empty database and starts a Python standard-library client on private loopback. No host ports are published. Use synthetic data. The database disappears when the session ends. The client container has a 15-minute lifetime.
 
-The compiled `--migration-status` command lists pending steps. `--migrate` applies the embedded [schema](src/migrations/001_dispatch.sql) through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
+The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
 
 ## Try an edit conflict
 

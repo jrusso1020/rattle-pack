@@ -14,7 +14,7 @@ Unavailable database returned a framed 500 response.
 
 ## Inspect the schema
 
-The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. The showcase stops at version 1, writes two notes and checks both after upgrading to version 2. On a separate fresh cluster it runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service. The [first version](src/migrations/001_notes.sql) creates the table and role. The [second](src/migrations/002_created_at.sql) adds a timestamp. Older rows get the time of the upgrade.
+The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. The showcase stops at version 1, writes two notes and checks both after upgrading to version 2. On a separate fresh cluster it runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service. Both versions use [typed schema changes](../../docs/database.md#typed-schema-changes). The showcase compares the recorded SQL with both original files. The [first version](src/migrations/001_notes.sql) creates the table and role. The [second](src/migrations/002_created_at.sql) adds a timestamp. Older rows get the time of the upgrade.
 
 Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
 

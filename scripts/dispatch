@@ -16,6 +16,23 @@ fi
 chmod 755 "$tmp/dispatch"
 start_database
 migrate_app "$tmp/dispatch"
+# The native renderer must preserve the exact pre-DSL ledger, including newlines.
+sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 1' |
+  cmp - <(cat examples/dispatch/src/migrations/001_dispatch.sql; echo)
+schema_ok=$(sql -At <<'SQL'
+SELECT has_column_privilege('dispatch_app', 'public.tickets', 'status', 'UPDATE')
+  AND NOT has_column_privilege('dispatch_app', 'public.tickets', 'title', 'UPDATE')
+  AND NOT has_table_privilege('dispatch_app', 'public.pack_migrations', 'INSERT')
+  AND EXISTS (SELECT FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'tickets'
+    AND indexname = 'tickets_by_project' AND indexdef LIKE '%(project_id, id)')
+  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.activity'::regclass
+    AND pg_get_constraintdef(oid) = 'PRIMARY KEY (ticket_id, version)')
+  AND (SELECT count(*) = 2 FROM pg_constraint WHERE contype = 'f'
+    AND conrelid IN ('public.tickets'::regclass, 'public.activity'::regclass));
+SQL
+)
+[[ $schema_ok == t ]] || { echo 'Unexpected schema or service privileges.' >&2; exit 1; }
+echo 'Verified migration history, schema and service grants.'
 start_app "$tmp/dispatch"
 docker cp examples/dispatch/client.py "$client:/tmp/client.py"
 if [[ ${2:-tour} == console ]]; then

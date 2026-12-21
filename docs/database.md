@@ -23,7 +23,7 @@ These APIs validate parameter representations and decoded results at runtime. Th
 
 ## Schema migrations
 
-[Active Record](https://guides.rubyonrails.org/active_record_migrations.html) records a version after the migration succeeds. [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migrator.html) exposes explicit targets and locks migration runs. [SQLx](https://docs.rs/sqlx/latest/sqlx/migrate/struct.Migrator.html) checks previously applied migrations. Rattle Pack uses these behaviors in the existing `Database` API. Applications declare a contiguous series starting at one and supply static SQL. Each call obtains the lock, checks the complete history and commits its pending batch as one unit.
+[Active Record](https://guides.rubyonrails.org/active_record_migrations.html) records a version after the migration succeeds. [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migrator.html) exposes explicit targets and locks migration runs. [SQLx](https://docs.rs/sqlx/latest/sqlx/migrate/struct.Migrator.html) checks previously applied migrations. Rattle Pack uses these behaviors in the existing `Database` API. Applications declare a contiguous series starting at one, using static SQL or [typed schema changes](#typed-schema-changes). Each call obtains the lock, checks the complete history and commits its pending batch as one unit.
 
 ```rust
 use pack_model::{database::Database, Migration};
@@ -45,7 +45,7 @@ fn main() {
 }
 ```
 
-Run `scripts/showcase migrations` for the [complete consumer](../adapters/postgres/examples/migrations.rs). It uses `db.migrate_to(&changes, 1)` to stop at an inclusive version, writes a book and applies the next version. It also checks a failing batch, history drift and recovery. The [Notes manifest](../examples/notes/src/schema.rs) and [Dispatch manifest](../examples/dispatch/src/schema.rs) demonstrate embedding SQL with literal `include_str!` paths.
+Run `scripts/showcase migrations` for the [complete consumer](../adapters/postgres/examples/migrations.rs). It uses `db.migrate_to(&changes, 1)` to stop at an inclusive version, writes a book and applies the next version. It also checks a failing batch, history drift and recovery. It keeps the installed scripts intact and uses typed changes for a later version.
 
 - `migration_status` checks history without creating the ledger. Each [report](../crates/model/src/migration.rs) lists installed, newly applied and remaining names and versions. A status snapshot can become stale. Every subsequent run rechecks under its own lock.
 - `migrate` applies the remaining versions. Repeating a completed migration run skips DDL and leaves the recorded rows untouched. `migrate_to` refuses backward targets. Append a new version to correct an applied migration.
@@ -54,6 +54,41 @@ Run `scripts/showcase migrations` for the [complete consumer](../adapters/postgr
 - An install error identifies the version. A failed rollback preserves the original error. On a commit error with an unknown outcome, inspect durable state before deciding what to do. The library never retries a migration automatically.
 
 Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
+
+### Typed schema changes
+
+Use `Migration::schema` for new versions. The [schema declarations](../crates/model/src/schema.rs) describe the changes. The [PostgreSQL renderer](../adapters/postgres/src/schema.rs) produces the SQL without opening a connection. This example creates a table and an index in one version.
+
+```rust
+use pack_model::schema::{Change, Kind, SchemaError, Table, Text};
+use pack_model::Migration;
+use pack_postgres::PostgresSchema;
+
+fn books() -> Result<Migration, SchemaError> {
+    let table = Table::new("books")
+        .add("id", Kind::Identity)
+        .add("title", Text::new().printable(128))
+        .add("state", Text::new().one_of(&["draft", "published"]).default_value("draft"));
+
+    Migration::schema(1, "create_books", PostgresSchema, &[
+        Change::CreateTable(table),
+        Change::Index {
+            name: "books_by_state",
+            table: "books",
+            columns: &["state", "id"],
+            unique: false,
+        },
+    ])
+}
+```
+
+Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same database methods. Columns are required by default. Use `table.column(Column::new("author", Text::new()).nullable())` for an optional author. [Notes](../examples/notes/src/schema.rs) adds a timestamp to an existing table. [Dispatch](../examples/dispatch/src/schema.rs) uses references, a composite primary key and an ordered index.
+
+- Steps run in declaration order. Local checks reject malformed identifiers, invalid defaults and references to a table created later in the same version. PostgreSQL checks the installed schema, reserved words and foreign key uniqueness. Choose lowercase unquoted identifiers in the `public` schema.
+- Use `Change::Sql` only for trusted, complete statements such as grants. Keep their terminators. The final script, including newlines and escaped literals, must fit in 8192 bytes.
+- Keep `Migration::new` for existing scripts. When converting a version, compare `migration.sql()` against the original bytes before applying. A change in whitespace counts as drift. The Notes and Dispatch showcases compare the stored scripts with their original SQL fixtures.
+
+**Upgrading Rust callers.** `Migration` now owns its SQL. Use `migration.sql()` in place of field access. Borrow the manifest or clone an entry when reusing it. The type implements `Clone` and no longer implements `Copy`.
 
 ## Adding a driver
 
