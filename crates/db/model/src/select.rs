@@ -53,6 +53,9 @@ pub(crate) const MAX_FILTER_BINDINGS: usize = 15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildError {
     InvalidIdentifier,
+    InvalidFieldType {
+        field: &'static str,
+    },
     ColumnCount,
     DuplicateColumn,
     DuplicatePredicate,

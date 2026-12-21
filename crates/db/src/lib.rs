@@ -2,6 +2,65 @@
 //! read typed records with [Select] and run transactions through [Database].
 //! PostgreSQL is the first driver. See [postgres] for driver-specific types.
 //!
+//! Range predicates require the declared endpoint type.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, PgRange, Date};
+//! model! { pub struct Pass("passes") { pub valid: PgRange<Date> } }
+//! let _ = Pass::valid().unwrap().contains_value(&7_i64);
+//! ```
+//!
+//! JSON paths compare against a JSON value, keeping strings and numbers distinct.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, Jsonb};
+//! model! { pub struct Shipment("shipments") { pub details: Jsonb } }
+//! let _ = Shipment::details().unwrap().path_eq(&["room"], &7_i64);
+//! ```
+//!
+//! Array operators accept only arrays of the column's element type.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{model, PgArray};
+//! model! { pub struct Route("routes") { pub rooms: Option<PgArray<i64>> } }
+//! let labels = PgArray::from_values(vec![String::from("1")]).unwrap();
+//! let _ = Route::rooms().unwrap().overlaps(&labels);
+//! ```
+//!
+//! Optional text fields still need a declared byte limit.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Text};
+//! model! { pub struct Book("books") { pub title: Option<Text> } }
+//! ```
+//!
+//! Mapped enum fields cannot be assigned a different enum.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{db_enum, model};
+//! db_enum! { pub enum Stage { Active => "active" } }
+//! db_enum! { pub enum Priority { High => "high" } }
+//! model! { pub struct Task("tasks") { pub stage: Stage } }
+//! let _ = Task::insert().unwrap().set(Task::stage().unwrap(), &Priority::High);
+//! ```
+//!
+//! Labels and codes must be unambiguous and bindable.
+//!
+//! ```compile_fail
+//! use pack_db::db_enum;
+//! db_enum! { pub enum State { Active => "open", Pending => "open" } }
+//! ```
+//!
+//! ```compile_fail
+//! use pack_db::db_enum;
+//! db_enum! { pub enum State: i64 { Active => 1, Pending => 1 } }
+//! ```
+//!
+//! ```compile_fail
+//! use pack_db::db_enum;
+//! db_enum! { pub enum State { Active => "" } }
+//! ```
+//!
 //! A UUID relationship requires a UUID on both sides, even when the
 //! foreign field is optional.
 //!
@@ -481,16 +540,17 @@ pub use pack_model::database::{
     TransactionPlan, TransactionReport,
 };
 pub use pack_model::{
-    associations, cast, count_rows, migration, model, schema, validate, Aggregate, Aggregates,
-    AssociationKey, BatchCursor, BelongsTo, Binary, BindValue, BuildError, BulkResult, BulkSession,
-    BulkStatement, CastValue, Changeset, ChildChange, Column, Conflict, ConstraintKind, Creation,
-    CreationResult, CursorKey, Date, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode,
-    FieldError, FieldWrite, Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id,
-    Inner, Insert, Join, JoinKeys, Left, LikePattern, LinkChanges, LinkSession, Loaded,
-    LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested, NestedCast,
-    NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError, OptionalColumn,
-    Order, PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError, PreloadMany,
-    Projection, Query, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult,
+    associations, cast, count_rows, db_enum, migration, model, schema, validate, Aggregate,
+    Aggregates, ArrayElement, AssociationKey, BatchCursor, BelongsTo, Binary, BindValue,
+    BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, ChildChange, Column,
+    Conflict, ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal,
+    Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, FieldWrite, Fields,
+    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys,
+    Jsonb, Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough,
+    LocalTimestamp, Migration, Model, Nested, NestedCast, NestedChangeset, NestedError,
+    NestedResult, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
+    PgArray, PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query,
+    RangeElement, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult,
     ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time, Timestamp,
     Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
     WriteSession, WriteStatement,
@@ -507,7 +567,11 @@ mod write_tests;
 #[cfg(test)]
 mod creation_tests;
 #[cfg(test)]
+mod jsonb_tests;
+#[cfg(test)]
 mod projection_tests;
+#[cfg(test)]
+mod range_tests;
 
 #[cfg(test)]
 mod join_tests;

@@ -1,0 +1,277 @@
+//! Run scripts/showcase fields against a fresh disposable PostgreSQL database.
+use pack_db::schema::{ArrayType, Change, Column, Kind, Table};
+use pack_db::{
+    db_enum, model, BindValue, BuildError, CastValue, CustomField, Database, FetchError, FieldCode,
+    Id, Jsonb, Migration, PageLimit, PgArray, Postgres, PostgresSchema, RowError, Session,
+    TransactionError, WriteError, WriteSession,
+};
+
+// Desk staff enter #7. Storage, comparisons and typed queries use room number 7.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Room(Id);
+
+impl CastValue for Room {
+    fn cast_bytes(input: &[u8]) -> Result<Self, FieldCode> {
+        let number = input.strip_prefix(b"#").ok_or(FieldCode::InvalidValue)?;
+        Self::decode_bytes(number)
+    }
+
+    fn decode_bytes(stored: &[u8]) -> Result<Self, FieldCode> {
+        Id::cast_bytes(stored).map(Self)
+    }
+}
+
+impl BindValue for Room {
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        self.0.to_bind_bytes()
+    }
+}
+
+impl CustomField for Room {}
+
+db_enum! {
+    pub enum Stage { Waiting => "waiting", OnHold => "owner's hold" }
+}
+db_enum! {
+    pub enum Service: i64 { Economy => -2, Standard => 0, Express => 90 }
+}
+
+model! {
+    pub struct Parcel("parcels") {
+        #[generated]
+        pub id: Id,
+        pub room: Room => "room_number",
+        pub stage: Stage,
+        pub service: Option<Service> => "service_code",
+    }
+}
+
+const SCHEMA: &str = "
+CREATE TYPE public.parcel_stage AS ENUM ('waiting', 'owner''s hold', 'rerouted');
+CREATE TABLE public.parcels (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_number bigint NOT NULL UNIQUE CHECK (room_number > 0),
+    stage public.parcel_stage NOT NULL DEFAULT 'rerouted',
+    service_code bigint CHECK (service_code IN (-2, 0, 90))
+);
+INSERT INTO public.parcels (room_number) VALUES (9);";
+
+fn receive(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let room = Parcel::room()?.cast(b"#7").unwrap();
+    let insert = Parcel::insert()?
+        .set(Parcel::room()?, &room)?
+        .set(Parcel::stage()?, &Stage::Waiting)?;
+    let saved = db.insert(insert).unwrap().unwrap();
+    assert_eq!(saved.room, room);
+    assert_eq!(saved.service, None);
+
+    let hold = saved
+        .edit(Parcel::id()?)?
+        .set(Parcel::stage()?, &Stage::OnHold)?
+        .set(Parcel::service()?, &Service::Economy)?;
+    let updated = db.update(hold.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(updated.stage, Stage::OnHold);
+    let same = updated.edit(Parcel::id()?)?.set(Parcel::room()?, &room)?;
+    assert!(same.into_update().is_none());
+
+    let mut query = Parcel::select(PageLimit::new(1).unwrap())?;
+    query.eq(&Parcel::room()?, &room)?;
+    query.eq(&Parcel::stage()?, &Stage::OnHold)?;
+    query.eq(&Parcel::service()?, &Service::Economy)?;
+    let fields = (
+        Parcel::room()?,
+        Parcel::stage()?,
+        Parcel::service()?.optional(),
+    );
+    assert_eq!(
+        db.pluck_one(query, fields).unwrap(),
+        Some((room, Stage::OnHold, Some(Service::Economy)))
+    );
+    println!("Room #7 matched a native PostgreSQL enum and a signed service code.");
+    Ok(())
+}
+
+// The database knows a newer status. Old clients cannot safely interpret it.
+fn unknown_stage(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let room = Parcel::room()?;
+    let mut query = Parcel::select(PageLimit::new(1).unwrap())?;
+    query.eq(&room, &room.cast(b"#9").unwrap())?;
+    let invalid = RowError::Invalid {
+        column: 2,
+        code: FieldCode::NotIncluded,
+    };
+    assert!(
+        matches!(db.optional(query), Err(FetchError::Decode { row: 0, error }) if error == invalid)
+    );
+
+    // Omit stage to take the newer server default. The returning row fails
+    // decoding, so no new parcel may remain in room 8.
+    let insert = Parcel::insert()?.set(room, &room.cast(b"#8").unwrap())?;
+    assert!(matches!(db.insert(insert),
+        Err(TransactionError::Operation(WriteError::Decode(error))) if error == invalid));
+    println!("An unknown label rejected a read and rolled back a defaulted insert.");
+    Ok(())
+}
+
+model! {
+    pub struct Route("routes") {
+        #[generated]
+        pub id: Id,
+        pub labels: PgArray<String>,
+        pub stages: PgArray<Stage>,
+        pub rooms: Option<PgArray<Room>> => "room_grid",
+        pub details: Option<Jsonb>,
+    }
+}
+
+fn routes() -> Migration {
+    let table = Table::new("routes")
+        .add("id", Kind::Identity)
+        .add("labels", Kind::Array(ArrayType::Text))
+        .add("stages", Kind::Array(ArrayType::Text))
+        .column(Column::new("room_grid", Kind::Array(ArrayType::BigInt)).nullable());
+    Migration::schema(2, "routes", PostgresSchema, &[Change::CreateTable(table)]).unwrap()
+}
+
+fn plan_route(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let empty = PgArray::new(vec![]).unwrap();
+    let stages = PgArray::from_values(vec![Stage::Waiting, Stage::OnHold]).unwrap();
+    let insert = Route::insert()?
+        .set(Route::labels()?, &empty)?
+        .set(Route::stages()?, &stages)?;
+    let route = db.insert(insert).unwrap().unwrap();
+    assert_eq!(route.labels, empty);
+    assert_eq!(route.rooms, None);
+
+    let labels = PgArray::new(vec![
+        None,
+        Some("NULL".to_owned()),
+        Some(String::new()),
+        Some("café, 2".to_owned()),
+        Some("A\"B\\C".to_owned()),
+    ])
+    .unwrap();
+    let rooms = PgArray::with_bounds(
+        &[(0, 1), (-1, 0)],
+        vec![
+            Some(Room::cast_bytes(b"#7").unwrap()),
+            None,
+            Some(Room::cast_bytes(b"#8").unwrap()),
+            Some(Room::cast_bytes(b"#9").unwrap()),
+        ],
+    )
+    .unwrap();
+    let edit = route
+        .edit(Route::id()?)?
+        .set(Route::labels()?, &labels)?
+        .set(Route::rooms()?, &rooms)?;
+    let saved = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(saved.labels, labels);
+    assert_eq!(saved.rooms.as_ref(), Some(&rooms));
+    assert_eq!(rooms.get(&[0, 0]), Some(&None));
+
+    let mut q = Route::select(PageLimit::new(1).unwrap())?;
+    let literal = PgArray::from_values(vec!["NULL".to_owned()]).unwrap();
+    let held = PgArray::from_values(vec![Stage::OnHold]).unwrap();
+    q.filter(Route::labels()?.contains(&literal))?;
+    q.filter(Route::stages()?.overlaps(&held))?;
+    q.filter(Route::stages()?.contained_by(&stages))?;
+    let fields = (Route::stages()?, Route::rooms()?.optional());
+    assert_eq!(
+        db.pluck_one(q, fields).unwrap(),
+        Some((stages, Some(rooms)))
+    );
+    println!("The route preserved a two-dimensional grid, literal NULL, empty text and SQL NULL.");
+    dispatch_route(db, &saved)
+}
+
+fn route_details() -> Migration {
+    let details = Column::new("details", Kind::Jsonb).nullable();
+    Migration::schema(
+        3,
+        "route_details",
+        PostgresSchema,
+        &[Change::AddColumn("routes", details)],
+    )
+    .unwrap()
+}
+
+fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
+    let details = Route::details()?;
+    let page = PageLimit::new(1).unwrap();
+    let mut missing = Route::select(page)?;
+    missing.filter(details.is_null())?;
+    assert_eq!(
+        db.pluck_one(missing, details.optional()).unwrap(),
+        Some(None)
+    );
+
+    let key = "driver's $1";
+    let stop = Jsonb::object([("room", Jsonb::integer(7)), ("signed", Jsonb::null())]).unwrap();
+    let plan = Jsonb::object([
+        ("stops", Jsonb::array(vec![stop]).unwrap()),
+        (key, Jsonb::string("Café 🚲").unwrap()),
+        ("tracking", Jsonb::integer(9007199254740993)),
+    ])
+    .unwrap();
+    let edit = route.edit(Route::id()?)?.set(details, &plan)?;
+    let saved = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(saved.details.as_ref(), Some(&plan));
+
+    let mut query = Route::select(page)?;
+    query.filter(details.contains(&Jsonb::parse(br#"{"stops":[{"room":7}]}"#).unwrap()))?;
+    query.filter(details.contained_by(&plan))?;
+    query.filter(details.has_key(key).unwrap())?;
+    query.filter(details.has_any_key(&["missing", key]).unwrap())?;
+    query.filter(details.has_all_keys(&["stops", key]).unwrap())?;
+    query.filter(
+        details
+            .path_eq(&["stops", "0", "signed"], &Jsonb::null())
+            .unwrap(),
+    )?;
+    assert_eq!(
+        db.pluck_one(query, details.optional()).unwrap(),
+        Some(Some(plan))
+    );
+
+    let mut absent = Route::select(page)?;
+    absent.filter(
+        details
+            .path_eq(&["stops", "0", "missing"], &Jsonb::null())
+            .unwrap(),
+    )?;
+    assert!(db.optional(absent).unwrap().is_none());
+
+    // A draft with an explicit JSON null is visible inside this transaction only.
+    let mut tx = db.begin().unwrap();
+    let draft = Route::insert()?
+        .set(Route::labels()?, &route.labels)?
+        .set(Route::stages()?, &route.stages)?
+        .set(details, &Jsonb::null())?;
+    assert_eq!(
+        tx.insert(draft).unwrap().unwrap().details,
+        Some(Jsonb::null())
+    );
+    let mut drafts = Route::select(page)?;
+    drafts.eq(&details, &Jsonb::null())?;
+    assert_eq!(
+        tx.pluck_one(drafts, details.optional()).unwrap(),
+        Some(Some(Jsonb::null()))
+    );
+    tx.rollback().unwrap();
+    println!("Route details preserved a large tracking number and distinguished JSON null, SQL NULL and a missing key.");
+    Ok(())
+}
+
+fn main() {
+    let db = Postgres::new(5432, "pack", "postgres").unwrap();
+    db.migrate(&[
+        Migration::new(1, "parcels", SCHEMA),
+        routes(),
+        route_details(),
+    ])
+    .unwrap();
+    receive(&db).unwrap();
+    unknown_stage(&db).unwrap();
+    plan_route(&db).unwrap();
+}

@@ -1,11 +1,10 @@
 //! The application joins typed models to a particular storage adapter.
 use crate::input::{Filters, Move, NewTicket};
 use pack_db::postgres::{Error, PgTransaction};
-use pack_db::validate::inclusion;
 use pack_db::{
-    associations, model, BuildError, ConstraintKind, Database, FieldError, Id, LikePattern, Order,
-    PageLimit, PlanError, Postgres, Predicate, Select, Session, Text, Timestamp, TransactionError,
-    Uuid, WriteError, WriteSession,
+    associations, db_enum, model, BuildError, ConstraintKind, Database, FieldError, Id,
+    LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Session, Text,
+    Timestamp, TransactionError, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -16,7 +15,17 @@ model! {
     }
 }
 
-const STATUSES: &[&str] = &["open", "doing", "done"];
+db_enum! {
+    pub enum Priority { Normal => "normal", High => "high" }
+}
+
+db_enum! {
+    pub enum TicketStatus {
+        Open => "open",
+        InProgress => "doing",
+        Done => "done",
+    }
+}
 
 model! {
     pub struct Ticket("tickets") {
@@ -25,10 +34,8 @@ model! {
         #[insert_only]
         pub project: Id => "project_id",
         pub title: Text(128),
-        #[validate(inclusion(&["normal", "high"]))]
-        pub priority: Text(6),
-        #[validate(inclusion(STATUSES))]
-        pub status: Text(5),
+        pub priority: Priority,
+        pub status: TicketStatus,
         pub version: Id,
         #[generated]
         pub public_id: Uuid,
@@ -40,8 +47,7 @@ model! {
         #[insert_only]
         pub ticket: Id => "ticket_id",
         pub version: Id,
-        #[validate(inclusion(STATUSES))]
-        pub status: Text(5),
+        pub status: TicketStatus,
         #[generated]
         pub occurred_at: Option<Timestamp>,
     }
@@ -107,11 +113,10 @@ impl Ticket {
     fn focus() -> ResultOf<Predicate<Self>> {
         let priority = Self::priority()?;
         let status = Self::status()?;
-        let high = priority.cast(b"high").map_err(|_| Problem::Storage)?;
-        let doing = status.cast(b"doing").map_err(|_| Problem::Storage)?;
-        let done = status.cast(b"done").map_err(|_| Problem::Storage)?;
-        let active = priority.eq(&high).or(status.eq(&doing))?;
-        Ok(active.and(status.eq(&done).negate())?)
+        let active = priority
+            .eq(&Priority::High)
+            .or(status.eq(&TicketStatus::InProgress))?;
+        Ok(active.and(status.eq(&TicketStatus::Done).negate())?)
     }
 }
 
@@ -245,7 +250,7 @@ pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> Res
         if ticket.project != project
             || ticket.title != change.title
             || ticket.priority != change.priority
-            || ticket.status.as_bytes() != b"open"
+            || ticket.status != TicketStatus::Open
             || ticket.version.get() != 1
         {
             return Err(Problem::Storage);
@@ -257,13 +262,11 @@ pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> Res
 pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> ResultOf<Ticket> {
     write_ticket(repo, "move_ticket", |tx| {
         // Check the transition and the caller's version in the same UPDATE.
-        let previous = match change.status.as_bytes() {
-            b"open" => "done",
-            b"doing" => "open",
-            b"done" => "doing",
-            _ => return Err(Problem::Conflict),
+        let prior = match change.status {
+            TicketStatus::Open => TicketStatus::Done,
+            TicketStatus::InProgress => TicketStatus::Open,
+            TicketStatus::Done => TicketStatus::InProgress,
         };
-        let prior = Text::parse(previous.as_bytes(), 5).map_err(|_| Problem::Storage)?;
         let update = Project::tickets()?
             .update_by_key(project, Ticket::id()?, &id)?
             .filter(Ticket::status()?, &prior)?

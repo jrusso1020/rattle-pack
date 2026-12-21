@@ -76,7 +76,12 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
+| Store and query JSON documents | `Jsonb`, `Kind::Jsonb`, `path_eq` | [Shipment instructions](../../docs/database.md#jsonb-documents) |
+| Query typed arrays and preserve indexes | `PgArray`, `schema::ArrayType`, `overlaps` | [Array guide](../../docs/database.md#postgresql-arrays) |
+| Map variants to labels or integer codes | `db_enum!`, `LABELS`, `CODES` | [Mapped enums](../../docs/database.md#mapped-enums) |
+| Define an application field | `CustomField`, `CastValue`, `BindValue` | [Custom fields](../../docs/database.md#custom-fields) |
 | Store a small binary value | `Binary`, `Kind::Binary` | [Book covers](../../docs/database.md#binary-fields) |
+| Prevent overlapping bookings | `PgRange`, `RangeType`, `contains_value`, `overlaps` | [Ranges and reservations](../../docs/database.md#postgresql-ranges) |
 | Preserve a local schedule across time zones | `Date`, `Time`, `LocalTimestamp` | [Room hours](../../docs/database.md#calendar-dates-and-local-times) |
 | Track creation and modification times | `Table::timestamps`, `#[updated_at]` | [Automatic timestamps](../../docs/database.md#automatic-timestamps) |
 | Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |

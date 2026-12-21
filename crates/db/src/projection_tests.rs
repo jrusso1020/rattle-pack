@@ -1362,3 +1362,368 @@ fn binary_round_trip_fits_the_wire_parameter_limit() {
     assert_eq!(Binary::new(&[0; 4096]), Err(FieldCode::TooLong));
     assert!(!format!("{:?}", Binary::new(b"secret").unwrap()).contains("secret"));
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Code(Id);
+
+impl CastValue for Code {
+    fn cast_bytes(input: &[u8]) -> Result<Self, FieldCode> {
+        Self::decode_bytes(input.strip_prefix(b"#").ok_or(FieldCode::InvalidValue)?)
+    }
+
+    fn decode_bytes(stored: &[u8]) -> Result<Self, FieldCode> {
+        Id::cast_bytes(stored).map(Self)
+    }
+}
+
+impl BindValue for Code {
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        self.0.to_bind_bytes()
+    }
+}
+impl CustomField for Code {}
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Parcel("parcels") {
+        id: Id,
+        #[validate(|code: &Code| if code.0.get() < 10 { Ok(()) } else { Err(FieldCode::NotIncluded) })]
+        room: Option<Code> => "room_number",
+    }
+}
+
+#[test]
+fn custom_fields_separate_external_input_from_database_values() -> Result<(), BuildError> {
+    let room = Parcel::room()?;
+    let code = room.cast(b"#7").unwrap();
+    assert_eq!(room.cast(b"7").unwrap_err().code, FieldCode::InvalidValue);
+    assert_eq!(room.cast(b"#10").unwrap_err().code, FieldCode::NotIncluded);
+    let fields = [val("1"), val("7")];
+    let row = Row::new(&fields, 2).unwrap();
+    assert_eq!(row.custom::<Code>(1).unwrap(), code);
+    let parcel = Parcel::from_row(&fields).unwrap();
+    assert_eq!(parcel.room.as_ref(), Some(&code));
+    assert!(parcel
+        .edit(Parcel::id()?)?
+        .set(room, &code)?
+        .into_update()
+        .is_none());
+    let moved = parcel
+        .edit(Parcel::id()?)?
+        .set(room, &room.cast(b"#8").unwrap())?
+        .into_update()
+        .unwrap()
+        .statement()?;
+    assert_eq!(moved.bindings(), &[val("8"), val("1")]);
+    assert_eq!(Parcel::from_row(&[val("1"), None]).unwrap().room, None);
+    let mut q = Parcel::select(PageLimit::new(2).unwrap())?;
+    q.eq(&room, &code)?;
+    let mut tx = reader(vec![vec![val("7")], vec![None]]);
+    assert_eq!(tx.pluck(q, room.optional()).unwrap(), [Some(code), None]);
+    assert_eq!(tx.bindings, [b"7".to_vec(), b"2".to_vec()]);
+    for (bad, why) in [("#7", FieldCode::InvalidId), ("10", FieldCode::NotIncluded)] {
+        assert_eq!(
+            Parcel::from_row(&[val("1"), val(bad)]),
+            Err(RowError::Invalid {
+                column: 1,
+                code: why
+            })
+        );
+        let mut tx = reader(vec![vec![val(bad)]]);
+        assert!(tx
+            .pluck(Parcel::select(PageLimit::new(1).unwrap())?, room.optional())
+            .is_err());
+    }
+    Ok(())
+}
+
+db_enum! {
+    pub enum Stage {
+        Queued => "waiting",
+        InTransit => "on route",
+        Held => "owner's hold",
+    }
+}
+db_enum! {
+    pub enum Speed: i64 { Economy => -2, Standard => 0, Express => 90 }
+}
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Delivery("deliveries") {
+        id: Id,
+        stage: Stage => "state",
+        speed: Option<Speed>,
+    }
+}
+
+#[test]
+fn mapped_enums_bind_labels_and_codes_independent_of_declaration_order() -> Result<(), BuildError> {
+    assert_eq!(Stage::LABELS, &["waiting", "on route", "owner's hold"]);
+    assert_eq!(Speed::CODES, &[-2, 0, 90]);
+    for &value in Stage::VALUES {
+        assert_eq!(Stage::from_label(value.as_str()), Some(value));
+        assert_eq!(
+            Delivery::stage()?.cast(&value.to_bind_bytes()).unwrap(),
+            value
+        );
+    }
+    for &value in Speed::VALUES {
+        assert_eq!(Speed::from_i64(value.as_i64()), Some(value));
+        assert_eq!(
+            Delivery::speed()?.cast(&value.to_bind_bytes()).unwrap(),
+            value
+        );
+    }
+    let id = Id::new(7).unwrap();
+    let row = Delivery::from_row(&[val("7"), val("on route"), None]).unwrap();
+    assert_eq!(
+        row,
+        Delivery {
+            id,
+            stage: Stage::InTransit,
+            speed: None
+        }
+    );
+    let saved = Delivery::insert()?
+        .set(Delivery::id()?, &id)?
+        .set(Delivery::stage()?, &Stage::Held)?
+        .set(Delivery::speed()?, &Speed::Economy)?
+        .statement()?;
+    assert!(!saved.sql().contains("owner"));
+    assert_eq!(
+        saved.bindings(),
+        &[val("7"), val("owner's hold"), val("-2")]
+    );
+    let mut tx = reader(vec![vec![val("waiting"), val("90")]]);
+    let mut query = Delivery::select(PageLimit::new(1).unwrap())?;
+    query.eq(&Delivery::stage()?, &Stage::Queued)?;
+    let fields = (Delivery::stage()?, Delivery::speed()?.optional());
+    assert_eq!(
+        tx.pluck(query, fields).unwrap(),
+        [(Stage::Queued, Some(Speed::Express))]
+    );
+    assert_eq!(tx.bindings, [b"waiting".to_vec(), b"1".to_vec()]);
+    let mut tx = reader(vec![vec![val("on route"), val("1")]]);
+    let report = Delivery::select(PageLimit::new(1).unwrap())?.group_by(Delivery::stage()?)?;
+    assert_eq!(
+        tx.grouped(report, count_rows()).unwrap(),
+        [(Stage::InTransit, 1)]
+    );
+    Ok(())
+}
+
+#[test]
+fn mapped_enums_reject_unrecognized_inputs_and_rows() -> Result<(), BuildError> {
+    for wrong in ["Waiting", "waiting ", "Queued", "other"] {
+        assert_eq!(
+            Delivery::stage()?.cast(wrong.as_bytes()).unwrap_err(),
+            FieldError {
+                field: "stage",
+                code: FieldCode::NotIncluded
+            }
+        );
+        assert_eq!(
+            Delivery::from_row(&[val("7"), val(wrong), None]),
+            Err(RowError::Invalid {
+                column: 1,
+                code: FieldCode::NotIncluded
+            })
+        );
+    }
+    for bad in [
+        "+90",
+        "090",
+        "-0",
+        "90 ",
+        "Express",
+        "1",
+        "9223372036854775808",
+    ] {
+        assert!(Delivery::speed()?.cast(bad.as_bytes()).is_err());
+        assert!(Delivery::from_row(&[val("1"), val("waiting"), val(bad)]).is_err());
+    }
+    let mut tx = reader(vec![vec![val("99")]]);
+    assert!(tx
+        .pluck(
+            Delivery::select(PageLimit::new(1).unwrap())?,
+            Delivery::speed()?.optional()
+        )
+        .is_err());
+    Ok(())
+}
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Route("routes") {
+        id: Id,
+        labels: PgArray<String>,
+        visits: Option<PgArray<i64>> => "room_grid",
+    }
+}
+
+#[test]
+fn arrays_preserve_dimensions_nulls_and_text_boundaries() -> Result<(), BuildError> {
+    let labels = Route::labels()?
+        .cast(br#"{"","NULL",NULL,"a,\"b","\\","{x}"," a "}"#)
+        .unwrap();
+    assert_eq!(labels.bounds(), &[(1, 7)]);
+    assert_eq!(labels.get(&[1]), Some(&Some(String::new())));
+    assert_eq!(labels.get(&[2]), Some(&Some("NULL".to_owned())));
+    assert_eq!(labels.get(&[3]), Some(&None));
+    assert_eq!(labels.get(&[4]), Some(&Some("a,\"b".to_owned())));
+    assert_eq!(labels.get(&[5]), Some(&Some("\\".to_owned())));
+    assert_eq!(labels.get(&[8]), None);
+    assert_eq!(Route::labels()?.cast(&labels.to_bind_bytes()), Ok(labels));
+    let grid = Route::visits()?
+        .cast(b"[0:1][-2:-1]={{1,2},{NULL,4}}")
+        .unwrap();
+    assert_eq!(grid.bounds(), &[(0, 1), (-2, -1)]);
+    assert_eq!(grid.get(&[1, -2]), Some(&None));
+    assert_eq!(grid.get(&[0, -1]), Some(&Some(2)));
+    assert_eq!(grid.get(&[1]), None);
+    assert_eq!(grid.get(&[1, 0]), None);
+    let row = Route::from_row(&[val("1"), val("{}"), Some(grid.to_bind_bytes())]).unwrap();
+    assert_eq!(row.visits, Some(grid));
+    assert!(row.labels.elements().is_empty());
+    assert_eq!(row.labels.get(&[]), None);
+    let mut tx = reader(vec![vec![None], vec![val("{}")], vec![val("{NULL}")]]);
+    let values = tx
+        .pluck(
+            Route::select(PageLimit::new(3).unwrap())?,
+            Route::visits()?.optional(),
+        )
+        .unwrap();
+    assert_eq!(
+        values,
+        [
+            None,
+            Some(PgArray::new(vec![]).unwrap()),
+            Some(PgArray::new(vec![None]).unwrap())
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn arrays_reject_ambiguous_or_oversized_representations() {
+    for bad in [
+        "",
+        "a",
+        "{",
+        "}",
+        "{{}}",
+        "{,}",
+        "{1,}",
+        "{,1}",
+        "{a b}",
+        "{a\"b}",
+        r#"{"unterminated}"#,
+        r#"{a\}"#,
+        r#"{"a"x}"#,
+        "{a}{b}",
+        "{a}\n",
+        "{{1},{1,2}}",
+        "{1,{2}}",
+        "{{1},2}",
+        "{{1},{{2}}}",
+        "{{{{{{{1}}}}}}}",
+        "[0:0]{x}",
+        "[1:1]={}",
+        "[0:1]={a}",
+        "[0:0][2:2]={a}",
+        "[1:2]={{1,2}}",
+        "[2:1]={1}",
+        "[-2147483649:1]={a}",
+        "[2147483647:2147483647]={a}",
+        "[1:2147483648]={a}",
+        "[-2147483648:2147483646][-1:1]={x}",
+        "{a\0b}",
+    ] {
+        assert!(
+            PgArray::<String>::decode_bytes(bad.as_bytes()).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(PgArray::<String>::decode_bytes(b"{\xff}").is_err());
+    assert!(PgArray::<i64>::cast_bytes(b"{1,abc}").is_err());
+    assert!(PgArray::<i64>::with_bounds(&[(0, 0)], vec![]).is_err());
+    assert!(PgArray::<i64>::with_bounds(&[(1, 1); 7], vec![Some(1)]).is_err());
+    assert!(PgArray::<i64>::with_bounds(&[(i32::MIN, 0); 6], vec![Some(1)]).is_err());
+    let valid = PgArray::from_values(vec!["a".repeat(8190)]).unwrap();
+    assert_eq!(valid.to_bind_bytes().len(), 8192);
+    assert_eq!(
+        PgArray::from_values(vec!["a".repeat(8191)]),
+        Err(FieldCode::TooLong)
+    );
+    assert_eq!(
+        PgArray::from_values(vec!["\\".repeat(4095)]),
+        Err(FieldCode::TooLong)
+    );
+    assert_eq!(
+        PgArray::<String>::decode_bytes(&[b'x'; 8193]),
+        Err(FieldCode::TooLong)
+    );
+    assert!(PgArray::from_values(vec![String::from("a\0b")]).is_err());
+    assert!(!format!("{valid:?}").contains("aaa"));
+}
+
+#[test]
+fn arrays_preserve_element_codecs_and_bind_predicates_separately() -> Result<(), BuildError> {
+    let a = PgArray::<Code>::cast_bytes(b"{#7,#8}").unwrap();
+    assert_eq!(a.to_bind_bytes(), b"{7,8}");
+    assert_eq!(PgArray::<Code>::decode_bytes(b"{7,8}"), Ok(a));
+    assert!(PgArray::<Code>::decode_bytes(b"{#7,#8}").is_err());
+    let b = PgArray::from_values(vec![Binary::new(&[0, 255, 39]).unwrap()]).unwrap();
+    assert_eq!(PgArray::<Binary>::decode_bytes(&b.to_bind_bytes()), Ok(b));
+    let raw = br#"{null,"NULL",nu\ll,a\,b,"",a\ b}"#;
+    let items = PgArray::<String>::decode_bytes(raw).unwrap();
+    assert_eq!(
+        items.elements(),
+        &[
+            None,
+            Some("NULL".into()),
+            Some("null".into()),
+            Some("a,b".into()),
+            Some("".into()),
+            Some("a b".into())
+        ]
+    );
+    let six = PgArray::<i64>::decode_bytes(b"{{{{{{-1}}}}}}").unwrap();
+    assert_eq!(six.get(&[1; 6]), Some(&Some(-1)));
+    let first = PgArray::from_values(vec!["$1,'quoted'".to_owned()]).unwrap();
+    let next = PgArray::from_values(vec![1_i64, 2]).unwrap();
+    let mut query = Route::select(PageLimit::new(1).unwrap())?;
+    query.filter(
+        Route::labels()?
+            .contains(&first)
+            .or(Route::visits()?.overlaps(&next))?,
+    )?;
+    query.filter(Route::visits()?.contained_by(&next))?;
+    assert!(query
+        .sql()
+        .contains(r#"("labels" @> $1 OR "room_grid" && $2) AND "room_grid" <@ $3"#));
+    assert!(!query.sql().contains("quoted"));
+    assert_eq!(
+        query.bind_values(),
+        [
+            first.to_bind_bytes(),
+            next.to_bind_bytes(),
+            next.to_bind_bytes(),
+            b"1".to_vec()
+        ]
+    );
+    Ok(())
+}
+
+db_enum! { pub enum BadLabel { Blank => "  " } }
+model! { struct BadMapping("bad_map") { bad: Option<BadLabel> } }
+
+#[test]
+fn invalid_enum_metadata_fails_before_building_a_query() {
+    let expected = BuildError::InvalidFieldType { field: "bad" };
+    assert_eq!(BadMapping::bad().err(), Some(expected));
+    assert_eq!(BadMapping::table().err(), Some(expected));
+    assert!(BadLabel::from_label("  ").is_none());
+    assert!(PgArray::from_values(vec![BadLabel::Blank]).is_err());
+    assert!(BadMapping::from_row(&[val("  ")]).is_err());
+}

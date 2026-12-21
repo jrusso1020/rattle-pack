@@ -1,10 +1,11 @@
 //! Run with scripts/showcase constraints on an empty, disposable PostgreSQL.
 use pack_db::postgres::{Error, PgTransaction};
-use pack_db::schema::{BigInt, Change, Column, Kind, Table};
+use pack_db::schema::{BigInt, Change, Column, Kind, RangeType, Table};
 use pack_db::{
     model, BuildError, ConstraintKind, Database, Date, FieldCode, FieldError, Id, Insert,
-    LocalTimestamp, Migration, PageLimit, Postgres, PostgresSchema, SavepointError,
-    SavepointSession, Text, Time, TransactionError, WriteError, WriteResult, WriteSession,
+    LocalTimestamp, Migration, PageLimit, PgRange, Postgres, PostgresSchema, SavepointError,
+    SavepointSession, Text, Time, Timestamp, TransactionError, WriteError, WriteResult,
+    WriteSession,
 };
 
 model! {
@@ -190,11 +191,90 @@ fn room_hours(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+model! {
+    pub struct Reservation("reservations") {
+        #[generated]
+        pub id: Id,
+        pub during: PgRange<Timestamp>,
+    }
+}
+
+fn reservations() -> Migration {
+    // One shared studio. The database enforces exclusivity even if two
+    // callers try to book the same time after both see an available slot.
+    let studio = Table::new("reservations")
+        .add("id", Kind::Identity)
+        .add("during", Kind::Range(RangeType::Timestamp));
+    Migration::schema(
+        3,
+        "reservations",
+        PostgresSchema,
+        &[
+            Change::CreateTable(studio),
+            Change::Sql(
+                "ALTER TABLE public.reservations
+            ADD CONSTRAINT occupied_time EXCLUDE USING gist (during WITH &&),
+            ADD CONSTRAINT nonempty_time CHECK (NOT isempty(during));",
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+fn studio(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let start = Timestamp::parse(b"2024-02-29T12:00:00Z").unwrap();
+    let handoff = Timestamp::parse(b"2024-02-29T13:00:00Z").unwrap();
+    let end = Timestamp::parse(b"2024-02-29T14:00:00Z").unwrap();
+    let extended = Timestamp::parse(b"2024-02-29T14:30:00Z").unwrap();
+    let first = PgRange::half_open(start, handoff).unwrap();
+    let second = PgRange::half_open(handoff, end).unwrap();
+    let during = Reservation::during()?;
+    let reserve = |period: &PgRange<Timestamp>| Reservation::insert()?.set(during, period);
+    let morning = db.insert(reserve(&first)?).unwrap().unwrap();
+    let afternoon = db.insert(reserve(&second)?).unwrap().unwrap();
+    assert_eq!(morning.during, first);
+    assert_eq!(afternoon.during, second);
+
+    // A failed attempt to extend the morning must leave both bookings intact.
+    let conflict = Reservation::update(Reservation::id()?, &morning.id)?
+        .set(during, &PgRange::half_open(start, end).unwrap())?
+        .constraint(ConstraintKind::Exclusion, during, "occupied_time")?;
+    expect_field(db.update(conflict), "during", ConstraintKind::Exclusion);
+    let invalid =
+        reserve(&PgRange::empty())?.constraint(ConstraintKind::Check, during, "nonempty_time")?;
+    expect_field(db.insert(invalid), "during", ConstraintKind::Check);
+
+    let longer = PgRange::half_open(handoff, extended).unwrap();
+    let edit = afternoon.edit(Reservation::id()?)?.set(during, &longer)?;
+    let updated = db.update(edit.into_update().unwrap()).unwrap().unwrap();
+    assert_eq!(updated.during, longer);
+    let mut at_handoff = Reservation::select(PageLimit::new(2).unwrap())?;
+    at_handoff.filter(during.contains_value(&handoff))?;
+    assert_eq!(
+        db.pluck(at_handoff, Reservation::id()?).unwrap(),
+        vec![afternoon.id]
+    );
+
+    let mut matching = Reservation::select(PageLimit::new(1).unwrap())?;
+    matching.filter(during.adjacent(&first))?;
+    matching.filter(during.overlaps(&second))?;
+    matching.filter(during.contains(&second))?;
+    matching.filter(during.contained_by(&PgRange::unbounded()))?;
+    assert_eq!(db.pluck_one(matching, during).unwrap(), Some(longer));
+    println!("Adjacent reservations share a handoff. The database rejected an overlap and an empty booking.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    db.migrate(&[Migration::new(1, "bookings", SCHEMA), schedule()])
-        .unwrap();
+    db.migrate(&[
+        Migration::new(1, "bookings", SCHEMA),
+        schedule(),
+        reservations(),
+    ])
+    .unwrap();
     room_hours(&db).unwrap();
+    studio(&db).unwrap();
     let saved = db
         .insert(booking("original", 1, 1).unwrap())
         .unwrap()

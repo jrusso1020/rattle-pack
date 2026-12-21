@@ -1,15 +1,15 @@
 //! Small form decoder. Field names are literal, only values are escaped.
-use crate::store::{Project, Ticket};
+use crate::store::{Priority, Project, Ticket, TicketStatus};
 use pack_db::{cast, Changeset, FieldCode, FieldError, Id, Params, Text};
 
 pub struct NewTicket {
     pub title: Text,
-    pub priority: Text,
+    pub priority: Priority,
 }
 
 pub struct Move {
     pub version: Id,
-    pub status: Text,
+    pub status: TicketStatus,
 }
 
 fn hex(byte: u8) -> Option<u8> {
@@ -76,8 +76,8 @@ pub struct Filters {
     pub after: Option<Id>,
     pub focus: bool,
     pub title_contains: Option<Text>,
-    pub status: Option<Text>,
-    pub priority: Option<Text>,
+    pub status: Option<TicketStatus>,
+    pub priority: Option<Priority>,
 }
 
 pub fn filters(query: Option<&[u8]>, tickets: bool) -> Option<Filters> {

@@ -10,7 +10,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # Use the same example list for the native builder and the SQL checks.
-schema=(constraints migrations)
+schema=(constraints fields migrations)
 writes=(bulk upserts nested)
 sessions=(lending isolation locks)
 examples=("${schema[@]}" "${writes[@]}" "${sessions[@]}")
