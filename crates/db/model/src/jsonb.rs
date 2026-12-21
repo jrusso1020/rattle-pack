@@ -4,8 +4,8 @@ use FieldCode::{InvalidValue, TooLong};
 
 mod parser;
 
-const LIMIT: usize = 8192;
-const DEPTH: usize = 32;
+pub(super) const LIMIT: usize = 8192;
+pub(super) const DEPTH: usize = 32;
 
 /// A JSON value, including JSON null. Use `Option<Jsonb>` for a nullable column.
 /// Object order and numeric scale do not affect equality. Array order matters.

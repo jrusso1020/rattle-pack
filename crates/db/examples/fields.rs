@@ -1,9 +1,10 @@
 //! Run scripts/showcase fields against a fresh disposable PostgreSQL database.
 use pack_db::schema::{ArrayType, Change, Column, Kind, Table};
 use pack_db::{
-    db_enum, model, BindValue, BuildError, CastValue, CustomField, Database, FetchError, FieldCode,
-    Id, Jsonb, Migration, PageLimit, PgArray, Postgres, PostgresSchema, RowError, Session,
-    TransactionError, WriteError, WriteSession,
+    db_enum, embed, model, validate, BindValue, BuildError, CastValue, CustomField, Database,
+    EmbedSegment, Embedded, EmbeddedRecord, FetchError, FieldCode, Id, Jsonb, Migration, PageLimit,
+    PgArray, Postgres, PostgresSchema, RowError, Session, TransactionError, WriteError,
+    WriteSession,
 };
 
 // Desk staff enter #7. Storage, comparisons and typed queries use room number 7.
@@ -196,6 +197,167 @@ fn route_details() -> Migration {
     .unwrap()
 }
 
+// A second projection over the same table gives the JSONB column a strict shape.
+embed! {
+    pub struct Stop {
+        pub id: Id,
+        #[validate(validate::range(1..=99))]
+        pub room: i64,
+        pub signed: Option<bool>,
+    }
+}
+embed! {
+    pub struct Manifest {
+        pub stops: Vec<Stop>,
+        pub driver: String => "driver's $1",
+        pub tracking: Id,
+    }
+}
+model! {
+    pub struct Delivery("routes") {
+        #[generated]
+        pub id: Id,
+        pub labels: PgArray<String>,
+        pub stages: PgArray<Stage>,
+        pub plan: Option<Embedded<Manifest>> => "details",
+    }
+    virtuals { pub selected: bool = false, }
+}
+
+fn check_delivery(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
+    let plan = Delivery::plan()?;
+    let mut query = Delivery::select(PageLimit::new(1).unwrap())?;
+    query.eq(&Delivery::id()?, &route.id)?;
+    query.filter(
+        plan.path_eq(&["stops", "0", "room"], &Jsonb::integer(7))
+            .unwrap(),
+    )?;
+    let mut delivery = db.optional(query).unwrap().unwrap();
+    let original = delivery.plan.take().unwrap();
+    assert_eq!(original.document(), route.details.as_ref().unwrap());
+    let mut manifest = original.into_inner();
+    assert_eq!(manifest.tracking.get(), 9007199254740993);
+    assert_eq!(manifest.stops[0].signed, None);
+
+    // Correct the invalid second stop before attempting any write.
+    manifest.stops.push(Stop {
+        id: Id::new(2).unwrap(),
+        room: 100,
+        signed: None,
+    });
+    let error = manifest.validate_embed().unwrap_err();
+    assert_eq!(
+        error.path,
+        [
+            EmbedSegment::Field("stops"),
+            EmbedSegment::Index(1),
+            EmbedSegment::Field("room")
+        ]
+    );
+    manifest.stops[1].room = 8;
+    let draft = Embedded::new(manifest).unwrap();
+    let mut tx = db.begin().unwrap();
+    let insert = Delivery::insert()?
+        .set(Delivery::labels()?, &delivery.labels)?
+        .set(Delivery::stages()?, &delivery.stages)?
+        .set(plan, &draft)?;
+    let mut saved = tx.insert(insert).unwrap().unwrap();
+    assert_eq!(saved.plan.as_ref(), Some(&draft));
+    // Query the stored JSON directly before clearing it and rolling back.
+    let mut raw = Route::select(PageLimit::new(1).unwrap())?;
+    raw.eq(&Route::id()?, &saved.id)?;
+    let stored = tx
+        .pluck_one(raw, Route::details()?.optional())
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let stops = stored.get("stops").unwrap().as_array().unwrap();
+    assert_eq!(stops.len(), 2);
+    assert_eq!(stops[1].get("room"), Some(&Jsonb::integer(8)));
+    assert_eq!(stops[1].get("signed"), Some(&Jsonb::null()));
+    saved.selected = true;
+    let clear = saved.edit(Delivery::id()?)?.set_null(plan)?;
+    let cleared = tx.update(clear.into_update().unwrap()).unwrap().unwrap();
+    assert!(cleared.plan.is_none());
+    assert!(!cleared.selected);
+    tx.rollback().unwrap();
+    println!(
+        "Validated both stops, saved a typed route and cleared its plan. Selection stayed local."
+    );
+    Ok(())
+}
+
+// Two dispatchers read the same route. The second cannot remove a stop
+// based on a plan that no longer matches the row.
+fn edit_stops(db: &Postgres<'_>, id: Id) -> Result<(), BuildError> {
+    use pack_db::EmbedChange::{Insert, Remove, Replace};
+
+    let plan = Delivery::plan()?;
+    let by_id = || {
+        let mut query = Delivery::select(PageLimit::new(1).unwrap())?;
+        query.eq(&Delivery::id()?, &id)?;
+        Ok::<_, BuildError>(query)
+    };
+    let mut other = db.begin().unwrap();
+    let stale = other
+        .pluck_one(by_id()?, plan.optional())
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let first = db
+        .pluck_one(by_id()?, plan.optional())
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let stop = |n, room| Stop {
+        id: Id::new(n).unwrap(),
+        room,
+        signed: None,
+    };
+    let add = first
+        .edit_list(
+            Manifest::stops(),
+            Stop::id(),
+            [Insert(stop(2, 9)), Insert(stop(3, 10))],
+        )
+        .unwrap();
+    let update = || Delivery::update(Delivery::id()?, &id);
+    let saved = db
+        .update(update()?.set_embed(plan, &add)?)
+        .unwrap()
+        .unwrap();
+    let remove = stale
+        .edit_list(Manifest::stops(), Stop::id(), [Remove(Id::new(1).unwrap())])
+        .unwrap();
+    assert!(other
+        .update(update()?.set_embed(plan, &remove)?)
+        .unwrap()
+        .is_none());
+    other.rollback().unwrap();
+
+    // Keep the first stop untouched. Replace the second in place, remove the
+    // third and append a new stop, regardless of submission order.
+    let current = saved.plan.unwrap();
+    let change = current
+        .edit_list(
+            Manifest::stops(),
+            Stop::id(),
+            [
+                Insert(stop(4, 12)),
+                Remove(Id::new(3).unwrap()),
+                Replace(stop(2, 11)),
+            ],
+        )
+        .unwrap();
+    let saved = db
+        .update(update()?.set_embed(plan, &change)?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.plan.as_ref(), Some(change.replacement()));
+    println!("The stale removal matched no row. Stops 1, 2 and 4 survived in order.");
+    Ok(())
+}
+
 fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
     let details = Route::details()?;
     let page = PageLimit::new(1).unwrap();
@@ -207,7 +369,12 @@ fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
     );
 
     let key = "driver's $1";
-    let stop = Jsonb::object([("room", Jsonb::integer(7)), ("signed", Jsonb::null())]).unwrap();
+    let stop = Jsonb::object([
+        ("id", Jsonb::integer(1)),
+        ("room", Jsonb::integer(7)),
+        ("signed", Jsonb::null()),
+    ])
+    .unwrap();
     let plan = Jsonb::object([
         ("stops", Jsonb::array(vec![stop]).unwrap()),
         (key, Jsonb::string("Café 🚲").unwrap()),
@@ -217,6 +384,7 @@ fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
     let edit = route.edit(Route::id()?)?.set(details, &plan)?;
     let saved = db.update(edit.into_update().unwrap()).unwrap().unwrap();
     assert_eq!(saved.details.as_ref(), Some(&plan));
+    check_delivery(db, &saved)?;
 
     let mut query = Route::select(page)?;
     query.filter(details.contains(&Jsonb::parse(br#"{"stops":[{"room":7}]}"#).unwrap()))?;
@@ -260,7 +428,7 @@ fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
     );
     tx.rollback().unwrap();
     println!("Route details preserved a large tracking number and distinguished JSON null, SQL NULL and a missing key.");
-    Ok(())
+    edit_stops(db, route.id)
 }
 
 fn main() {

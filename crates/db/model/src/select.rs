@@ -12,7 +12,7 @@ pub use join::{
 };
 mod preload;
 pub use preload::{
-    Preload, PreloadMany, Siblings, WithChild, WithChildren, WithParent, WithRelations,
+    Inverse, Preload, PreloadMany, Siblings, WithChild, WithChildren, WithParent, WithRelations,
 };
 mod sealed {
     pub trait Sealed {}

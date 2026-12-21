@@ -24,10 +24,13 @@ SELECT labels = ARRAY[NULL,'NULL','','café, 2','A' || chr(34) || 'B' || chr(92)
    AND room_grid[0][-1] = 7 AND room_grid[0][0] IS NULL
    AND room_grid[1][-1] = 8 AND room_grid[1][0] = 9
    AND details = jsonb_build_object(
-       'stops', jsonb_build_array(jsonb_build_object('room',7,'signed',NULL)),
+       'stops', jsonb_build_array(
+           jsonb_build_object('id',1,'room',7,'signed',NULL),
+           jsonb_build_object('id',2,'room',11,'signed',NULL),
+           jsonb_build_object('id',4,'room',12,'signed',NULL)),
        'driver''s ' || chr(36) || '1', 'Café 🚲', 'tracking', 9007199254740993)
 FROM public.routes;
 SQL
 )
 [[ $route == t ]] || { echo 'Unexpected route details or array subscripts after rollback.' >&2; exit 1; }
-echo 'Independent SQL confirmed the route document, stages, labels and every room subscript after rollback.'
+echo 'Independent SQL confirmed the three stops in order, route metadata, stages, labels and every room subscript.'

@@ -81,6 +81,8 @@ impl ReadField for Binary {
 /// Use `Option<Id>` or `Option<Text>(64)` for nullable values. Queries bind
 /// the underlying non-null type. SQL NULL remains distinct from invalid data.
 /// Field visibility applies to the value and the matching query column.
+/// Append a `virtuals { pub selected: bool = false, }` block after any keys.
+/// Virtual fields initialize on each decode and have no database column.
 /// Keep write inputs and versioned schema changes separate.
 #[macro_export]
 macro_rules! declare_model {
@@ -95,10 +97,12 @@ macro_rules! declare_model {
             ),+ $(,)?
         }
         $(keys { $($scope:vis $method:ident ($($component:tt)+);)+ })?
+        $(virtuals { $($local:vis $name:ident : $ty:ty = $initial:expr),+ $(,)? })?
     ) => {
         $(#[$attr])*
         $vis struct $record {
             $($access $field: $kind $(<$inner>)?,)+
+            $($($local $name: $ty,)+)?
         }
 
         impl $record {
@@ -189,6 +193,7 @@ macro_rules! declare_model {
                 let mut index = 0;
                 // Field identifiers must never become bindings that shadow validators.
                 let record = Self {
+                    $($($name: $initial,)+)?
                     $(
                         $field: {
                             let at = index;

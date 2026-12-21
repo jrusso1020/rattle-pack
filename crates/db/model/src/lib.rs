@@ -16,6 +16,14 @@ pub use decimal::Decimal;
 mod declaration;
 #[doc(hidden)]
 pub use declaration::ReadField;
+mod embedded;
+pub use crate::declare_embed as embed;
+#[doc(hidden)]
+pub use embedded::check_embed_keys;
+pub use embedded::{
+    EmbedChange, EmbedError, EmbedField, EmbedListError, EmbedPatch, EmbedSegment, EmbedValue,
+    Embedded, EmbeddedRecord,
+};
 mod enumeration;
 mod jsonb;
 mod key;
@@ -53,10 +61,10 @@ pub use association::{
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,
-    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Join, JoinPath, JoinedFields,
-    JoinedPage, JoinedPageFields, Left, LikePattern, OptionalColumn, Order, PathFields, Pluck,
-    Predicate, Preload, PreloadMany, Projection, ReadQuery, Select, Siblings, Table, WithChild,
-    WithChildren, WithParent, WithRelations,
+    Dialect, Entity, Fields, GroupBy, GroupedRows, Having, Inner, Inverse, Join, JoinPath,
+    JoinedFields, JoinedPage, JoinedPageFields, Left, LikePattern, OptionalColumn, Order,
+    PathFields, Pluck, Predicate, Preload, PreloadMany, Projection, ReadQuery, Select, Siblings,
+    Table, WithChild, WithChildren, WithParent, WithRelations,
 };
 
 use std::marker::PhantomData;

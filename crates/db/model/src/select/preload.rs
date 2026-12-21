@@ -24,7 +24,8 @@ pub struct WithChild<M, C> {
     pub child: Option<C>,
 }
 
-/// A child with an Arc to its parent. A nullable key gives an optional Arc.
+/// A child with a shared parent. A nullable belongs-to lookup gives an optional
+/// Arc. An inverse always has a parent because the child matched its owner.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WithParent<M, P> {
     pub record: M,
@@ -354,8 +355,107 @@ impl<M: Model, A: Attach<M>, B: Attach<M>> Attach<M> for Siblings<A, B> {
     }
 }
 
+/// A forward preload that shares each owner with its matching children.
+pub struct Inverse<A>(A);
+
+impl<M: Model, A: Forward<M>> Preload<M, A> {
+    /// Share the immediate owner with each matching child without a reverse query.
+    /// Call once after adding all has-one and has-many siblings at this level.
+    /// Each child becomes a WithParent holding the same Arc as the group record.
+    /// Nested selections can opt in independently.
+    pub fn with_inverse(self) -> Preload<M, Inverse<A>> {
+        Preload {
+            query: self.query,
+            path: Inverse(self.path),
+            per_parent: self.per_parent,
+        }
+    }
+}
+
+// Restrict linking to forward paths. An optional belongs-to lookup also
+// produces an Option slot, but it refers to a different owner.
+pub trait Forward<M: Model>: Attach<M> {
+    type Linked;
+    type Group;
+    fn link(owner: &Arc<M>, slot: Self::Slot) -> Self::Linked;
+    fn group(record: Arc<M>, linked: Self::Linked) -> Self::Group;
+}
+
+impl<M: Model, A: Forward<M>> Attach<M> for Inverse<A> {
+    type Output = A::Group;
+    type Slot = A::Slot;
+
+    fn finish(record: M, slot: Self::Slot) -> Self::Output {
+        // Only the bare record is shared. It cannot retain the group.
+        let owner = Arc::new(record);
+        let linked = A::link(&owner, slot);
+        A::group(owner, linked)
+    }
+
+    fn load<E, F>(
+        self,
+        records: &[M],
+        depth: usize,
+        dialect: Dialect,
+        execute: &mut F,
+    ) -> Result<Vec<Self::Slot>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.0.load(records, depth, dialect, execute)
+    }
+}
+
+impl<M: Model, A: Forward<M>, B: Forward<M>> Forward<M> for Siblings<A, B> {
+    type Linked = (A::Linked, B::Linked);
+    type Group = WithRelations<Arc<M>, Self::Linked>;
+
+    fn link(owner: &Arc<M>, (left, right): Self::Slot) -> Self::Linked {
+        (A::link(owner, left), B::link(owner, right))
+    }
+
+    fn group(record: Arc<M>, related: Self::Linked) -> Self::Group {
+        WithRelations { record, related }
+    }
+}
+
+impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Forward<M>
+    for (HasOne<M, C, K>, Preload<C, N>)
+{
+    type Linked = Option<WithParent<N::Output, Arc<M>>>;
+    type Group = WithChild<Arc<M>, WithParent<N::Output, Arc<M>>>;
+
+    fn link(owner: &Arc<M>, slot: Self::Slot) -> Self::Linked {
+        slot.map(|record| WithParent {
+            record,
+            parent: Arc::clone(owner),
+        })
+    }
+
+    fn group(record: Arc<M>, child: Self::Linked) -> Self::Group {
+        WithChild { record, child }
+    }
+}
+
 macro_rules! collection_path {
     ($relation:ty, $model:ident, $($k:ident : $bound:ident),+) => {
+        impl<M: $model, C: $model, $($k: $bound),+, N: Attach<C>> Forward<M>
+            for ($relation, Preload<C, N>)
+        {
+            type Linked = Vec<WithParent<N::Output, Arc<M>>>;
+            type Group = WithChildren<Arc<M>, WithParent<N::Output, Arc<M>>>;
+
+            fn link(owner: &Arc<M>, slot: Self::Slot) -> Self::Linked {
+                slot.into_iter()
+                    .map(|record| WithParent { record, parent: Arc::clone(owner) })
+                    .collect()
+            }
+
+            fn group(record: Arc<M>, children: Self::Linked) -> Self::Group {
+                WithChildren { record, children }
+            }
+        }
+
         impl<M: $model, C: $model, $($k: $bound),+, N: Attach<C>> Attach<M>
             for ($relation, Preload<C, N>)
         {

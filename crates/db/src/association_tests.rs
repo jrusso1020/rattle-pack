@@ -894,9 +894,13 @@ mod eager {
         model! { struct Person("people") { id: Id, manager: Option<Id> => "manager_id" } }
         associations! { has_many Person::reports(id) => Person::supervisor(manager?); }
         let leaf = Person::select(page())?;
-        let team = Person::select(page())?.preload(Person::reports()?, leaf);
+        let team = Person::select(page())?
+            .preload(Person::reports()?, leaf)
+            .with_inverse();
         let groups = Person::select(page())?.preload(Person::reports()?, team);
-        let division = Person::select(page())?.preload(Person::reports()?, groups);
+        let division = Person::select(page())?
+            .preload(Person::reports()?, groups)
+            .with_inverse();
         let mut calls = 0;
         let rows = division.run(Dialect::Postgres, |_, params, _| {
             calls += 1;
@@ -919,8 +923,18 @@ mod eager {
         })?;
         assert_eq!(calls, 4);
         let managers = &rows[0].children;
-        assert!(managers[0].children.is_empty());
-        assert_eq!(managers[1].children[0].children[0].id, id(5));
+        use std::sync::Arc;
+        assert!(managers[0].record.children.is_empty());
+        for manager in managers {
+            assert!(Arc::ptr_eq(&manager.parent, &rows[0].record));
+        }
+        let team = &managers[1].record.children[0];
+        assert_eq!(team.record.id, id(4));
+        assert_eq!(team.children[0].record.id, id(5));
+        assert!(Arc::ptr_eq(&team.record, &team.children[0].parent));
+        let owner = Arc::downgrade(&team.record);
+        drop(rows);
+        assert!(owner.upgrade().is_none());
         Ok(())
     }
 }
@@ -1218,6 +1232,31 @@ mod siblings {
     }
     fn page() -> PageLimit {
         PageLimit::new(10).unwrap()
+    }
+
+    #[test]
+    fn inverse_siblings_share_only_their_own_record() -> Result<(), FetchError<()>> {
+        use std::sync::Arc;
+        let query = Member::select(page())?
+            .preload(Member::card()?, Card::select(page())?)
+            .preload(Member::readings()?, Reading::select(page())?)
+            .with_inverse();
+        let mut replies = [
+            vec![vec![v(2)], vec![v(1)]],
+            vec![vec![v(1), v(10)]],
+            vec![vec![v(1), v(7)], vec![v(2), v(8)]],
+        ]
+        .into_iter();
+        let rows = query.run(Dialect::Postgres, |_, _, _| replies.next().ok_or(()))?;
+        assert!(rows[0].related.0.is_none());
+        let card = rows[1].related.0.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&card.parent, &rows[1].record));
+        for row in &rows {
+            let reading = &row.related.1[0];
+            assert_eq!(reading.record.reader_id, row.record.id);
+            assert!(Arc::ptr_eq(&reading.parent, &row.record));
+        }
+        Ok(())
     }
 
     #[test]

@@ -2,6 +2,26 @@
 //! read typed records with [Select] and run transactions through [Database].
 //! PostgreSQL is the first driver. See [postgres] for driver-specific types.
 //!
+//! A nullable member cannot identify an item in a list.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{embed, Embedded, Id};
+//! embed! { pub struct Stop { pub id: Option<Id> } }
+//! let list = Embedded::new(Vec::<Stop>::new()).unwrap();
+//! let _ = list.edit_items(Stop::id(), []);
+//! ```
+//!
+//! Virtual fields are instance data and have no query column.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{model, Id};
+//! model! {
+//!     pub struct Task("tasks") { pub id: Id }
+//!     virtuals { pub selected: bool = false, }
+//! }
+//! let _ = Task::selected();
+//! ```
+//!
 //! Range predicates require the declared endpoint type.
 //!
 //! ```compile_fail,E0308
@@ -363,6 +383,19 @@
 //! }
 //! ```
 //!
+//! A belongs-to selection already loads a parent and cannot be inverted.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::owner(author); }
+//! let page = PageLimit::new(2).unwrap();
+//! let books = Book::select(page).unwrap()
+//!     .preload(Book::owner().unwrap(), Author::select(page).unwrap());
+//! let _ = books.with_inverse();
+//! ```
+//!
 //! Joined fields stay on their declared side of the join.
 //!
 //! ```compile_fail,E0277
@@ -617,22 +650,23 @@ pub use pack_model::database::{
     TransactionPlan, TransactionReport,
 };
 pub use pack_model::{
-    associations, cast, count_rows, db_enum, migration, model, schema, validate, Aggregate,
+    associations, cast, count_rows, db_enum, embed, migration, model, schema, validate, Aggregate,
     Aggregates, ArrayElement, AssociationKey, BatchCursor, BelongsTo, Binary, BindValue,
     BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, ChildChange, Column,
     CompositeBelongsTo, CompositeHasMany, CompositeNested, CompositeNestedChangeset, Conflict,
     ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal, Delete,
-    Dialect, Edit, Entity, FetchError, FieldCode, FieldError, FieldWrite, Fields, ForeignKey,
-    GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys, JoinPath,
-    JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left, LikePattern, LinkChanges,
-    LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested,
-    NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite,
-    NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params, PathFields, PgArray,
-    PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RangeElement,
-    RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult, ReturningResult,
-    ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time, Timestamp,
-    Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
-    WriteSession, WriteStatement,
+    Dialect, Edit, EmbedChange, EmbedError, EmbedField, EmbedListError, EmbedPatch, EmbedSegment,
+    EmbedValue, Embedded, EmbeddedRecord, Entity, FetchError, FieldCode, FieldError, FieldWrite,
+    Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Inverse,
+    Join, JoinKeys, JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Jsonb, KeyPair, Left,
+    LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp,
+    Migration, Model, Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult,
+    NestedScope, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
+    PathFields, PgArray, PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection,
+    Query, RangeElement, RawRow, RawRows, ReadQuery, RecordKey, ReplaceError, ReplaceResult,
+    ReturningResult, ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time,
+    Timestamp, Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError,
+    WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 
@@ -647,6 +681,8 @@ mod write_tests;
 mod conflict_tests;
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod embed_tests;
 #[cfg(test)]
 mod jsonb_tests;
 #[cfg(test)]
