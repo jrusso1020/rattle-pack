@@ -1,5 +1,5 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text};
+use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text, Uuid};
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
@@ -46,7 +46,16 @@ GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
             ),
         ],
     )?;
-    Ok(vec![create, date, history])
+    let identifiers = Migration::schema(
+        4,
+        "004_public_id.sql",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "notes",
+            Column::new("public_id", Uuid::new().generated()).unique(),
+        )],
+    )?;
+    Ok(vec![create, date, history, identifiers])
 }
 
 pub enum Mode {

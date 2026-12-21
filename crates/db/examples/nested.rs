@@ -1,10 +1,10 @@
 //! Run scripts/showcase nested on disposable PostgreSQL.
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
     associations, cast, model, BuildError, ChildChange, ConstraintKind, Database, FieldCode,
-    FieldError, Id, Migration, NestedChangeset, NestedError, NestedResult, NestedWriteError, Order,
-    PageLimit, Postgres, PostgresSchema, Text, TransactionError, WithChildren, WriteError,
-    WriteSession,
+    FieldError, Id, Migration, NestedCast, NestedChangeset, NestedError, NestedResult,
+    NestedWriteError, Order, PageLimit, Postgres, PostgresSchema, Text, TransactionError, Uuid,
+    WithChildren, WriteError, WriteSession,
 };
 
 model! {
@@ -26,11 +26,7 @@ type Edit = NestedChangeset<Playlist, Track, Text, Text, Option<Id>>;
 type Loaded = WithChildren<Playlist, Track>;
 
 // Both forms have explicit writable fields. Only the association reads track IDs.
-fn edit(
-    current: Option<&Loaded>,
-    name: &str,
-    tracks: &[Vec<(&str, &str)>],
-) -> Result<Edit, Vec<NestedError>> {
+fn edit(current: Option<&Loaded>, name: &str, tracks: &[Vec<(&str, &str)>]) -> NestedCast<Edit> {
     let scope = Playlist::tracks()
         .unwrap()
         .nested(Track::id().unwrap(), PageLimit::new(8).unwrap())
@@ -242,6 +238,125 @@ fn run(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+model! {
+    pub struct Album("albums") { pub id: Uuid, pub name: Text(32) }
+}
+model! {
+    pub struct Credit("credits") {
+        pub id: Uuid,
+        pub album: Option<Uuid> => "album_id",
+        pub role: Text(32),
+    }
+}
+associations! { pub has_many Album::credits(id: Uuid) => Credit::owner(album?); }
+
+type AlbumEdit = NestedChangeset<Album, Credit, Text, Text, Option<Uuid>, Uuid>;
+
+fn album_edit(
+    current: Option<&WithChildren<Album, Credit>>,
+    name: &str,
+    rows: &[Vec<(&str, &str)>],
+) -> NestedCast<AlbumEdit> {
+    let scope = Album::credits()
+        .unwrap()
+        .nested(Credit::id().unwrap(), PageLimit::new(8).unwrap())
+        .unwrap()
+        .allow_unlink();
+    let parent = cast!(Album { name }, &[("name", name)] => name);
+    scope.cast(
+        current,
+        parent,
+        rows,
+        |fields| cast!(Credit { role }, fields => role),
+    )
+}
+
+fn save_album<D: Database>(db: &D, draft: AlbumEdit) -> NestedResult<Album, Credit, D::Error>
+where
+    D::Tx: WriteSession,
+{
+    draft.save(
+        db,
+        |write, name| write.set(Album::name()?, &name),
+        |write, role| write.set(Credit::role()?, &role),
+    )
+}
+
+fn albums(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let album = save_album(
+        db,
+        album_edit(
+            None,
+            "Demo",
+            &[
+                vec![("role", "Composer")],
+                vec![("role", "Producer")],
+                vec![("role", "Guest")],
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let other = save_album(
+        db,
+        album_edit(None, "Live", &[vec![("role", "Drums")]]).unwrap(),
+    )
+    .unwrap();
+    let stranger = other.children[0].id.to_string();
+    let wrong = album_edit(
+        Some(&album),
+        "Wrong",
+        &[vec![("id", &stranger), ("role", "Voice")]],
+    );
+    assert!(matches!(
+        wrong.err().unwrap().as_slice(),
+        [NestedError::Child {
+            index: 0,
+            error: FieldError {
+                code: FieldCode::InvalidId,
+                ..
+            }
+        }]
+    ));
+
+    let composer = album.children[0].id.to_string().to_uppercase();
+    let guest = album.children[2].id.to_string();
+    let published = album_edit(
+        Some(&album),
+        "Studio",
+        &[
+            vec![("id", &composer), ("role", "Arranger")],
+            vec![("id", &guest), ("_remove", "unlink")],
+        ],
+    )
+    .unwrap();
+    let saved = save_album(db, published).unwrap();
+    assert_eq!(saved.record.id, album.record.id);
+    assert_eq!(saved.children.len(), 1);
+    assert_eq!(saved.children[0].id, album.children[0].id);
+    assert_eq!(saved.children[0].album, Some(album.record.id));
+
+    // Force a late conflict with the omitted Producer credit.
+    let conflict = album_edit(
+        Some(&saved),
+        "Discard",
+        &[
+            vec![("id", &composer), ("role", "Discard")],
+            vec![("role", "Producer")],
+        ],
+    )
+    .unwrap();
+    assert!(
+        matches!(save_album(db, conflict), Err(TransactionError::Operation(
+        NestedWriteError::Child { index: 1, error: WriteError::Adapter(pack_db::postgres::Error::Constraint(v)) }
+    )) if v.kind == pack_db::postgres::Constraint::Unique)
+    );
+    println!(
+        "UUID album and credit edits preserved identity. A duplicate role rolled back both edits."
+    );
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let playlists = Table::new("playlists")
@@ -271,6 +386,33 @@ fn main() {
         }],
     )
     .unwrap();
-    db.migrate(&[tables, unique]).unwrap();
+    let album = Table::new("albums")
+        .add("id", SqlUuid::new().generated())
+        .add("name", SqlText::new().printable(32))
+        .primary_key(&["id"]);
+    let credits = Table::new("credits")
+        .add("id", SqlUuid::new().generated())
+        .column(Column::new("album_id", SqlUuid::new().references("albums", "id")).nullable())
+        .add("role", SqlText::new().printable(32))
+        .primary_key(&["id"]);
+    let credits_migration = Migration::schema(
+        3,
+        "album_credits",
+        PostgresSchema,
+        &[
+            Change::CreateTable(album),
+            Change::CreateTable(credits),
+            Change::Index {
+                name: "album_role",
+                table: "credits",
+                columns: &["album_id", "role"],
+                unique: true,
+                predicate: None,
+            },
+        ],
+    )
+    .unwrap();
+    db.migrate(&[tables, unique, credits_migration]).unwrap();
+    albums(&db).unwrap();
     run(&db).unwrap();
 }

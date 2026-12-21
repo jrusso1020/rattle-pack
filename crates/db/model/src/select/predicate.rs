@@ -1,6 +1,6 @@
 //! Nonempty, model-specific expressions for SELECT.
 use super::{
-    quoted, verified, BindValue, BuildError, Column, Id, LikePattern, Model, PhantomData, Text,
+    quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
     MAX_FILTERS,
 };
 
@@ -15,6 +15,7 @@ enum Operator {
     IsNotNull,
     In,
     AnyId,
+    AnyUuid,
 }
 
 #[derive(Clone)]
@@ -101,10 +102,9 @@ impl<M: Model, T: BindValue> Column<M, T> {
     }
 }
 
-impl<M: Model> Column<M, Id> {
-    // Each validated positive ID contributes only its canonical decimal digits.
-    // This parameter is used only by the PostgreSQL eager loader.
-    pub(crate) fn any_id(&self, ids: &[Id]) -> Predicate<M> {
+impl<M: Model, K: super::super::AssociationKey> Column<M, K> {
+    // Both closed key types have canonical encodings with no array delimiters.
+    pub(crate) fn any_id(&self, ids: &[K]) -> Predicate<M> {
         let mut array = vec![b'{'];
         for (index, id) in ids.iter().enumerate() {
             if index > 0 {
@@ -113,7 +113,14 @@ impl<M: Model> Column<M, Id> {
             array.extend(id.to_bind_bytes());
         }
         array.push(b'}');
-        self.test(Operator::AnyId, vec![array])
+        self.test(
+            if K::UUID {
+                Operator::AnyUuid
+            } else {
+                Operator::AnyId
+            },
+            vec![array],
+        )
     }
 }
 
@@ -227,7 +234,7 @@ impl Expression {
                     Operator::Greater => b" > ",
                     Operator::Less => b" < ",
                     Operator::In => b" IN (",
-                    Operator::AnyId => b" = ANY(",
+                    Operator::AnyId | Operator::AnyUuid => b" = ANY(",
                 });
                 for slot in 0..*slots {
                     if slot != 0 {
@@ -238,6 +245,7 @@ impl Expression {
                 }
                 match op {
                     Operator::In => sql.push(b')'),
+                    Operator::AnyUuid => sql.extend_from_slice(b"::uuid[])"),
                     Operator::AnyId => sql.extend_from_slice(b"::bigint[])"),
                     Operator::Like | Operator::ILike => sql.extend_from_slice(b" ESCAPE '!'"),
                     _ => {}

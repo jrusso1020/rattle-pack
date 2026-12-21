@@ -1,8 +1,10 @@
 """Exercise the API from the same isolated loopback as the database."""
 
+from datetime import datetime
 from http.client import HTTPConnection
 import socket
 import sys
+from uuid import UUID
 
 from client import board, pages, request, ResponseError, seed, selected, unpack
 
@@ -10,6 +12,13 @@ from client import board, pages, request, ResponseError, seed, selected, unpack
 PROJECTS = "/projects"
 BOARD = "/projects/1/tickets"
 FIRST = BOARD + "/1"
+
+
+def check_activity(event, version, status):
+    stamp = event["occurred_at"]
+    assert len(stamp) == 27
+    datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%fZ")
+    assert event == {"ticket_id": 1, "version": version, "status": status, "occurred_at": stamp}
 
 
 def reject(code, path, fields=None):
@@ -67,9 +76,19 @@ def tour():
     reject(400, PROJECTS + "?status=doing")
     reject(400, FIRST + "/history?priority=high")
     assert request(FIRST)["title"] == 'Calibrate "North" & check Ada\'s $1 sensor'
+    current = request(FIRST)
+    key = current["public_id"]
+    assert str(UUID(key)) == key and UUID(key).version == 4
+    lookup = BOARD + "/by-uuid/"
+    assert request(lookup + key.upper()) == current
+    reject(400, lookup + key.replace("-", ""))
+    reject(400, lookup + key + "?after=1")
+    reject(404, lookup + "00000000-0000-0000-0000-000000000000")
+    reject(400, BOARD, {"title": "forged", "priority": "normal", "public_id": key})
+    reject(400, FIRST + "/move", {"version": 2, "status": "done", "public_id": key})
     conn = HTTPConnection("127.0.0.1", 8080, timeout=5)
     try:
-        conn.request("HEAD", FIRST)
+        conn.request("HEAD", lookup + key)
         head = conn.getresponse()
         assert head.status == 200 and head.read() == b""
         size = int(head.getheader("Content-Length"))
@@ -85,12 +104,14 @@ def tour():
     reject(409, FIRST + "/move", {"version": 2, "status": "open"})
     assert request(FIRST)["version"] == 2
     print("\nRejected stale revision 1 and an invalid transition. Revision 2 is intact.")
+    reject(400, FIRST + "/move", {"version": 2, "status": "done", "occurred_at": "2000-01-01T00:00:00Z"})
     saved = request(FIRST + "/move", {"version": 2, "status": "done"})
     assert saved["version"] == 3 and saved["status"] == "done"
+    assert saved["public_id"] == key and request(lookup + key) == saved
     events = request(FIRST + "/history")
-    expected = [{"ticket_id": 1, "version": i, "status": status}
-                for i, status in enumerate(["open", "doing", "done"], 1)]
-    assert events == expected
+    assert len(events) == 3
+    for version, status in enumerate(["open", "doing", "done"], 1):
+        check_activity(events[version - 1], version, status)
     assert unpack(request(FIRST + "/export", binary=True)) == events
     assert unpack(request(FIRST + "/export?after=2", binary=True)) == events[-1:]
     print("Ticket #1    open -> doing -> done    JSON and framed history agree.")
@@ -109,6 +130,7 @@ def tour():
     other_path = f"/projects/{other}/tickets"
     assert request(other_path) == []
     reject(404, other_path + "/1")
+    reject(404, other_path + "/by-uuid/" + key)
     reject(404, other_path + "/1/history")
     reject(404, other_path + "/1/move", {"version": 3, "status": "open"})
     for i in range(9):
@@ -151,7 +173,8 @@ def rollback():
 def recovery():
     reopened = request(FIRST + "/move", {"version": 3, "status": "open"})
     assert reopened["version"] == 4 and reopened["status"] == "open"
-    assert request(FIRST + "/history?after=3") == [{"ticket_id": 1, "version": 4, "status": "open"}]
+    [event] = request(FIRST + "/history?after=3")
+    check_activity(event, 4, "open")
     assert request(BOARD + "?view=focus")[0] == reopened
     print("Restored writes. Reopened ticket #1 at revision 4.")
 

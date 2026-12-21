@@ -40,8 +40,8 @@ impl<M: Model> ReadQuery for Select<M> {
 
 mod projection;
 pub use projection::{
-    count_rows, Aggregate, Aggregates, Decimal, Fields, GroupBy, GroupedRows, Having,
-    OptionalColumn, Pluck, Projection,
+    count_rows, Aggregate, Aggregates, Fields, GroupBy, GroupedRows, Having, OptionalColumn, Pluck,
+    Projection,
 };
 
 pub(super) const MAX_COLUMNS: usize = 64;

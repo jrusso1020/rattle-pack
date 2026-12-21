@@ -1,10 +1,10 @@
 //! Run with scripts/showcase lending on an empty, disposable PostgreSQL.
 use pack_db::postgres::{Constraint, Error};
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText};
+use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
     associations, model, BuildError, Database, FetchError, HasOne, Id, Isolation, Migration, Order,
     PageLimit, Postgres, PostgresSchema, PreloadError, ReadQuery, ReplaceError, ReturningSession,
-    Session, Text, TransactionError, TransactionIsolation, WriteError, WriteSession,
+    Session, Text, TransactionError, TransactionIsolation, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -39,7 +39,24 @@ model! {
     }
 }
 
+model! {
+    pub struct Shelf("shelves") {
+        pub id: Uuid,
+        pub name: Text(32),
+    }
+}
+
+model! {
+    pub struct Placement("placements") {
+        pub shelf_id: Uuid,
+        pub book_id: Id,
+        pub featured: bool,
+    }
+}
+
 associations! {
+    pub has_many Shelf::placements(id: Uuid) => Placement::shelf(shelf_id);
+    pub has_many Book::placements(id) => Placement::book(book_id);
     pub has_many Member::readings(id) => Reading::member(member_id);
     pub has_many Book::readings(id) => Reading::book(book_id);
     pub has_one Member::card(id) => Card::owner(member);
@@ -95,7 +112,123 @@ fn install(db: &Postgres<'_>) {
         )],
     )
     .unwrap();
-    db.migrate(&[migration, activation, pins]).unwrap();
+    let shelves = Table::new("shelves")
+        .add("id", SqlUuid::new().generated())
+        .add("name", SqlText::new().printable(32))
+        .primary_key(&["id"]);
+    let placements = Table::new("placements")
+        .add("shelf_id", SqlUuid::new().references("shelves", "id"))
+        .add("book_id", BigInt::new().references("books", "id"))
+        .add("featured", Kind::Boolean(Some(false)))
+        .primary_key(&["shelf_id", "book_id"]);
+    let curation = Migration::schema(
+        4,
+        "curated_shelves",
+        PostgresSchema,
+        &[
+            Change::CreateTable(shelves),
+            Change::CreateTable(placements),
+        ],
+    )
+    .unwrap();
+    db.migrate(&[migration, activation, pins, curation])
+        .unwrap();
+}
+
+// Each endpoint of the same join has its own key type.
+fn curated_shelves(db: &Postgres<'_>, books: &[Book]) -> Result<(), BuildError> {
+    let mut shelves = Vec::new();
+    for name in ["Staff picks", "Astronomy"] {
+        let value = Shelf::name()?.cast(name.as_bytes()).unwrap();
+        shelves.push(
+            db.insert(Shelf::insert()?.set(Shelf::name()?, &value)?)
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    let staff = &shelves[0];
+    let science = &shelves[1];
+    let by_shelf = Shelf::placements()?.through(Placement::book()?);
+    let by_book = Book::placements()?.through(Placement::shelf()?);
+    let moon = &books[0];
+    let sun = &books[1];
+    let placed = by_shelf.replace(db, staff, &books[..2]).unwrap();
+    assert_eq!(placed.added, [moon.id, sun.id]);
+    let feature = by_book
+        .update_link(moon, staff)?
+        .set(Placement::featured()?, &true)?;
+    assert!(db.update(feature).unwrap().unwrap().featured);
+    let shared = by_book.replace(db, moon, &shelves).unwrap();
+    assert_eq!(shared.added, [science.id]);
+    assert_eq!(shared.retained, [staff.id]);
+    let duplicate = by_shelf
+        .attach(staff, moon)?
+        .on_conflict(by_shelf.link_key()?)?;
+    assert!(db.insert(duplicate).unwrap().is_none());
+    assert!(matches!(
+        by_book.replace_by_keys(db, moon.id, &[staff.id, staff.id]),
+        Err(TransactionError::Operation(ReplaceError::DuplicateTarget))
+    ));
+
+    // Both removals must roll back when a new placement references no shelf.
+    let missing = Uuid::from_bytes([0; 16]);
+    assert!(matches!(
+        by_book.replace_by_keys(db, moon.id, &[missing]),
+        Err(TransactionError::Operation(ReplaceError::Write(WriteError::Adapter(Error::Constraint(v)))))
+            if v.kind == Constraint::ForeignKey
+    ));
+    let mut expected = [staff.id, science.id];
+    expected.sort_unstable();
+    let repeat = by_book
+        .replace_by_keys(db, moon.id, &[science.id, staff.id])
+        .unwrap();
+    assert_eq!(repeat.retained, expected);
+
+    let page = PageLimit::new(8).unwrap();
+    let mut order = Placement::select(page)?;
+    order.order_by(&Placement::book_id()?, Order::Asc)?;
+    let picks = db
+        .through(&by_shelf, &shelves, order, Book::select(page)?)
+        .unwrap();
+    let staff_books = picks.get(staff.id).unwrap();
+    assert_eq!(staff_books.len(), 2);
+    assert_eq!(staff_books[0].id, moon.id);
+    assert_eq!(staff_books[1].id, sun.id);
+    let science_books = picks.get(science.id).unwrap();
+    assert_eq!(science_books.len(), 1);
+    assert_eq!(science_books[0].id, moon.id);
+    assert_eq!(picks.targets().len(), 2);
+    let locations = db
+        .through(
+            &by_book,
+            books,
+            Placement::select(page)?,
+            Shelf::select(page)?,
+        )
+        .unwrap();
+    assert_eq!(locations.get(moon.id).unwrap().len(), 2);
+    assert_eq!(locations.get(sun.id).unwrap()[0].id, staff.id);
+    // The Sun starts on one shelf. Another 64 force a second locked page.
+    let mut tx = db.begin().unwrap();
+    let page = PageLimit::new(64).unwrap();
+    let name = Shelf::name()?.cast(b"Temporary").unwrap();
+    let mut new_shelves = Vec::new();
+    for _ in 0..page.get() {
+        new_shelves.push(Shelf::insert()?.set(Shelf::name()?, &name)?);
+    }
+    let temporary = tx.insert_all_returning(new_shelves, page).unwrap();
+    let mut keys: Vec<_> = temporary.iter().map(|s| s.id).collect();
+    keys.push(staff.id);
+    let grown = by_book.replace_in(&mut tx, sun.id, &keys).unwrap();
+    assert_eq!(grown.added.len(), 64);
+    keys.sort_unstable();
+    let last = keys.pop().unwrap();
+    let smaller = by_book.replace_in(&mut tx, sun.id, &keys).unwrap();
+    assert_eq!(smaller.retained, keys);
+    assert_eq!(smaller.removed, [last]);
+    tx.rollback().unwrap();
+    println!("Two shelves shared one book. A failed replacement preserved both UUID links.");
+    Ok(())
 }
 
 // Which of Ada's loans also appear on Grace's reading list?
@@ -552,6 +685,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
         .unwrap()
         .is_some());
 
+    curated_shelves(db, &books)?;
     reading_lists(db, &members, &books)?;
     replace_lists(db, &members, &books)?;
     // The join's foreign key protects a book while a reading list refers to it.

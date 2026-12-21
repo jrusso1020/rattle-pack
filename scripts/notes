@@ -23,6 +23,7 @@ notes_binary="$tmp/notes"
   docker exec "$client" /tmp/migrator --migrate-to 1
   sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
   docker exec "$client" /tmp/migrator --migrate-to 2
+  sql -q -c "ALTER ROLE pack_app SET TIME ZONE 'Asia/Kathmandu'"
   state=$(sql -Atc "SELECT id, body, created_at IS NOT NULL FROM public.notes ORDER BY id")
   [[ $state == $'1|original note|t\n2|second note|t' ]]
   [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2}' ]]
@@ -30,7 +31,11 @@ notes_binary="$tmp/notes"
   [[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
     ON n.id = r.note_id AND n.body = r.body AND n.version = r.version
     WHERE n.version = 1") == 2 ]]
-  echo 'Upgrade preserved both notes, populated their timestamps and backfilled their histories.'
+  [[ $(sql -Atc "SELECT count(DISTINCT public_id) FROM notes") == 2 ]]
+  keys=$(sql -Atc "SELECT public_id FROM notes ORDER BY id")
+  docker exec "$client" /tmp/migrator --migrate
+  [[ $(sql -Atc "SELECT public_id FROM notes ORDER BY id") == "$keys" ]]
+  echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install.'
   if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
     docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
     docker exec "$client" /tmp/transaction
@@ -54,6 +59,8 @@ sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 2' |
   cmp - <(cat examples/notes/src/migrations/002_created_at.sql; echo)
 sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 3' |
   cmp - <(cat examples/notes/src/migrations/003_revisions.sql; echo)
+sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 4' |
+  cmp - <(cat examples/notes/src/migrations/004_public_id.sql; echo)
 schema_ok=$(sql -At <<'SQL'
 SELECT has_column_privilege('pack_app', 'public.notes', 'body', 'INSERT')
   AND has_column_privilege('pack_app', 'public.notes', 'body', 'UPDATE')
@@ -64,6 +71,8 @@ SELECT has_column_privilege('pack_app', 'public.notes', 'body', 'INSERT')
   AND NOT has_table_privilege('pack_app', 'public.note_revisions', 'DELETE')
   AND NOT has_column_privilege('pack_app', 'public.notes', 'id', 'INSERT')
   AND NOT has_column_privilege('pack_app', 'public.notes', 'created_at', 'INSERT')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'public_id', 'INSERT')
+  AND NOT has_column_privilege('pack_app', 'public.notes', 'public_id', 'UPDATE')
   AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'public'
     AND table_name = 'notes' AND column_name = 'created_at' AND is_nullable = 'NO'
     AND data_type = 'timestamp with time zone' AND column_default = 'CURRENT_TIMESTAMP');
@@ -80,6 +89,7 @@ if (( $# == 2 )); then
   docker start -a "$sample"
   [[ $(docker inspect -f '{{.State.ExitCode}}' "$sample") == 0 ]]
 fi
+sql -q -c "ALTER ROLE pack_app SET TIME ZONE 'Asia/Kathmandu'"
 start_app "$tmp/notes"
 docker exec -i "$client" python - <scripts/test-server.py
 rows=$(sql -At <<'SQL'
@@ -91,6 +101,8 @@ SQL
 )
 [[ $rows == t ]] || { echo 'Stored rows do not match HTTP responses.' >&2; exit 1; }
 echo 'PostgreSQL independently confirmed both records.'
+# Force a local date boundary and a six-digit fraction on the synthetic note.
+sql -q -c "UPDATE public.notes SET created_at = '2024-02-29 23:59:59.123456+00' WHERE id = 2"
 # Roll back a valid edit if its new revision cannot be appended.
 sql -q -c 'REVOKE INSERT ON public.note_revisions FROM pack_app'
 docker exec -i "$client" python - --failed-edit <scripts/test-server.py

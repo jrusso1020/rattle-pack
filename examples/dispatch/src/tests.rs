@@ -1,6 +1,6 @@
 use super::*;
 use pack_check::{check, Config};
-use pack_db::{Model, Text};
+use pack_db::{Model, Text, Timestamp};
 use pack_frame::Decoder;
 use pack_iotest::{ReadStep, ScriptedReader};
 
@@ -13,6 +13,7 @@ fn writable_fields_are_explicit_and_decoded_once() {
     for form in [
         "title=t&priority=high&id=7",
         "title=t&priority=high&project_id=3",
+        "title=t&priority=high&public_id=00112233-4455-6677-8899-aabbccddeeff",
         "title=t&title=t&priority=high",
         "title=t&priority=low",
         "title=%&priority=high",
@@ -36,7 +37,16 @@ fn row_shape_and_json_escaping() {
     let id = Some(b"1".to_vec());
     assert!(store::Project::from_row(&[id.clone(), None]).is_err());
     assert!(store::Ticket::from_row(std::slice::from_ref(&id)).is_err());
-    assert!(store::Activity::from_row(&[id.clone(), id.clone(), Some(b"lost".to_vec())]).is_err());
+    assert!(
+        store::Activity::from_row(&[id.clone(), id.clone(), Some(b"lost".to_vec()), None]).is_err()
+    );
+    assert!(store::Activity::from_row(&[
+        id.clone(),
+        id.clone(),
+        Some(b"open".to_vec()),
+        Some(b"bad time".to_vec())
+    ])
+    .is_err());
     let project = store::Project::from_row(&[id, Some(b"A\\\"B".to_vec())]).unwrap();
     assert_eq!(project.json(), r#"{"id":1,"name":"A\\\"B"}"#);
 }
@@ -61,6 +71,11 @@ fn seeded_history_survives_short_reads_and_interruptions() {
                 };
                 events.push(store::Activity {
                     ticket: Id::new(9).unwrap(),
+                    occurred_at: if index % 2 == 0 {
+                        Timestamp::from_unix_micros(index as i64)
+                    } else {
+                        None
+                    },
                     version: Id::new(index as i64 + 1).unwrap(),
                     status: Text::parse(label, 5).unwrap(),
                 });
@@ -140,16 +155,36 @@ fn ticket_projection_keeps_source_names_and_domain_errors() {
     use pack_db::{FieldCode, RowError};
     assert_eq!(
         store::Ticket::COLUMNS,
-        &["id", "project_id", "title", "priority", "status", "version"]
+        &[
+            "id",
+            "project_id",
+            "title",
+            "priority",
+            "status",
+            "version",
+            "public_id"
+        ]
     );
     assert_eq!(
         store::Activity::COLUMNS,
-        &["ticket_id", "version", "status"]
+        &["ticket_id", "version", "status", "occurred_at"]
     );
-    let mut fields = ["7", "3", "Hello", "high", "open", "2"].map(|s| Some(s.as_bytes().to_vec()));
+    let mut fields = [
+        "7",
+        "3",
+        "Hello",
+        "high",
+        "open",
+        "2",
+        "00112233-4455-6677-8899-AABBCCDDEEFF",
+    ]
+    .map(|s| Some(s.as_bytes().to_vec()));
     let ticket = store::Ticket::from_row(&fields).unwrap();
     assert_eq!(ticket.project.get(), 3);
     assert_eq!(ticket.version.get(), 2);
+    assert!(ticket
+        .json()
+        .contains(r#""public_id":"00112233-4455-6677-8899-aabbccddeeff""#));
     for (column, bad) in [(4, "lost"), (3, "low")] {
         fields[column] = Some(bad.as_bytes().to_vec());
         assert_eq!(
@@ -160,4 +195,21 @@ fn ticket_projection_keeps_source_names_and_domain_errors() {
             })
         );
     }
+}
+
+#[test]
+fn full_width_activity_and_legacy_rows_fit_the_frame() {
+    let key = Id::new(i64::MAX).unwrap();
+    let mut event = store::Activity {
+        ticket: key,
+        version: key,
+        status: Text::parse(b"doing", 5).unwrap(),
+        occurred_at: Timestamp::from_unix_micros(-1),
+    };
+    assert!(event
+        .json()
+        .contains(r#""occurred_at":"1969-12-31T23:59:59.999999Z""#));
+    assert!(output::frames(std::slice::from_ref(&event)).is_some());
+    event.occurred_at = None;
+    assert!(event.json().contains(r#""occurred_at":null"#));
 }

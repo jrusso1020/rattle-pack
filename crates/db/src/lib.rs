@@ -2,6 +2,16 @@
 //! read typed records with [Select] and run transactions through [Database].
 //! PostgreSQL is the first driver. See [postgres] for driver-specific types.
 //!
+//! A UUID relationship requires a UUID on both sides, even when the
+//! foreign field is optional.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, Uuid};
+//! model! { pub struct Edition("editions") { pub id: Uuid } }
+//! model! { pub struct CopyRecord("copies") { pub edition: Option<Id> } }
+//! associations! { pub has_many Edition::copies(id: Uuid) => CopyRecord::owner(edition?); }
+//! ```
+//!
 //! Each [TransactionPlan] step consumes the exact output type of the previous
 //! step with [TransactionPlan::then] or borrows it with [TransactionPlan::tap].
 //!
@@ -373,6 +383,35 @@
 //! let _ = readers.preload(Member::books().unwrap(), Member::select(page).unwrap());
 //! ```
 //!
+//! A many-to-many join record must have a required key at both ends.
+//!
+//! ```compile_fail,E0271
+//! use pack_db::{associations, model, Id, Uuid};
+//! model! { pub struct Shelf("shelves") { pub id: Uuid } }
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Entry("entries") { pub shelf: Option<Uuid>, pub book: Id } }
+//! associations! {
+//!     pub has_many Shelf::entries(id: Uuid) => Entry::owner(shelf?);
+//!     pub has_many Book::entries(id) => Entry::item(book);
+//! }
+//! let _ = Book::entries().unwrap().through(Entry::owner().unwrap());
+//! ```
+//!
+//! Both keys of a join record keep their declared types, in traversal order.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id, Uuid};
+//! model! { pub struct Shelf("shelves") { pub id: Uuid } }
+//! model! { pub struct Book("books") { pub id: Id } }
+//! model! { pub struct Entry("entries") { pub shelf: Uuid, pub book: Id } }
+//! associations! {
+//!     pub has_many Shelf::entries(id: Uuid) => Entry::owner(shelf);
+//!     pub has_many Book::entries(id) => Entry::item(book);
+//! }
+//! let list = Shelf::entries().unwrap().through(Entry::item().unwrap());
+//! let _ = list.attach_by_keys(Id::new(1).unwrap(), Uuid::from_bytes([0; 16]));
+//! ```
+//!
 //! A join starts on the declared source model.
 //!
 //! ```compile_fail,E0277
@@ -405,17 +444,17 @@ pub use pack_model::database::{
 };
 pub use pack_model::{
     associations, cast, count_rows, migration, model, schema, validate, Aggregate, Aggregates,
-    BatchCursor, BelongsTo, BindValue, BuildError, BulkResult, BulkSession, BulkStatement,
-    CastValue, Changeset, ChildChange, Column, Conflict, ConstraintKind, Creation, CreationResult,
-    CursorKey, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, Fields,
-    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys,
-    Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough, Migration,
-    Model, Nested, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
-    OptionalColumn, Order, PageLimit, Param, Params, Pluck, Predicate, Preload, PreloadError,
-    PreloadMany, Projection, Query, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult,
-    ReturningResult, ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through,
-    Update, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
-    WriteSession, WriteStatement,
+    AssociationKey, BatchCursor, BelongsTo, BindValue, BuildError, BulkResult, BulkSession,
+    BulkStatement, CastValue, Changeset, ChildChange, Column, Conflict, ConstraintKind, Creation,
+    CreationResult, CursorKey, Decimal, Delete, Dialect, Edit, Entity, FetchError, FieldCode,
+    FieldError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner,
+    Insert, Join, JoinKeys, Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents,
+    LoadedThrough, Migration, Model, Nested, NestedCast, NestedChangeset, NestedError,
+    NestedResult, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
+    Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RawRow, RawRows,
+    ReadQuery, ReplaceError, ReplaceResult, ReturningResult, ReturningSession, Row, RowError,
+    Select, Siblings, Table, Text, Through, Timestamp, Update, Uuid, WithChild, WithChildren,
+    WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

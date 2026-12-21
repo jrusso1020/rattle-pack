@@ -2,8 +2,9 @@
 use super::super::database::{Database, TransactionError};
 use super::super::select::MAX_COLUMNS;
 use super::super::{
-    BindValue, BuildError, Changeset, Column, ConstraintKind, Entity, FieldCode, FieldError,
-    ForeignKey, Id, Insert, Model, PageLimit, Update, WithChildren, WriteError, WriteSession,
+    AssociationKey, BindValue, BuildError, CastValue, Changeset, Column, ConstraintKind, Entity,
+    FieldCode, FieldError, ForeignKey, Id, Insert, Model, PageLimit, Update, WithChildren,
+    WriteError, WriteSession,
 };
 use super::{HasMany, MAX_CHILDREN};
 
@@ -17,20 +18,23 @@ pub enum NestedError {
     InvalidSnapshot { index: usize },
 }
 
+/// A validated draft or all errors in parent and submitted child order.
+pub type NestedCast<T> = Result<T, Vec<NestedError>>;
+
 const REMOVE: &str = "_remove";
 
 /// A validated child operation in its original submission position.
 #[derive(Debug, PartialEq, Eq)]
-pub enum ChildChange<B> {
+pub enum ChildChange<B, I = Id> {
     Insert(B),
-    Update(Id, B),
-    Delete(Id),
-    Unlink(Id),
+    Update(I, B),
+    Delete(I),
+    Unlink(I),
 }
 
-impl<B> ChildChange<B> {
+impl<B, I: Copy> ChildChange<B, I> {
     /// The child key is assigned by the database for new records.
-    pub fn id(&self) -> Option<Id> {
+    pub fn id(&self) -> Option<I> {
         match self {
             Self::Insert(_) => None,
             Self::Update(id, _) | Self::Delete(id) | Self::Unlink(id) => Some(*id),
@@ -39,9 +43,9 @@ impl<B> ChildChange<B> {
 }
 
 /// One declared association, a child identity and a limit on submitted children.
-pub struct Nested<P: Model, C: Model, K: ForeignKey = Id> {
+pub struct Nested<P: Model, C: Model, K: ForeignKey = Id, I: AssociationKey = Id> {
     relation: HasMany<P, C, K>,
-    key: Column<C, Id>,
+    key: Column<C, I>,
     limit: PageLimit,
     delete: bool,
     unlink: bool,
@@ -49,21 +53,21 @@ pub struct Nested<P: Model, C: Model, K: ForeignKey = Id> {
 
 /// A fully cast parent and ordered child changes. An absent identity means insert.
 #[must_use]
-pub struct NestedChangeset<P: Model, C: Model, A, B, K: ForeignKey = Id> {
-    scope: Nested<P, C, K>,
-    owner: Option<Id>,
+pub struct NestedChangeset<P: Model, C: Model, A, B, K: ForeignKey = Id, I: AssociationKey = Id> {
+    scope: Nested<P, C, K, I>,
+    owner: Option<K::Key>,
     parent: A,
-    children: Vec<ChildChange<B>>,
+    children: Vec<ChildChange<B, I>>,
 }
 
 impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     /// Use a non-null generated child identity, unique within the parent.
     /// Choose a limit for the submitted rows. See [Nested::cast] for the input format.
-    pub fn nested(
+    pub fn nested<I: AssociationKey>(
         self,
-        key: Column<C, Id>,
+        key: Column<C, I>,
         limit: PageLimit,
-    ) -> Result<Nested<P, C, K>, BuildError> {
+    ) -> Result<Nested<P, C, K, I>, BuildError> {
         if key.name == self.foreign_column.name
             || key.field == self.foreign_column.field
             || [
@@ -105,7 +109,7 @@ fn field_errors(mut errors: Vec<FieldError>) -> Vec<FieldError> {
     errors
 }
 
-impl<P: Model, C: Model> Nested<P, C, Option<Id>> {
+impl<P: Model, C: Model, O: AssociationKey, I: AssociationKey> Nested<P, C, Option<O>, I> {
     /// Accept a loaded child ID and `_remove=unlink` to clear the foreign key.
     /// This permission does not enable deletion.
     #[must_use]
@@ -115,7 +119,7 @@ impl<P: Model, C: Model> Nested<P, C, Option<Id>> {
     }
 }
 
-impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
+impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P, C, K, I> {
     /// Accept a loaded child ID and `_remove=delete` to delete that row.
     /// This permission does not enable unlinking.
     #[must_use]
@@ -127,14 +131,14 @@ impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
     fn snapshot(
         &self,
         current: Option<&WithChildren<P, C>>,
-    ) -> Result<(Option<Id>, Vec<Id>), NestedError> {
+    ) -> Result<(Option<K::Key>, Vec<I>), NestedError> {
         let Some(snapshot) = current else {
             return Ok((None, Vec::new()));
         };
         let owner = (self.relation.parent_key)(&snapshot.record);
         let mut allowed = Vec::new();
         for (index, row) in snapshot.children.iter().enumerate() {
-            let link: Option<Id> = (self.relation.child_key)(row).into();
+            let link: Option<K::Key> = (self.relation.child_key)(row).into();
             let id = self
                 .key
                 .original(row)
@@ -157,12 +161,7 @@ impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
         }
     }
 
-    fn existing_id(
-        &self,
-        raw: &[u8],
-        allowed: &[Id],
-        seen: &mut Vec<Id>,
-    ) -> Result<Id, FieldError> {
+    fn existing_id(&self, raw: &[u8], allowed: &[I], seen: &mut Vec<I>) -> Result<I, FieldError> {
         let id = self.key.cast(raw)?;
         if seen.contains(&id) {
             return Err(self.key_error(FieldCode::Conflict));
@@ -176,10 +175,10 @@ impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
 
     fn removal<B>(
         &self,
-        id: Id,
+        id: I,
         action: &[u8],
         pairs: usize,
-    ) -> Result<ChildChange<B>, FieldError> {
+    ) -> Result<ChildChange<B, I>, FieldError> {
         // Only the identity and action may be present. Repeated controls fail too.
         match (pairs, action) {
             (2, b"delete") if self.delete => Ok(ChildChange::Delete(id)),
@@ -212,7 +211,7 @@ impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
         parent: Changeset<A>,
         rows: &[R],
         mut child: impl FnMut(&[(&[u8], &[u8])]) -> Changeset<B>,
-    ) -> Result<NestedChangeset<P, C, A, B, K>, Vec<NestedError>>
+    ) -> NestedCast<NestedChangeset<P, C, A, B, K, I>>
     where
         R: AsRef<[(N, V)]>,
         N: AsRef<[u8]>,
@@ -313,7 +312,7 @@ impl<P: Model, C: Model, K: ForeignKey> Nested<P, C, K> {
     }
 }
 
-impl<P: Model, C: Model, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
+impl<P: Model, C: Model, A, B, K: ForeignKey, I: AssociationKey> NestedChangeset<P, C, A, B, K, I> {
     /// Number of submitted children, excluding omitted records.
     pub fn len(&self) -> usize {
         self.children.len()
@@ -327,7 +326,7 @@ impl<P: Model, C: Model, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
         &self.parent
     }
     /// Inspect every submitted operation in execution order, including removals.
-    pub fn children(&self) -> &[ChildChange<B>] {
+    pub fn children(&self) -> &[ChildChange<B, I>] {
         &self.children
     }
 }
@@ -354,10 +353,10 @@ enum Action<M: Model> {
 pub struct NestedWrite<M: Model>(Action<M>);
 
 impl<M: Entity> NestedWrite<M> {
-    fn new(
-        key: Column<M, Id>,
-        id: Option<Id>,
-        owner: Option<(Column<M, Id>, Id)>,
+    fn new<I: AssociationKey, O: AssociationKey>(
+        key: Column<M, I>,
+        id: Option<I>,
+        owner: Option<(Column<M, O>, O)>,
     ) -> Result<Self, BuildError> {
         let foreign = owner.map(|(column, _)| column.name);
         Ok(Self(match id {
@@ -418,7 +417,9 @@ impl<M: Entity> NestedWrite<M> {
     }
 }
 
-impl<P: Entity, C: Entity, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
+impl<P: Entity, C: Entity, A, B, K: ForeignKey, I: AssociationKey>
+    NestedChangeset<P, C, A, B, K, I>
+{
     /// Commit the parent and submitted children together. The result contains
     /// inserted and updated children in input order. Never retries a failed commit.
     pub fn save<D: Database>(
@@ -443,7 +444,7 @@ impl<P: Entity, C: Entity, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
     ) -> Result<WithChildren<P, C>, NestedWriteError<S::Error>> {
         let relation = self.scope.relation;
         let key = self.scope.key;
-        let record = NestedWrite::new(relation.parent_column, self.owner, None)
+        let record = NestedWrite::new::<K::Key, K::Key>(relation.parent_column, self.owner, None)
             .and_then(|write| parent(write, self.parent))
             .map_err(WriteError::Build)
             .and_then(|write| write.execute(tx))
@@ -487,7 +488,7 @@ impl<P: Entity, C: Entity, A, B, K: ForeignKey> NestedChangeset<P, C, A, B, K> {
             }
             .map_err(|error| NestedWriteError::Child { index, error })?
             .ok_or(NestedWriteError::ChildMismatch { index })?;
-            let link: Option<Id> = (relation.child_key)(&row).into();
+            let link: Option<K::Key> = (relation.child_key)(&row).into();
             let returned = key.original(&row).ok().flatten().copied();
             if link != expected_link || returned.is_none() || (id.is_some() && id != returned) {
                 return Err(NestedWriteError::ChildMismatch { index });

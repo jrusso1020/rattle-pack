@@ -8,7 +8,7 @@ The first vertical slice is a notes application. A new note accepts only a body.
 
 ## Storage contract
 
-1. Model a persisted note as a positive signed 64-bit identity and a body of 1–256 printable ASCII bytes. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
+1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
 2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
 3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. A fresh connection keeps a bad session from affecting later requests.
 4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
@@ -23,7 +23,125 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 - `Book::select(limit)?` creates a query with a checked projection. `query.eq(&Book::author()?, &author_id)?` binds an Id to the mapped column. Each accessor returns a column typed for that specific model. Use `Book::table()?` when composing a lower-level query. The generated names `table`, `select`, `insert`, `update`, `delete`, `edit` and `COLUMNS` are reserved on the record. Use source aliases for columns with those names.
 - `Book::COLUMNS` lists source names in decoder order. Match that order in hand-written SELECT and RETURNING lists. Records check exact row width and values, but same-type swaps in raw SQL can go undetected. Implement `Model` directly for custom decoding.
 
-The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body and version from a table that also has a timestamp. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
+The [offline example](../crates/db/examples/models.rs) exercises these APIs. [Notes](../examples/notes/src/model.rs) reads the ID, body, version and creation time. Its separate `NewNote` input permits only a body. Model declarations never authorize assigning an ID, generate DDL or modify recorded migrations.
+
+### UUID keys and relationships
+
+Use `pack_db::Uuid` for model fields and `pack_db::schema::Uuid` for migrations. This example calls the second type `SqlUuid`. The [book catalog](../crates/db/examples/migrations.rs) imports an edition with a known key and lets PostgreSQL generate a key for another edition. Run it with `scripts/showcase migrations`.
+
+```rust
+pub mod catalog_keys {
+    use pack_db::{associations, model, BuildError, Insert, Uuid};
+    use pack_db::schema::{Change, Column, Table, Uuid as SqlUuid};
+
+    model! { pub struct Edition("editions") { pub id: Uuid } }
+    model! {
+        pub struct BookCopy("book_copies") {
+            pub id: Uuid,
+            pub edition: Option<Uuid> => "edition_id",
+        }
+    }
+    associations! {
+        pub has_many Edition::copies(id: Uuid) => BookCopy::owner(edition?);
+    }
+
+    pub fn tables() -> Vec<Change> {
+        let editions = Table::new("editions")
+            .add("id", SqlUuid::new().generated())
+            .primary_key(&["id"]);
+        let copies = Table::new("book_copies")
+            .add("id", SqlUuid::new().generated())
+            .column(Column::new("edition_id", SqlUuid::new().references("editions", "id")).nullable())
+            .primary_key(&["id"]);
+        vec![Change::CreateTable(editions), Change::CreateTable(copies)]
+    }
+
+    pub fn add_copy(edition: Uuid) -> Result<Insert<BookCopy>, BuildError> {
+        Edition::copies()?.insert_by_key(edition)
+    }
+}
+```
+
+- `Uuid::parse` accepts exactly 36 bytes in the form `00112233-4455-6677-8899-aabbccddeeff`. Uppercase hex works too. Use `Uuid::from_bytes` with a raw 16-byte array. The text parser rejects braces, misplaced or missing hyphens and non-hex digits. It accepts all versions, including the nil UUID. Display and parameter binding use lowercase. This separates the two inputs supported by [Ecto.UUID](https://hexdocs.pm/ecto/Ecto.UUID.html) and uses [PostgreSQL's standard output](https://www.postgresql.org/docs/16/datatype-uuid.html).
+- For assigned keys, use `SqlUuid::new()` and set the value on the insert. For generated keys, add `.generated()` and omit the value. The returned model contains the UUID. [Active Record's PostgreSQL adapter](https://guides.rubyonrails.org/active_record_postgresql.html#uuid-primary-keys) also uses a database default for UUID keys. The default permits explicit values. Enforce write restrictions through the application and database grants.
+- The parent annotation `id: Uuid` sets the key type for both directions. A trailing `?` on the child selects `Option<Uuid>`. The default parent key type is `Id`. Like [Ecto's foreign key configuration](https://hexdocs.pm/ecto/Ecto.Schema.html), this choice must match the field definitions. Keep the database foreign key in the migration. Enforce uniqueness on the foreign key for `has_one`.
+- UUID owners work with direct `has_many`, `has_one` and `belongs_to` reads, nested preloads, joins and scoped writes. An insert by key returns no row when the owner is missing. A loaded parent uses `Edition::copies()?.insert(&edition)?`. [Many-to-many links](#many-to-many-reads) can mix key types. [Nested changesets](#nested-writes-with-uuid-keys) also support either key type. Version counters still use `Id`.
+- To keep numeric relationships and add a public lookup key, follow [Notes](../examples/notes) or [Dispatch](../examples/dispatch). Each adds a unique UUID column to existing data. A UUID conveys no authority to read or change a record. Always apply the caller's access scope. Adding a random default can rewrite existing rows and lock the table. Plan large migrations separately.
+
+### UTC timestamps
+
+Use `Timestamp` for PostgreSQL `timestamptz` and `Option<Timestamp>` for a nullable instant. For example, a job can have a known start and no completion time yet.
+
+```rust
+pub mod jobs {
+    use pack_db::{model, BuildError, Id, Insert, Timestamp};
+
+    model! {
+        pub struct Job("jobs") {
+            pub id: Id,
+            pub started_at: Timestamp,
+            pub finished_at: Option<Timestamp>,
+        }
+    }
+
+    pub fn start(at: Timestamp) -> Result<Insert<Job>, BuildError> {
+        Job::insert()?
+            .set(Job::started_at()?, &at)?
+            .set_null(Job::finished_at()?)
+    }
+
+    pub fn example() {
+        let at = Timestamp::parse(b"2024-03-01 05:44:59.123456+05:45").unwrap();
+        assert_eq!(at.to_string(), "2024-02-29T23:59:59.123456Z");
+        assert_eq!(Timestamp::from_unix_micros(at.unix_micros()), Some(at));
+        let _insert = start(at).unwrap();
+    }
+}
+```
+
+Use the default PostgreSQL ISO `DateStyle`. The parser accepts `YYYY-MM-DD`, a space or `T`, `HH:MM:SS`, an optional one to six fractional digits and a required offset. Use `Z` or signed hours with optional minutes and seconds, up to `±15:59:59`. Both the input and UTC year must be in 0001–9999. Infinity, missing offsets, invalid dates and excess precision fail decoding. Use a different type for local civil time.
+
+Equality, ordering, filters and aggregate comparisons all use the instant. For example, `report.having(Job::finished_at()?.max().gt(&cutoff))?` keeps groups whose latest finish was after the cutoff. Bound parameters and display use UTC with six fractional digits. The original offset is discarded. This follows the precision of [Ecto's UTC microsecond type](https://hexdocs.pm/ecto/Ecto.Schema.html#module-the-datetime-types) and the [Active Record UTC default](https://api.rubyonrails.org/classes/ActiveRecord/Timestamp.html).
+
+For a database clock, declare `Kind::Timestamp { default_now: true }` in a migration and omit the field from the insert. Read the generated value from the returned model. PostgreSQL's [CURRENT_TIMESTAMP](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) is the transaction start time. Multiple writes can share it. [Notes](../examples/notes) preserves `created_at` through edits. [Dispatch](../examples/dispatch) orders events by version and uses `None` for events that predate time recording. The library does not automatically set or refresh timestamps.
+
+### Exact decimals
+
+Use `Decimal` for exact PostgreSQL `numeric` data. The [supplier catalog](../crates/db/examples/upserts.rs) stores rates that differ in the eighteenth decimal place. Run `scripts/showcase upserts` to compare the grouped result with independent SQL.
+
+```rust
+pub mod invoice {
+    use pack_db::{model, validate, BuildError, Decimal, Id, Insert};
+    use pack_db::schema::{Column, Kind};
+
+    pub fn amount_column() -> Column {
+        Column::new("amount", Kind::FixedDecimal { precision: 7, scale: 2 })
+    }
+
+    model! {
+        pub struct Line("invoice_lines") {
+            pub id: Id,
+            #[validate(validate::decimal(7, 2))]
+            pub amount: Decimal,
+            pub discount: Option<Decimal>,
+        }
+    }
+
+    pub fn new_line() -> Result<Insert<Line>, BuildError> {
+        let amount = Line::amount()?;
+        let price = amount.cast(b"149.50").unwrap();
+        assert!(amount.cast(b"149.501").is_err());
+        Line::insert()?.set(amount, &price)?.set_null(Line::discount()?)
+    }
+}
+```
+
+- `Decimal::parse` accepts up to 8,192 bytes of plain decimal text. Use an optional minus sign, digits and an optional point followed by digits. The parser rejects exponents, nonfinite values, spaces and blank input. Use `Option<Decimal>` for SQL NULL. [Ecto.Type](https://hexdocs.pm/ecto/Ecto.Type.html#cast/2) also rejects nonfinite decimals. Like [Active Record decimals](https://api.rubyonrails.org/classes/ActiveModel/Type/Decimal.html), these fields avoid binary floating-point conversion.
+- `validate::decimal(precision, scale)` checks whether the value fits exactly. Precision must be positive and scale cannot exceed it. The rule above allows five whole digits and two fractional digits, so `99999.990` fits and `100000` fails. Extra trailing zeros are harmless. The rule runs on casts, field decoding and assignments.
+- Use `Kind::Decimal` for unconstrained `numeric`. Independent SQL writers can store values outside the decoder's supported range. Use `Kind::FixedDecimal { precision, scale }` for finite `numeric(p, s)` with a check against NaN. The schema accepts precision 1–1,000 and scale 0–precision.
+- Keep the precision and scale in the model rule and migration aligned. [PostgreSQL](https://www.postgresql.org/docs/16/datatype-numeric.html) rounds direct writes to the declared scale before checking for overflow. For example, a direct write of `149.505` into `numeric(7, 2)` stores `149.51`. The matching model rule rejects that input before sending it. A provider writing directly to the table must validate its own input if rounding would be unacceptable.
+- **Equality changed in this preview.** `Decimal` now compares numeric values. Assigning `1.00` over `1.0` leaves the field unchanged. Compare `as_str()` when spelling or scale matters. Display and binding retain the input spelling. After a write, the model reflects the spelling returned by PostgreSQL.
+- Decimal `sum()` and `avg()` use the server's result, including its scale. These calculations can exceed the precision or scale of any individual field. They use the same finite 8,192-byte decoder without the field's input rules. `min()` and `max()` keep the field rules. Use SQL for arithmetic.
 
 ## Grouped filters
 
@@ -64,7 +182,7 @@ while let Some(rows) = db.next_batch(&mut scan)? {
 }
 ```
 
-- Start from an unordered selection. For a single field, use a non-null `Id` that is stable and unique within the scope. A revision number is unique only within its parent. Enforce uniqueness in the database. Equal keys split by a page boundary can skip rows.
+- Start from an unordered selection. For a single field, use a non-null `Id` or `Uuid` that is stable and unique within the scope. A revision number is unique only within its parent. Enforce uniqueness in the database. Equal keys split by a page boundary can skip rows.
 - The continuation is exclusive. Ascending pages use `>` and descending pages use `<`. To resume, rebuild the same selection, including its ownership filters, direction and key. Pass the saved ID as the third argument. Persist it only after successfully processing the entire page. For external effects, make processing safe to repeat if saving the checkpoint fails.
 - Each call reads at most one page. A short page ends the scan. An exact multiple needs one final empty read. Further calls after exhaustion execute no SQL. Dropping the cursor stops the scan. It holds the query and position in memory and requires no open server cursor.
 - Use `db.next_batch` for independent reads. Other transactions can change later results. For a consistent snapshot use `tx.next_batch` inside [Repeatable Read](#transaction-isolation). Keep that transaction short. Resuming on another connection starts a new snapshot.
@@ -102,7 +220,7 @@ pub mod audit {
 }
 ```
 
-- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
+- Use `page_by(keys, order, checkpoint)` for one page or `batches(keys, order, checkpoint)` for the full remaining scan. A composite key accepts two to eight distinct, non-null columns from one model. Generated `Id`, `Uuid`, `Timestamp`, `i64` and `bool` fields work. Text and nullable fields are unsupported. The database order must agree with the order of the decoded values. Use a stable, unique combination and an index matching the filters and ordering.
 - Use `batches_in` to divide a scan into `..split` and `split..`. Only the second worker owns the split. A range like `start..=end` includes both endpoints. Bounds follow the declared traversal order, so a descending field can start at a higher value. A checkpoint always excludes the last processed tuple. Reuse the same scope, range and ordering on restart. Keep authorization filters on the selection.
 - Each endpoint and each continuation costs `2n - 1` filter parameters and comparisons for `n` columns. A two-column range with both endpoints reserves nine of the 15 parameters including the continuation, leaving six for application filters. A batch reserves space even on the first read.
 - Run `scripts/showcase bulk` for [the full audit](../crates/db/examples/bulk.rs). It resumes within the first depot, then checks that two adjacent ranges cover the same 72 records in PostgreSQL order. The example collects IDs to verify the test. A worker can process a page at a time.
@@ -159,11 +277,12 @@ pub mod report {
 | Expression | Output | Empty or all NULL |
 | --- | --- | --- |
 | `column.count()`, `column.count_distinct()` | `u64` counting present values or distinct present values | `0` |
-| `column.min()`, `column.max()` | `Option<T>` for `Id`, `Text` or `i64` | `None` |
+| `column.min()`, `column.max()` | `Option<T>` for `Id`, `Text`, `Timestamp`, `Decimal` or `i64` | `None` |
+| `decimal.sum()`, `decimal.avg()` | `Option<Decimal>` with the server's scale | `None` |
 | `integer.sum()` | `Option<i128>` with checked decoding | `None` |
 | `integer.avg()` | `Option<Decimal>` with the server's text and scale available through `as_str()` | `None` |
 
-[PostgreSQL](https://www.postgresql.org/docs/16/functions-aggregate.html) skips NULL values in these calculations. Text ordering follows database collation. `Decimal` preserves the server's rounded result, including trailing zeros. Its equality compares the representation. For a count including rows with missing values use `db.count` or `db.count_all`.
+[PostgreSQL](https://www.postgresql.org/docs/16/functions-aggregate.html) skips NULL values in these calculations. Text ordering follows database collation. `Decimal` preserves the server's rounded result, including trailing zeros. Use [numeric equality](#exact-decimals) for values and `as_str()` to compare the representation. For a count including rows with missing values use `db.count` or `db.count_all`.
 
 ## Grouped reports
 
@@ -276,7 +395,7 @@ Only `Wildcards` interprets `%` as any sequence and `_` as one character. The bu
 associations! { pub has_many Note::revisions(id) => Revision::owner(note); }
 ```
 
-The arguments are required `Id` fields. The child field `note` maps to `note_id` in PostgreSQL. `Note::revisions()?` describes a `HasMany` relationship. Pass it to `db.children` or `db.children_many` with a bounded query. `Revision::owner()?` supplies the inverse `BelongsTo` for `db.parents`. No accessor opens a connection. Batched reads share a page limit across the result. The migration owns foreign keys and indexes.
+Here both fields are required `Id` values. See [UUID keys and relationships](#uuid-keys-and-relationships) for a UUID owner. The child field `note` maps to `note_id` in PostgreSQL. `Note::revisions()?` describes a `HasMany` relationship. Pass it to `db.children` or `db.children_many` with a bounded query. `Revision::owner()?` supplies the inverse `BelongsTo` for `db.parents`. No accessor opens a connection. Batched reads share a page limit across the result. The migration owns foreign keys and indexes.
 
 ```text
 let create = Note::insert()?.set(Note::body()?, &body)?;
@@ -401,7 +520,45 @@ Pass `None` to create a playlist with new tracks. For updates, authorize the pla
 
 Use `changes.apply(tx, ...)` inside a [transaction plan](#named-transaction-steps) and propagate its error so earlier steps roll back. With `save`, handle begin, failed rollback and uncertain commit separately through `TransactionError`. There is no automatic retry.
 
-### Removing children explicitly
+### Nested writes with UUID keys
+
+The [album editor](../crates/db/examples/nested.rs) saves an album and its credits in the same transaction. Both tables have generated UUID primary keys. The optional `album_id` lets a credit be unlinked without deleting it.
+
+```rust
+pub mod album_credits {
+    use pack_db::{associations, cast, model, BuildError, Nested, NestedCast, NestedChangeset,
+                  PageLimit, Text, Uuid, WithChildren};
+
+    model! { pub struct Album("albums") { pub id: Uuid, pub name: Text(32) } }
+    model! {
+        pub struct Credit("credits") {
+            pub id: Uuid,
+            pub album: Option<Uuid> => "album_id",
+            pub role: Text(32),
+        }
+    }
+    associations! { pub has_many Album::credits(id: Uuid) => Credit::owner(album?); }
+
+    pub type Draft = NestedChangeset<Album, Credit, Text, Text, Option<Uuid>, Uuid>;
+
+    pub fn editor(limit: PageLimit) -> Result<Nested<Album, Credit, Option<Uuid>, Uuid>, BuildError> {
+        Ok(Album::credits()?.nested(Credit::id()?, limit)?.allow_unlink())
+    }
+
+    pub fn edit(scope: Nested<Album, Credit, Option<Uuid>, Uuid>,
+                current: &WithChildren<Album, Credit>, name: &str,
+                rows: &[Vec<(&str, &str)>]) -> NestedCast<Draft> {
+        let parent = cast!(Album { name }, &[("name", name)] => name);
+        scope.cast(Some(current), parent, rows, |fields| cast!(Credit { role }, fields => role))
+    }
+}
+```
+
+The last two type arguments describe the child's foreign key and its own identity, respectively. They default to `Id` and can differ. The child identity must be non-null. In this example `ChildChange<Text, Uuid>::id()` returns an optional UUID. As with the playlist, save the draft with explicit parent and child assignments.
+
+Only load credits the caller may change. A submitted UUID must match a credit in that snapshot. Two spellings of the same UUID count as a duplicate. Updates also match the album in SQL so a credit moved after validation cannot be changed by the old owner. Run `scripts/showcase nested` to verify that a duplicate role rolls back the parent rename and earlier credit edit.
+
+## Removing children explicitly
 
 Both operations are disabled by default. Choose permissions in application code for the authorized collection. A removal row must contain exactly the child identity field and the reserved `_remove` field. It bypasses both the ordinary field validator and the assignment callback. Never use the callback as your authorization check.
 
@@ -484,7 +641,7 @@ Each has-many node has a `record` and a `children` vector. A book with no matchi
 
 - Each has-many query shares one limit across the entire parent page. With a ten-book limit, one member can occupy all ten slots. An empty collection describes this page only. Use [per-parent limits](#per-parent-limits) when each parent needs its own page.
 - Each `has_one` or `has_many` step needs a distinct parent key for every record on that level. Duplicate parent keys or a row with a missing or unrelated foreign key fail the read.
-- PostgreSQL binds all the parent IDs in one `bigint[]` parameter, leaving 14 parameters for that child query's filters. Each query can return up to 64 rows. Put access checks on the root and any independently restricted child selection.
+- PostgreSQL binds all the parent IDs in one `bigint[]` or `uuid[]` parameter, leaving 14 parameters for that child query's filters. Each query can return up to 64 rows. Put access checks on the root and any independently restricted child selection.
 - `db.all` can see a new snapshot for each statement. For a consistent graph use `tx.all` inside [Repeatable Read](#transaction-isolation). A failed association returns `FetchError::Preload` with the depth (first child is 1) and cause. No partially loaded result escapes.
 - Use a [join](#association-joins) for pairs in one statement. Use a preload to preserve the parent page while loading grouped children. Use `children_many` to attach one shared child page to parent records already in memory.
 
@@ -588,7 +745,7 @@ pub fn member_picks<S: pack_db::Session>(tx: &mut S)
 With ten members, this returns at most twenty books and twenty reading-list entries in at most three SELECTs. Members with no matches still have an empty vector. Use `preload` and `preload_per_parent` together when only one level needs its own quota.
 
 - Apply child filters and any leading `order_by` terms before calling `preload_per_parent`. PostgreSQL ranks matching rows within each parent using [ROW_NUMBER](https://www.postgresql.org/docs/16/tutorial-window.html). The [Lending example](../crates/db/examples/lending.rs) sorts by version, then by ID to settle ties.
-- Choose a non-null `Id` unique within the parent. The builder rejects a nullable key, the foreign key itself or a duplicate ordering of that final key with `BuildError::PreloadOrder`. The database schema must enforce uniqueness. The final key counts toward the eight ordering terms.
+- Choose a non-null `Id` or `Uuid` unique within the parent. The builder rejects a nullable key, the foreign key itself or a duplicate ordering of that final key with `BuildError::PreloadOrder`. The database schema must enforce uniqueness. The final key counts toward the eight ordering terms.
 - The actual parent count times the child limit must fit in 64 rows for each relationship. For a limit of two, 32 parents fit. A 33rd causes `PreloadError::TooManyParents { max: 32 }` before the child SELECT, even if some parents have no matches. Reduce the parent page or the per-parent limit. PostgreSQL may examine more rows than it returns.
 - This query requires PostgreSQL. The adapter checks the total result and each group's length. A group over its limit returns `PreloadError::ChildLimitExceeded` with the zero-based parent position. As with shared preloads, child failures carry their depth in `FetchError::Preload`.
 
@@ -865,6 +1022,40 @@ let selected = books.get(member.id);
 Here `order` is a `Select<Reading>`. Filter and order this shared page of links explicitly. The second query fetches each distinct book once. `get` returns borrowed books in first-link order, an empty vector for a member without matches, or None for an unrequested member. `targets()` exposes the distinct rows in target-query order. For the inverse, use `Book::readings()?.through(Reading::member()?)`.
 
 There are at most two SELECTs. Empty parent sets skip both. Empty link results skip the target query. These independent reads do not share a snapshot. Each query has 15 filter bindings available, including its own filters. Limit the number of distinct keys accordingly and allow space for all targets. A missing target, including one removed by a target filter, fails the load. Page limits apply to the entire batch.
+
+### Mixing UUID and integer keys
+
+In [Lending](../crates/db/examples/lending.rs), a shelf has a generated UUID, a book has a numeric ID and a placement links them. Run `scripts/showcase lending` to follow a book onto two shelves. The schema makes `(shelf_id, book_id)` the primary key of the join table. Each column references the matching endpoint.
+
+```rust
+pub mod shelves {
+    use pack_db::{associations, model, BuildError, Id, Through, Uuid};
+
+    model! { pub struct Shelf("shelves") { pub id: Uuid } }
+    model! { pub struct Book("books") { pub id: Id } }
+    model! {
+        pub struct Placement("placements") {
+            pub shelf_id: Uuid,
+            pub book_id: Id,
+            pub featured: bool,
+        }
+    }
+    associations! {
+        pub has_many Shelf::placements(id: Uuid) => Placement::shelf(shelf_id);
+        pub has_many Book::placements(id) => Placement::book(book_id);
+    }
+
+    pub fn books() -> Result<Through<Shelf, Placement, Book, Uuid, Id>, BuildError> {
+        Ok(Shelf::placements()?.through(Placement::book()?))
+    }
+
+    pub fn shelves() -> Result<Through<Book, Placement, Shelf, Id, Uuid>, BuildError> {
+        Ok(Book::placements()?.through(Placement::shelf()?))
+    }
+}
+```
+
+The last two parameters are the owner key and the target key. Both default to `Id`. Pass `books()?.attach_by_keys(shelf_id, book_id)?` to an insert. In the other direction, `shelves()?.replace_by_keys(db, book_id, &shelf_ids)` returns a `ReplaceResult<Error, Uuid>`. Each list in the result contains shelf UUIDs. Links retained by a replacement keep their `featured` flag. Both foreign keys must be required. Choose a single direction for concurrent replacements so all writers lock the same owner.
 
 ## Many-to-many writes
 

@@ -71,6 +71,8 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
+| Generate UUID keys and link child records | `Uuid`, `schema::Uuid`, `associations!` | [Editions and copies](../../docs/database.md#uuid-keys-and-relationships) |
+| Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
@@ -86,6 +88,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
 | Issue, activate or revoke a member’s card | `insert`, `update`, `delete` | [Has-one writes](../../docs/database.md#writing-through-a-has-one-association) |
 | Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
+| Share books across UUID shelves | `through`, `replace_by_keys` | [Mixed keys](../../docs/database.md#mixing-uuid-and-integer-keys) |
 | Add, pin or remove a reading-list entry | `attach`, `update_link`, `detach` | [Many-to-many writes](../../docs/database.md#many-to-many-writes) |
 | Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
@@ -113,7 +116,7 @@ Run `scripts/showcase constraints` to keep a setup booking, undo a rejected pair
 
 Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). Read the [standalone example](examples/transaction.rs) alongside the output. It uses the Notes table created by the harness.
 
-1. Insert a note with a bound value and decode the returned ID.
+1. Insert a note with a bound value and decode its ID and [creation time](../../docs/database.md#utc-timestamps). Bind that instant in a filter and verify the minimum and maximum agree.
 2. Run a typed SELECT through the same session. The transaction sees the new note. A second connection cannot see it.
 3. Return an application error and check the note is absent after rollback.
 4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.

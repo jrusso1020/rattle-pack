@@ -3,7 +3,7 @@
 use super::select::MAX_FILTER_BINDINGS;
 use super::{
     verified, BindValue, BuildError, Column, Conflict, Delete, Dialect, Entity, FetchError, Id,
-    Insert, Model, PageLimit, RawRows, Select, Update,
+    Insert, Model, PageLimit, RawRows, Select, Update, Uuid,
 };
 
 mod replace;
@@ -11,7 +11,8 @@ pub use replace::{LinkChanges, LinkSession, ReplaceError, ReplaceResult};
 
 mod nested;
 pub use nested::{
-    ChildChange, Nested, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
+    ChildChange, Nested, NestedCast, NestedChangeset, NestedError, NestedResult, NestedWrite,
+    NestedWriteError,
 };
 
 const MAX_CHILDREN: usize = 64;
@@ -41,30 +42,72 @@ pub enum PreloadError<E> {
 }
 
 /// Children selected for one requested parent, in the adapter's row order.
-pub struct Loaded<C> {
-    pub parent: Id,
+pub struct Loaded<C, Key = Id> {
+    pub parent: Key,
     pub rows: Vec<C>,
+}
+
+mod sealed {
+    pub trait Key {}
+    impl Key for super::Id {}
+    impl Key for super::Uuid {}
+}
+
+/// Non-null identities whose canonical encoding is safe inside a bound
+/// PostgreSQL array. Only Id and Uuid implement this trait.
+pub trait AssociationKey: sealed::Key + BindValue + Copy + Ord {
+    #[doc(hidden)]
+    const UUID: bool;
+    #[doc(hidden)]
+    type Token;
+    #[doc(hidden)]
+    fn token(self) -> Self::Token;
+    #[doc(hidden)]
+    fn position(self, keys: &[Self::Token]) -> Option<usize>;
+}
+
+impl AssociationKey for Id {
+    const UUID: bool = false;
+    type Token = i64;
+    fn token(self) -> i64 {
+        self.get()
+    }
+    fn position(self, keys: &[i64]) -> Option<usize> {
+        verified::parent_index(keys, self.get())
+    }
+}
+
+impl AssociationKey for Uuid {
+    const UUID: bool = true;
+    type Token = Self;
+    fn token(self) -> Self {
+        self
+    }
+    fn position(self, keys: &[Self]) -> Option<usize> {
+        keys.iter().position(|key| *key == self)
+    }
 }
 
 /// Required foreign keys link to a row index. Optional keys can also be absent.
 /// A present key must resolve to an actual row in either case.
-pub trait ForeignKey: Copy + Into<Option<Id>> {
+pub trait ForeignKey: Copy + Into<Option<Self::Key>> {
+    type Key: AssociationKey;
     type Link;
     /// Convert an already resolved index, or the absence of a foreign key.
     fn link(index: Option<usize>) -> Option<Self::Link>;
 }
 
-impl ForeignKey for Id {
+impl<T: AssociationKey> ForeignKey for T {
+    type Key = T;
     type Link = usize;
-
     fn link(index: Option<usize>) -> Option<Self::Link> {
         index
     }
 }
 
-impl ForeignKey for Option<Id> {
+impl<T: AssociationKey> ForeignKey for Option<T> {
+    type Key = T;
     type Link = Option<usize>;
-
     fn link(index: Option<usize>) -> Option<Self::Link> {
         Some(index)
     }
@@ -72,18 +115,18 @@ impl ForeignKey for Option<Id> {
 
 /// A parent-to-many-children relationship between two row models.
 pub struct HasMany<P: Model, C: Model, K: ForeignKey = Id> {
-    parent_key: fn(&P) -> Id,
+    parent_key: fn(&P) -> K::Key,
     child_key: fn(&C) -> K,
-    parent_column: Column<P, Id>,
-    pub(super) foreign_column: Column<C, Id>,
+    parent_column: Column<P, K::Key>,
+    pub(super) foreign_column: Column<C, K::Key>,
 }
 
 impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
     pub fn new(
-        parent_key: fn(&P) -> Id,
+        parent_key: fn(&P) -> K::Key,
         child_key: fn(&C) -> K,
-        parent_column: Column<P, Id>,
-        foreign_column: Column<C, Id>,
+        parent_column: Column<P, K::Key>,
+        foreign_column: Column<C, K::Key>,
     ) -> Self {
         Self {
             parent_key,
@@ -108,7 +151,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
 
     pub(super) fn preload_key<E, F>(
         &self,
-        id: Id,
+        id: K::Key,
         query: Select<C>,
         execute: F,
     ) -> Result<Vec<C>, PreloadError<E>>
@@ -129,7 +172,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         parents: &[P],
         query: Select<C>,
         execute: F,
-    ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
+    ) -> Result<Vec<Loaded<C, K::Key>>, PreloadError<E>>
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
@@ -147,7 +190,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         query: Select<C>,
         per_parent: bool,
         execute: F,
-    ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
+    ) -> Result<Vec<Loaded<C, K::Key>>, PreloadError<E>>
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
@@ -164,11 +207,11 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
 
     fn preload_keys<E, F>(
         &self,
-        parents: impl ExactSizeIterator<Item = Id>,
+        parents: impl ExactSizeIterator<Item = K::Key>,
         mut query: Select<C>,
         filter: ParentFilter,
         execute: F,
-    ) -> Result<Vec<Loaded<C>>, PreloadError<E>>
+    ) -> Result<Vec<Loaded<C, K::Key>>, PreloadError<E>>
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
@@ -187,11 +230,11 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let mut keys = Vec::with_capacity(parents.len());
         let mut groups = Vec::with_capacity(parents.len());
         for (index, id) in parents.enumerate() {
-            if verified::parent_index(&keys, id.get()).is_some() {
+            if id.position(&keys).is_some() {
                 return Err(PreloadError::DuplicateRequestedParent { index });
             }
             ids.push(id);
-            keys.push(id.get());
+            keys.push(id.token());
             groups.push(Loaded {
                 parent: id,
                 rows: Vec::new(),
@@ -219,7 +262,8 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
             let key = (self.child_key)(&child)
                 .into()
                 .ok_or(PreloadError::UnexpectedChild { row })?;
-            let index = verified::parent_index(&keys, key.get())
+            let index = key
+                .position(&keys)
                 .ok_or(PreloadError::UnexpectedChild { row })?;
             if ranked && groups[index].rows.len() >= usize::from(limit) {
                 return Err(PreloadError::ChildLimitExceeded {
@@ -245,7 +289,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
 
     /// Build an INSERT … SELECT using the declared unique parent key.
     /// When no parent matches, submitting the insert returns Ok(None).
-    pub fn insert_by_key(self, parent: Id) -> Result<Insert<C>, BuildError> {
+    pub fn insert_by_key(self, parent: K::Key) -> Result<Insert<C>, BuildError> {
         let owner = self.foreign_column.name;
         let insert = Insert::new(C::table()?).set_from(
             self.foreign_column,
@@ -260,7 +304,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     /// Choose a child key unique within the parent. The link cannot be reassigned.
     pub fn update_by_key<T: BindValue>(
         self,
-        parent: Id,
+        parent: K::Key,
         key: Column<C, T>,
         value: &T,
     ) -> Result<Update<C>, BuildError> {
@@ -273,7 +317,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     /// A missing child or a different owner yields no row.
     pub fn delete_by_key<T: BindValue>(
         &self,
-        parent: Id,
+        parent: K::Key,
         key: Column<C, T>,
         value: &T,
     ) -> Result<Delete<C>, BuildError> {
@@ -292,7 +336,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasOne<P, C, K> {
     }
 
     /// Insert from a matching parent in one statement. A missing parent yields no row.
-    pub fn insert_by_key(self, parent: Id) -> Result<Insert<C>, BuildError> {
+    pub fn insert_by_key(self, parent: K::Key) -> Result<Insert<C>, BuildError> {
         self.0.insert_by_key(parent)
     }
 
@@ -303,7 +347,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasOne<P, C, K> {
     }
 
     /// Scope the update to the unique foreign key and protect it from reassignment.
-    pub fn update_by_key(self, parent: Id) -> Result<Update<C>, BuildError> {
+    pub fn update_by_key(self, parent: K::Key) -> Result<Update<C>, BuildError> {
         let owner = self.0.foreign_column;
         let name = owner.name;
         Ok(Update::new(C::table()?, owner, &parent)?.protect_keys(name, None))
@@ -316,17 +360,17 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasOne<P, C, K> {
     }
 
     /// Delete the child identified by the unique foreign key. No match yields no row.
-    pub fn delete_by_key(self, parent: Id) -> Result<Delete<C>, BuildError> {
+    pub fn delete_by_key(self, parent: K::Key) -> Result<Delete<C>, BuildError> {
         Delete::new(C::table()?, self.0.foreign_column, &parent)
     }
 }
 
 impl<P: Model, C: Model, K: ForeignKey> HasOne<P, C, K> {
     pub fn new(
-        parent_key: fn(&P) -> Id,
+        parent_key: fn(&P) -> K::Key,
         child_key: fn(&C) -> K,
-        parent_column: Column<P, Id>,
-        foreign_column: Column<C, Id>,
+        parent_column: Column<P, K::Key>,
+        foreign_column: Column<C, K::Key>,
     ) -> Self {
         Self(HasMany::new(
             parent_key,
@@ -389,7 +433,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasOne<P, C, K> {
         )?)
     }
 
-    fn single<E>(groups: Vec<Loaded<C>>) -> Result<Vec<Option<C>>, PreloadError<E>> {
+    fn single<E>(groups: Vec<Loaded<C, K::Key>>) -> Result<Vec<Option<C>>, PreloadError<E>> {
         let mut results = Vec::with_capacity(groups.len());
         for (parent, mut group) in groups.into_iter().enumerate() {
             if group.rows.len() > 1 {
@@ -410,17 +454,17 @@ pub struct LoadedParents<P, Link = usize> {
 /// A child-to-parent relationship between two row models.
 pub struct BelongsTo<C: Model, P: Model, K: ForeignKey = Id> {
     child_key: fn(&C) -> K,
-    parent_key: fn(&P) -> Id,
-    foreign_column: Column<C, Id>,
-    parent_column: Column<P, Id>,
+    parent_key: fn(&P) -> K::Key,
+    foreign_column: Column<C, K::Key>,
+    parent_column: Column<P, K::Key>,
 }
 
 impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
     pub fn new(
         child_key: fn(&C) -> K,
-        parent_key: fn(&P) -> Id,
-        foreign_column: Column<C, Id>,
-        parent_column: Column<P, Id>,
+        parent_key: fn(&P) -> K::Key,
+        foreign_column: Column<C, K::Key>,
+        parent_column: Column<P, K::Key>,
     ) -> Self {
         Self {
             child_key,
@@ -486,7 +530,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
                 child_slots.push(None);
                 continue;
             };
-            let slot = if let Some(existing) = verified::parent_index(&keys, id.get()) {
+            let slot = if let Some(existing) = id.position(&keys) {
                 existing
             } else {
                 if !array && keys.len() == MAX_FILTER_BINDINGS {
@@ -496,7 +540,7 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
                 }
                 let slot = keys.len();
                 ids.push(id);
-                keys.push(id.get());
+                keys.push(id.token());
                 slot
             };
             child_slots.push(Some(slot));
@@ -526,7 +570,8 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
         let mut parent_slots = vec![None; keys.len()];
         for (row, parent) in parents.iter().enumerate() {
             let id = (self.parent_key)(parent);
-            let slot = verified::parent_index(&keys, id.get())
+            let slot = id
+                .position(&keys)
                 .ok_or(PreloadError::UnexpectedParent { row })?;
             if parent_slots[slot].is_some() {
                 return Err(PreloadError::DuplicateReturnedParent { row });
@@ -549,14 +594,19 @@ impl<C: Model, P: Model, K: ForeignKey> BelongsTo<C, P, K> {
 }
 
 /// A many-to-many relationship through an explicit model with two required keys.
-pub struct Through<P: Model, J: Model, T: Model> {
-    links: HasMany<P, J>,
-    targets: BelongsTo<J, T>,
+/// The owner key A and target key B are inferred independently from the two
+/// declarations. Either may be an Id or a Uuid.
+pub struct Through<P: Model, J: Model, T: Model, A: ForeignKey = Id, B: ForeignKey = Id> {
+    links: HasMany<P, J, A>,
+    targets: BelongsTo<J, T, B>,
 }
 
-impl<P: Model, J: Model> HasMany<P, J> {
+impl<P: Model, J: Model, A: ForeignKey<Key = A, Link = usize>> HasMany<P, J, A> {
     /// Follow this relationship through the join model's target association.
-    pub fn through<T: Model>(self, targets: BelongsTo<J, T>) -> Through<P, J, T> {
+    pub fn through<T: Model, B: ForeignKey<Key = B, Link = usize>>(
+        self,
+        targets: BelongsTo<J, T, B>,
+    ) -> Through<P, J, T, A, B> {
         Through {
             links: self,
             targets,
@@ -564,7 +614,7 @@ impl<P: Model, J: Model> HasMany<P, J> {
     }
 }
 
-impl<P: Model, J: Entity, T: Model> Through<P, J, T> {
+impl<P: Model, J: Entity, T: Model, A: AssociationKey, B: AssociationKey> Through<P, J, T, A, B> {
     /// The two columns of the join table's unique key, in traversal order.
     pub fn link_key(&self) -> Result<Conflict<J>, BuildError> {
         Conflict::on(self.links.foreign_column).and(self.targets.foreign_column)
@@ -579,7 +629,7 @@ impl<P: Model, J: Entity, T: Model> Through<P, J, T> {
     }
 
     /// Bind both IDs directly. Use foreign keys to reject absent endpoints.
-    pub fn attach_by_keys(&self, parent: Id, target: Id) -> Result<Insert<J>, BuildError> {
+    pub fn attach_by_keys(&self, parent: A, target: B) -> Result<Insert<J>, BuildError> {
         let left = self.links.foreign_column;
         let right = self.targets.foreign_column;
         Ok(Insert::new(J::table()?)
@@ -597,7 +647,7 @@ impl<P: Model, J: Entity, T: Model> Through<P, J, T> {
     }
 
     /// Require both endpoint keys. No matching link yields no row.
-    pub fn update_link_by_keys(&self, parent: Id, target: Id) -> Result<Update<J>, BuildError> {
+    pub fn update_link_by_keys(&self, parent: A, target: B) -> Result<Update<J>, BuildError> {
         let left = self.links.foreign_column;
         let right = self.targets.foreign_column;
         Ok(Update::new(J::table()?, left, &parent)?
@@ -614,19 +664,19 @@ impl<P: Model, J: Entity, T: Model> Through<P, J, T> {
     }
 
     /// Delete from the join table by both keys. Neither endpoint is deleted.
-    pub fn detach_by_keys(&self, parent: Id, target: Id) -> Result<Delete<J>, BuildError> {
+    pub fn detach_by_keys(&self, parent: A, target: B) -> Result<Delete<J>, BuildError> {
         Delete::new(J::table()?, self.links.foreign_column, &parent)?
             .filter(self.targets.foreign_column, &target)
     }
 }
 
 /// Targets are shared across parents. Indexes remain private and validated.
-pub struct LoadedThrough<T> {
+pub struct LoadedThrough<T, A = Id> {
     targets: Vec<T>,
-    groups: Vec<Loaded<usize>>,
+    groups: Vec<Loaded<usize, A>>,
 }
 
-impl<T> LoadedThrough<T> {
+impl<T, A: AssociationKey> LoadedThrough<T, A> {
     /// Distinct target rows in the target query's order.
     pub fn targets(&self) -> &[T] {
         &self.targets
@@ -634,7 +684,7 @@ impl<T> LoadedThrough<T> {
 
     /// First occurrence of each target in link order for a requested parent.
     /// An empty group is distinct from a parent outside the batch.
-    pub fn get(&self, parent: Id) -> Option<Vec<&T>> {
+    pub fn get(&self, parent: A) -> Option<Vec<&T>> {
         let group = self.groups.iter().find(|g| g.parent == parent)?;
         Some(
             group
@@ -646,7 +696,7 @@ impl<T> LoadedThrough<T> {
     }
 }
 
-impl<P: Model, J: Model, T: Model> Through<P, J, T> {
+impl<P: Model, J: Model, T: Model, A: AssociationKey, B: AssociationKey> Through<P, J, T, A, B> {
     /// At most one bounded query for links and one for distinct targets.
     /// Filter and order the shared link page. Every target must resolve.
     pub fn preload_many<E, F>(
@@ -655,7 +705,7 @@ impl<P: Model, J: Model, T: Model> Through<P, J, T> {
         links: Select<J>,
         targets: Select<T>,
         mut execute: F,
-    ) -> Result<LoadedThrough<T>, PreloadError<E>>
+    ) -> Result<LoadedThrough<T, A>, PreloadError<E>>
     where
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
@@ -688,16 +738,26 @@ impl<P: Model, J: Model, T: Model> Through<P, J, T> {
 /// The two database keys of a declared association, in traversal order.
 /// Constructed only from a has-many, has-one or belongs-to relationship.
 pub struct JoinKeys<L: Model, R: Model> {
-    pub(super) left: Column<L, Id>,
-    pub(super) right: Column<R, Id>,
+    pub(super) left: &'static str,
+    pub(super) right: &'static str,
+    pub(super) uuid: bool,
+    models: std::marker::PhantomData<(L, R)>,
+}
+
+impl<L: Model, R: Model> JoinKeys<L, R> {
+    fn new<K: AssociationKey>(left: Column<L, K>, right: Column<R, K>) -> Self {
+        Self {
+            left: left.name,
+            right: right.name,
+            uuid: K::UUID,
+            models: std::marker::PhantomData,
+        }
+    }
 }
 
 impl<P: Model, C: Model, K: ForeignKey> From<HasMany<P, C, K>> for JoinKeys<P, C> {
     fn from(relation: HasMany<P, C, K>) -> Self {
-        Self {
-            left: relation.parent_column,
-            right: relation.foreign_column,
-        }
+        Self::new(relation.parent_column, relation.foreign_column)
     }
 }
 
@@ -709,9 +769,6 @@ impl<P: Model, C: Model, K: ForeignKey> From<HasOne<P, C, K>> for JoinKeys<P, C>
 
 impl<C: Model, P: Model, K: ForeignKey> From<BelongsTo<C, P, K>> for JoinKeys<C, P> {
     fn from(relation: BelongsTo<C, P, K>) -> Self {
-        Self {
-            left: relation.foreign_column,
-            right: relation.parent_column,
-        }
+        Self::new(relation.foreign_column, relation.parent_column)
     }
 }

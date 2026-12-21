@@ -1,7 +1,10 @@
 //! Complete-set writes for a real join model with a unique pair of foreign keys.
 use super::super::database::{Database, LockingSession, TransactionError};
 use super::super::{Order, WriteError, WriteSession};
-use super::{BuildError, Entity, FetchError, Id, Model, PageLimit, Select, Through, MAX_CHILDREN};
+use super::{
+    AssociationKey, BuildError, Entity, FetchError, Id, Model, PageLimit, Select, Through,
+    MAX_CHILDREN,
+};
 
 /// A transaction that can serialize replacements on the owner row.
 pub trait LinkSession: LockingSession + WriteSession {
@@ -12,10 +15,10 @@ pub trait LinkSession: LockingSession + WriteSession {
 
 /// Target IDs in ascending order within each group.
 #[derive(Debug, PartialEq, Eq)]
-pub struct LinkChanges {
-    pub added: Vec<Id>,
-    pub removed: Vec<Id>,
-    pub retained: Vec<Id>,
+pub struct LinkChanges<B = Id> {
+    pub added: Vec<B>,
+    pub removed: Vec<B>,
+    pub retained: Vec<B>,
 }
 
 /// Failures during a complete-set write. Propagate these out of the transaction.
@@ -42,12 +45,17 @@ impl<E> From<BuildError> for ReplaceError<E> {
 }
 
 /// An atomic replacement distinguishes operation, rollback and commit failures.
-pub type ReplaceResult<E> = Result<LinkChanges, TransactionError<ReplaceError<E>, E>>;
+pub type ReplaceResult<E, B = Id> = Result<LinkChanges<B>, TransactionError<ReplaceError<E>, E>>;
 
-impl<P: Entity, J: Entity, T: Model> Through<P, J, T> {
+impl<P: Entity, J: Entity, T: Model, A: AssociationKey, B: AssociationKey> Through<P, J, T, A, B> {
     /// Replace this owner's entire set. Only keys are read from the supplied
     /// records. New links use database defaults. Retained links are untouched.
-    pub fn replace<D: Database>(&self, db: &D, owner: &P, targets: &[T]) -> ReplaceResult<D::Error>
+    pub fn replace<D: Database>(
+        &self,
+        db: &D,
+        owner: &P,
+        targets: &[T],
+    ) -> ReplaceResult<D::Error, B>
     where
         D::Tx: LinkSession,
         <D::Tx as LockingSession>::Lock: Copy,
@@ -61,9 +69,9 @@ impl<P: Entity, J: Entity, T: Model> Through<P, J, T> {
     pub fn replace_by_keys<D: Database>(
         &self,
         db: &D,
-        owner: Id,
-        targets: &[Id],
-    ) -> ReplaceResult<D::Error>
+        owner: A,
+        targets: &[B],
+    ) -> ReplaceResult<D::Error, B>
     where
         D::Tx: LinkSession,
         <D::Tx as LockingSession>::Lock: Copy,
@@ -78,9 +86,9 @@ impl<P: Entity, J: Entity, T: Model> Through<P, J, T> {
     pub fn replace_in<S: LinkSession>(
         &self,
         tx: &mut S,
-        owner: Id,
-        targets: &[Id],
-    ) -> Result<LinkChanges, ReplaceError<S::Error>>
+        owner: A,
+        targets: &[B],
+    ) -> Result<LinkChanges<B>, ReplaceError<S::Error>>
     where
         S::Lock: Copy,
     {
@@ -130,7 +138,7 @@ impl<P: Entity, J: Entity, T: Model> Through<P, J, T> {
         })
     }
 
-    fn check_pair<E>(&self, row: Option<J>, owner: Id, target: Id) -> Result<(), ReplaceError<E>> {
+    fn check_pair<E>(&self, row: Option<J>, owner: A, target: B) -> Result<(), ReplaceError<E>> {
         match row {
             Some(link)
                 if (self.links.child_key)(&link) == owner
@@ -145,9 +153,9 @@ impl<P: Entity, J: Entity, T: Model> Through<P, J, T> {
     fn lock_links<S: LinkSession>(
         &self,
         tx: &mut S,
-        owner: Id,
+        owner: A,
         lock: S::Lock,
-    ) -> Result<Vec<Id>, ReplaceError<S::Error>>
+    ) -> Result<Vec<B>, ReplaceError<S::Error>>
     where
         S::Lock: Copy,
     {

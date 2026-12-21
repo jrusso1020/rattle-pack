@@ -15,9 +15,29 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] [Per-parent limits](database.md#per-parent-limits) on filtered PostgreSQL has-many preloads. [Lending](../crates/db/examples/lending.rs) compares every ID with a lateral query across unequal groups and a tie. [Budget and ordering tests](../crates/db/src/association_tests.rs).
 - [x] [Nested has-one and belongs-to preloads](database.md#loading-a-borrower-and-card) with optional and required links. [Lending](../crates/db/examples/lending.rs) shares each distinct borrower within one level and detects a duplicate on a full page. [Traversal and failure tests](../crates/db/src/association_tests.rs).
 - [x] [Sibling preloads](database.md#loading-sibling-associations) with separate limits and branch errors. [Lending](../crates/db/examples/lending.rs) loads 64 members, cards and loans in three SELECTs. [Nested branch tests](../crates/db/src/association_tests.rs).
+- [x] Direct UUID associations with required and nullable links, one-to-one and one-to-many declarations, scoped writes, joins and nested preloads. [Editions, copies and covers](../crates/db/examples/migrations.rs) and [negative cases](../crates/db/src/association_tests.rs).
+- [x] [UUIDs on either end of a many-to-many relationship](database.md#mixing-uuid-and-integer-keys). [Lending](../crates/db/examples/lending.rs) exercises mixed keys, shared books, duplicate links, rollback and replacement across 65 UUIDs. [Independent SQL](../scripts/test-lending) checks retained metadata.
+- [x] [Nested changesets with UUIDs](database.md#nested-writes-with-uuid-keys). [Album credits](../crates/db/examples/nested.rs) exercise creation, edit, unlink and rollback. [Ownership tests](../crates/db/src/nested_tests.rs) and [independent SQL](../scripts/test-nested).
 - [ ] Inverse identity across traversal levels. Check repeated paths and avoid duplicate loads or reference cycles.
-- [ ] Composite and alternate keys, schema prefixes, generated fields, timestamps, virtual and embedded records.
-- [ ] PostgreSQL codecs for decimal, date/time, UUID, arrays, JSONB, binary data, enums, ranges and custom types. Verify round trips and precision.
+- [ ] Composite and alternate keys for model identity, associations and scoped writes. Exercise a shared key component across two tenants.
+- [ ] Schema prefixes across reads, writes, migrations and associations. Test identical table names in two schemas.
+- [ ] Generated and read-only fields. Reject assignments and refresh returned values after writes.
+- [ ] Automatic creation and update timestamps. Define clock ownership and check no-op edits, bulk writes and upserts.
+- [ ] Virtual fields and embedded records. Exercise nested validation, NULL and serialization.
+
+### PostgreSQL field types
+- [x] [UTC timestamps](database.md#utc-timestamps) with microsecond precision, explicit offsets and nullable legacy events. [Notes](../scripts/notes), [Dispatch upgrades and SQL checks](../scripts/dispatch) and [model and query tests](../crates/db/src/projection_tests.rs).
+- [x] [Exact decimal fields](database.md#exact-decimals), bound writes, precision and scale validation and aggregates. [Supplier rates](../crates/db/examples/upserts.rs) and [field and calculation tests](../crates/db/src/projection_tests.rs).
+- [x] Fixed-precision numeric migrations with explicit rounding behavior for independent SQL writers. [Schema rendering](../crates/db/src/postgres/schema.rs) and [SQL checks for overflow, NaN and rounding](../scripts/test-upserts).
+- [x] [UUID fields](database.md#uuid-keys-and-relationships), typed bindings, nullable values, canonical output and malformed input. [Model tests](../crates/db/src/projection_tests.rs), [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch).
+- [x] Assigned and generated UUID primary keys with typed foreign keys, ordered scans and duplicate handling. [Book migrations](../crates/db/examples/migrations.rs) and [PostgreSQL checks](../scripts/test-migrations).
+- [ ] Date, time and local timestamp fields. Keep civil values independent of the session time zone.
+- [ ] Arrays with element types, empty arrays, NULL elements, escaping and bounds.
+- [ ] JSONB with typed input, round trips, query operators and distinct SQL and JSON nulls.
+- [ ] Binary fields including zero bytes, empty data and payload limits.
+- [ ] Enums with mapped labels and failure on unknown database values.
+- [ ] Ranges with inclusive, exclusive, empty and unbounded endpoints.
+- [ ] Custom types with shared casting, binding, decoding and comparison rules.
 
 ### Writes and validation
 - [x] Typed single-row inserts and scoped updates with bound values, NULL, defaults and model-ordered RETURNING. [Standalone consumer](../crates/db/examples/migrations.rs) and [independent SQL checks](../scripts/test-migrations).

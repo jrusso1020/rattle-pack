@@ -1,5 +1,5 @@
 //! Typed SELECT lists. Only the closed set of expressions below can emit SQL.
-use super::super::{fetch_decoded, CastValue};
+use super::super::{fetch_decoded, CastValue, Decimal, Timestamp};
 use super::{
     quoted, scalar, BuildError, Column, FetchError, FieldCode, Id, Model, RawRows, Row, RowError,
     Select, Text, MAX_COLUMNS,
@@ -284,36 +284,25 @@ macro_rules! extrema {
 extrema!(Id);
 extrema!(Text);
 extrema!(i64);
+extrema!(Timestamp);
+extrema!(Decimal);
 
-/// The decimal text returned by PostgreSQL AVG(bigint), including its scale.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decimal(String);
-
-impl std::fmt::Display for Decimal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+impl<M: Model> Column<M, Decimal> {
+    // A derived total or average can be wider or more precise than any
+    // single field. Only the decimal decoder applies to these results.
+    fn calculation(mut self, function: &'static [u8]) -> Aggregate<M, Decimal, Option<Decimal>> {
+        self.validate = None;
+        self.aggregate(function)
     }
-}
 
-impl Decimal {
-    pub fn as_str(&self) -> &str {
-        &self.0
+    /// Exact sum of present values, or None for empty input.
+    pub fn sum(self) -> Aggregate<M, Decimal, Option<Decimal>> {
+        self.calculation(b"SUM(")
     }
-    /// Parse a signed decimal with optional fractional digits for an AVG comparison.
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > 8192 {
-            return None;
-        }
-        let text = std::str::from_utf8(bytes).ok()?;
-        let abs = text.strip_prefix('-').unwrap_or(text);
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let (whole, fraction) = abs
-            .split_once('.')
-            .map_or((abs, None), |(w, f)| (w, Some(f)));
-        if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
-            return None;
-        }
-        Some(Self(text.to_owned()))
+
+    /// Mean at the precision returned by the database, or None for empty input.
+    pub fn avg(self) -> Aggregate<M, Decimal, Option<Decimal>> {
+        self.calculation(b"AVG(")
     }
 }
 

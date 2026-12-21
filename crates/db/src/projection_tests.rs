@@ -761,3 +761,397 @@ fn widest_cursor_uses_all_filter_bindings() -> Result<(), BuildError> {
     assert_eq!(session.bindings, values);
     Ok(())
 }
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Event("events") {
+        at: Timestamp => "occurred_at",
+        expires: Option<Timestamp>,
+    }
+}
+
+#[test]
+fn timestamp_decodes_casts_and_binds_the_same_instant() -> Result<(), BuildError> {
+    let at = Timestamp::parse(b"2024-02-29T23:59:59.123456Z").unwrap();
+    let record = Event::from_row(&[val("2024-03-01 05:44:59.123456+05:45"), None]).unwrap();
+    assert_eq!(record, Event { at, expires: None });
+    assert_eq!(Event::at()?.cast(b"2024-02-29 16:59:59.123456-07"), Ok(at));
+    let change = Event::insert()?
+        .set(Event::at()?, &at)?
+        .set_null(Event::expires()?)?
+        .statement()?;
+    assert_eq!(
+        change.bindings(),
+        &[val("2024-02-29T23:59:59.123456Z"), None]
+    );
+    assert_eq!(Param::Timestamp(at).to_bytes(), at.to_string().into_bytes());
+    let rows = vec![vec![val("2024-02-29 23:59:59.123456+00"), None]];
+    let mut tx = reader(rows);
+    let page = Event::select(PageLimit::new(1).unwrap())?;
+    assert_eq!(
+        tx.pluck(page, (Event::at()?, Event::expires()?.optional()))
+            .unwrap(),
+        [(at, None)]
+    );
+    assert_eq!(
+        Event::from_row(&[val("2024-02-29 23:59:59"), None]),
+        Err(RowError::Invalid {
+            column: 0,
+            code: FieldCode::InvalidValue
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn timestamp_extrema_support_bound_group_filters() -> Result<(), BuildError> {
+    let at = Timestamp::from_unix_micros(-1).unwrap();
+    let mut report = Event::select(PageLimit::new(2).unwrap())?.group_by(Event::at()?)?;
+    report.having(Event::expires()?.max().gt(&at))?;
+    let mut tx = reader(vec![vec![
+        val("1969-12-31 15:59:59.999999-08"),
+        val("1970-01-01 00:00:00+00"),
+    ]]);
+    let rows = tx.grouped(report, Event::expires()?.min()).unwrap();
+    assert_eq!(rows, [(at, Timestamp::from_unix_micros(0))]);
+    assert_eq!(tx.bindings, [at.to_bind_bytes(), b"2".to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn timestamp_edits_and_cursors_compare_instants_with_an_id_tiebreaker() -> Result<(), BuildError> {
+    model! {
+        struct Log("logs") {
+            id: Id,
+            at: Timestamp,
+        }
+    }
+    let start = Timestamp::from_unix_micros(-1).unwrap();
+    let first = Log::from_row(&[val("2"), val("1970-01-01 05:29:59.999999+05:30")]).unwrap();
+    let unchanged = first.edit(Log::id()?)?.set(Log::at()?, &start)?;
+    assert!(unchanged.into_update().is_none());
+    let mut scan = Log::select(PageLimit::new(2).unwrap())?.batches(
+        (Log::at()?, Log::id()?),
+        (Order::Asc, Order::Asc),
+        Some((start, first.id)),
+    )?;
+    let mut tx = reader(vec![
+        vec![val("3"), val("1969-12-31 15:59:59.999999-08")],
+        vec![val("1"), val("1970-01-01 00:00:00+00")],
+    ]);
+    let rows = tx.next_batch(&mut scan).unwrap().unwrap();
+    assert_eq!(rows[0].at, start);
+    assert_eq!(rows[1].at.unix_micros(), 0);
+    assert_eq!(scan.last_seen(), Some((rows[1].at, rows[1].id)));
+    assert_eq!(tx.bindings[0], start.to_bind_bytes());
+    Ok(())
+}
+
+#[test]
+fn timestamp_normalizes_offsets_and_negative_epoch_fractions() {
+    for (raw, expected) in [
+        (
+            "1969-12-31 23:59:59.999999+00",
+            "1969-12-31T23:59:59.999999Z",
+        ),
+        ("2000-03-01T00:00:00.1+01:30", "2000-02-29T22:30:00.100000Z"),
+        (
+            "1900-03-01 00:00:00+00:00:01",
+            "1900-02-28T23:59:59.000000Z",
+        ),
+        ("1999-12-31 23:30:00-01", "2000-01-01T00:30:00.000000Z"),
+        ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00.000000Z"),
+        ("9999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999Z"),
+    ] {
+        let at = Timestamp::parse(raw.as_bytes()).unwrap();
+        assert_eq!(at.to_string(), expected);
+        assert_eq!(Timestamp::from_unix_micros(at.unix_micros()), Some(at));
+        assert_eq!(Timestamp::parse(expected.as_bytes()), Some(at));
+    }
+    assert_eq!(
+        Timestamp::from_unix_micros(-1).unwrap().to_string(),
+        "1969-12-31T23:59:59.999999Z"
+    );
+    assert_eq!(
+        Timestamp::parse(b"1970-01-01T00:00:00Z")
+            .unwrap()
+            .unix_micros(),
+        0
+    );
+    assert!(Timestamp::from_unix_micros(i64::MIN).is_none());
+    assert!(Timestamp::from_unix_micros(i64::MAX).is_none());
+}
+
+#[test]
+fn timestamp_rejects_lossy_or_ambiguous_inputs() {
+    for bad in [
+        "",
+        "infinity",
+        "0000-01-01T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2024-04-31T00:00:00Z",
+        "2024-00-01T00:00:00Z",
+        "2024-01-00T00:00:00Z",
+        "0001-01-01T00:00:00+01",
+        "9999-12-31T23:00:00-01",
+        "2000-01-01T24:00:00Z",
+        "2000-01-01T23:59:60Z",
+        "2000-01-01T00:00:00",
+        "2000-01-01T00:00:00.1234567Z",
+        "2000-01-01T00:00:00.Z",
+        "2000-01-01T00:00:00Zx",
+        "2000-01-01T00:00:00+16",
+        "2000-01-01T00:00:00+02:60",
+        "2000-01-01T00:00:00-01:00:60",
+        "2000-01-01T00:00:00+0a",
+    ] {
+        assert_eq!(Timestamp::parse(bad.as_bytes()), None, "{bad}");
+    }
+}
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Rate("rates") {
+        id: Id,
+        #[validate(validate::decimal(5, 2))]
+        amount: Decimal,
+        rebate: Option<Decimal>,
+    }
+}
+
+#[test]
+fn decimal_fields_preserve_scale_and_compare_by_value() -> Result<(), BuildError> {
+    let rate = Rate::from_row(&[val("1"), val("1.00"), None]).unwrap();
+    let same = Rate::amount()?.cast(b"0001.0").unwrap();
+    assert_eq!(same, rate.amount);
+    assert_eq!(rate.amount.as_str(), "1.00");
+    assert_eq!(Param::Decimal(&same).to_bytes(), b"0001.0");
+    let no_op = rate.edit(Rate::id()?)?.set(Rate::amount()?, &same)?;
+    assert!(no_op.into_update().is_none());
+    let amount = Decimal::parse(b"-999.9900").unwrap();
+    let write = Rate::insert()?
+        .set(Rate::amount()?, &amount)?
+        .set_null(Rate::rebate()?)?
+        .statement()?;
+    assert_eq!(write.bindings(), &[val("-999.9900"), None]);
+    assert_eq!(Decimal::parse(b"-000.000"), Decimal::parse(b"0"));
+    assert_ne!(Decimal::parse(b"-1"), Decimal::parse(b"1"));
+    assert_ne!(Decimal::parse(b"0.01"), Decimal::parse(b"0.1"));
+    assert_ne!(
+        Decimal::parse(b"0.0000000000000000001"),
+        Decimal::parse(b"0")
+    );
+    assert_eq!(
+        Decimal::parse(b"9007199254740993.000"),
+        Decimal::parse(b"9007199254740993")
+    );
+    assert_ne!(
+        Decimal::parse(b"9007199254740993"),
+        Decimal::parse(b"9007199254740992")
+    );
+    Ok(())
+}
+
+#[test]
+fn decimal_limits_reject_rounding_overflow_and_nonfinite_values() -> Result<(), BuildError> {
+    for bad in [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "0.",
+        ".1",
+        "0.0.1",
+        " 1",
+        "1e2",
+        "1.001",
+        "-1000.00",
+    ] {
+        assert!(Rate::amount()?.cast(bad.as_bytes()).is_err(), "{bad}");
+        assert!(matches!(
+            Rate::from_row(&[val("1"), val(bad), None]),
+            Err(RowError::Invalid { column: 1, .. })
+        ));
+    }
+    let cent = Decimal::parse(b"0.01000").unwrap();
+    assert!(validate::decimal(2, 2)(&cent).is_ok());
+    assert!(validate::decimal(2, 3)(&cent).is_err());
+    assert!(validate::decimal(0, 0)(&cent).is_err());
+    assert!(validate::decimal(2, 0)(&cent).is_err());
+    let extra = Decimal::parse(b"1.001").unwrap();
+    assert!(Rate::insert()?.set(Rate::amount()?, &extra).is_err());
+    assert!(Rate::from_row(&[val("1"), val("1"), val("NaN")]).is_err());
+    assert!(Decimal::parse(&[b'1'; 8192]).is_some());
+    Ok(())
+}
+
+#[test]
+fn decimal_projections_preserve_nulls_and_reject_invalid_database_values() -> Result<(), BuildError>
+{
+    let page = || Rate::select(PageLimit::new(2).unwrap());
+    let mut tx = reader(vec![
+        vec![val("1.00"), None],
+        vec![val("0.00"), val("-0.0020001")],
+    ]);
+    let rows = tx
+        .pluck(page()?, (Rate::amount()?, Rate::rebate()?.optional()))
+        .unwrap();
+    assert_eq!(rows[0].0.as_str(), "1.00");
+    assert!(rows[0].1.is_none());
+    assert_eq!(rows[1].1.as_ref().unwrap().as_str(), "-0.0020001");
+    for bad in [
+        val("Infinity"),
+        val("0.001"),
+        None,
+        Some(vec![0xff]),
+        Some(vec![b'0'; 8193]),
+    ] {
+        let mut tx = reader(vec![vec![bad]]);
+        assert!(tx.pluck(page()?, Rate::amount()?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn decimal_aggregates_allow_totals_and_means_outside_input_rule() -> Result<(), BuildError> {
+    let page = || Rate::select(PageLimit::new(2).unwrap());
+    let amount = Rate::amount()?;
+    let mut tx = reader(vec![vec![
+        val("1999.97"),
+        val("999.985"),
+        val("999.98"),
+        val("999.99"),
+    ]]);
+    let values = tx
+        .aggregate_all(
+            page()?,
+            (amount.sum(), amount.avg(), amount.min(), amount.max()),
+        )
+        .unwrap();
+    assert_eq!(
+        values,
+        (
+            Decimal::parse(b"1999.97"),
+            Decimal::parse(b"999.985"),
+            Decimal::parse(b"999.98"),
+            Decimal::parse(b"999.99")
+        )
+    );
+    assert!(reader(vec![vec![val("1000")]])
+        .aggregate_all(page()?, amount.max())
+        .is_err());
+    assert!(reader(vec![vec![val("NaN")]])
+        .aggregate_all(page()?, amount.sum())
+        .is_err());
+    let mut empty = reader(vec![vec![None, None]]);
+    assert_eq!(
+        empty
+            .aggregate_all(page()?, (amount.sum(), amount.avg()))
+            .unwrap(),
+        (None, None)
+    );
+    Ok(())
+}
+
+model! {
+    #[derive(Debug, PartialEq, Eq)]
+    struct FileKey("file_keys") {
+        id: Uuid,
+        previous: Option<Uuid>,
+    }
+}
+
+const KEY: &str = "00112233-4455-6677-8899-aabbccddeeff";
+
+#[test]
+fn uuid_separates_binary_and_canonical_text() {
+    let bytes = [
+        0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255,
+    ];
+    let key = Uuid::from_bytes(bytes);
+    assert_eq!(key.as_bytes(), &bytes);
+    assert_eq!(key.to_string(), KEY);
+    assert_eq!(Uuid::parse(KEY.to_uppercase().as_bytes()), Some(key));
+    assert_eq!(Param::Uuid(key).to_bytes(), KEY.as_bytes());
+    assert!(Uuid::parse(&bytes).is_none());
+    assert!(Uuid::parse(b"abcdefghijklmnop").is_none());
+    for value in 0..=255 {
+        let value = Uuid::from_bytes([value; 16]);
+        assert_eq!(Uuid::parse(value.to_string().as_bytes()), Some(value));
+    }
+    for index in 0..36 {
+        let mut broken = KEY.as_bytes().to_vec();
+        broken[index] = if broken[index] == b'-' { b'0' } else { b'-' };
+        assert_eq!(Uuid::parse(&broken), None);
+        broken[index] = 255;
+        assert_eq!(Uuid::parse(&broken), None);
+        assert!(Uuid::parse(&KEY.as_bytes()[..index]).is_none());
+    }
+    for text in [
+        KEY.replace('-', ""),
+        format!("{{{KEY}}}"),
+        format!("{KEY} "),
+        KEY.replace('f', "g"),
+    ] {
+        assert!(Uuid::parse(text.as_bytes()).is_none());
+    }
+}
+
+#[test]
+fn uuid_columns_cast_bind_and_validate_optional_values() -> Result<(), BuildError> {
+    let key = FileKey::id()?.cast(KEY.as_bytes()).unwrap();
+    let stored = FileKey::from_row(&[val(KEY), None]).unwrap();
+    assert_eq!(
+        stored,
+        FileKey {
+            id: key,
+            previous: None
+        }
+    );
+    assert!(FileKey::from_row(&[None, None]).is_err());
+    assert!(FileKey::from_row(&[val(KEY), val("bad")]).is_err());
+    assert!(FileKey::id()?.cast(b"bad").is_err());
+    let insert = FileKey::insert()?
+        .set(FileKey::id()?, &key)?
+        .set_null(FileKey::previous()?)?
+        .statement()?;
+    assert_eq!(insert.bindings(), &[val(KEY), None]);
+    let upper = KEY.to_uppercase();
+    let loaded = FileKey::from_row(&[val(KEY), val(&upper)]).unwrap();
+    let change = loaded
+        .edit(FileKey::id()?)?
+        .set(FileKey::previous()?, &key)?;
+    assert!(change.into_update().is_none());
+    let mut tx = reader(vec![vec![val(KEY), None]]);
+    let mut q = FileKey::select(PageLimit::new(1).unwrap())?;
+    q.eq(&FileKey::id()?, &key)?;
+    assert_eq!(
+        tx.pluck(q, (FileKey::id()?, FileKey::previous()?.optional()))
+            .unwrap(),
+        [(key, None)]
+    );
+    assert_eq!(tx.bindings[0], KEY.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn uuid_batches_order_by_bytes_and_reject_duplicate_keys() -> Result<(), BuildError> {
+    let page = || FileKey::select(PageLimit::new(2).unwrap());
+    let nil = Uuid::from_bytes([0; 16]);
+    let key = Uuid::parse(KEY.as_bytes()).unwrap();
+    let mut batch = page()?.batches(FileKey::id()?, Order::Asc, Some(nil))?;
+    let mut tx = reader(vec![vec![val(KEY), None], vec![val(KEY), None]]);
+    assert!(matches!(
+        tx.next_batch(&mut batch),
+        Err(FetchError::InvalidCursor { row: 1 })
+    ));
+    assert_eq!(batch.last_seen(), Some(nil));
+    let mut tx = reader(vec![vec![val(KEY), None]]);
+    assert_eq!(tx.next_batch(&mut batch).unwrap().unwrap()[0].id, key);
+    assert_eq!(batch.last_seen(), Some(key));
+    assert_eq!(tx.bindings[0], nil.to_bind_bytes());
+    assert!(matches!(
+        page()?.batches(FileKey::previous()?, Order::Asc, None),
+        Err(BuildError::NullableCursor)
+    ));
+    Ok(())
+}

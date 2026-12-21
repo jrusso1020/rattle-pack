@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import socket
 import time
+from uuid import UUID
 
 
 ADDRESS = ("127.0.0.1", 8080)
@@ -194,6 +195,31 @@ def check_healthy():
 
 
 def check_revisions():
+    public = b"/notes/2/public-id"
+    key = call(b"GET", public, 200)
+    parsed = UUID(key.decode("ascii"))
+    assert str(parsed).encode() == key and parsed.version == 4
+    lookup = b"/notes/by-uuid/"
+    assert call(b"GET", lookup + key.upper(), 200) == SECOND_NOTE
+    assert call(b"GET", lookup + call(b"GET", b"/notes/1/public-id", 200), 200) == FIRST_NOTE
+    call(b"GET", lookup + b"00000000-0000-0000-0000-000000000000", 404)
+    call(b"GET", lookup + key.replace(b"-", b""), 404)
+    call(b"GET", b"/notes/999/public-id", 404)
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", lookup + key, close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == len(SECOND_NOTE)
+        expect_closed(reader)
+    created = b"/notes/2/created-at"
+    instant = b"2024-02-29T23:59:59.123456Z"
+    assert call(b"GET", created, 200) == instant
+    call(b"GET", b"/notes/999/created-at", 404)
+    call(b"GET", b"/notes/02/created-at", 404)
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", created, close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == len(instant)
+        expect_closed(reader)
     target = b"/notes/2?version=1"
     body = b"Ada's second draft; $1"
     call(b"PUT", b"/notes/999?version=1", 404, body)
@@ -213,6 +239,9 @@ def check_revisions():
         body = str(version).encode().ljust(256, b"x")
         assert call(b"PUT", target, 200, body) == str(version).encode()
         entries.insert(0, str(version).encode() + b" " + body + b"\n")
+    assert call(b"GET", created, 200) == instant
+    assert call(b"GET", public, 200) == key
+    assert call(b"GET", lookup + key, 200) == body
     expected = b"".join(entries)
     assert call(b"GET", b"/notes/2/revisions", 200) == expected
     with connect() as (sock, reader):

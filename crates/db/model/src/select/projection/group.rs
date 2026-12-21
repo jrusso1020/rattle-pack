@@ -2,7 +2,8 @@
 use super::super::{verified, BindValue, Dialect, Order, Param, PhantomData, MAX_ORDERINGS};
 use super::{
     fetch_decoded, render_list, render_names, Aggregate, Aggregates, BuildError, Decimal,
-    FetchError, Fields, Id, Model, Projection, RawRows, Row, Select, Term, Text, MAX_COLUMNS,
+    FetchError, Fields, Id, Model, Projection, RawRows, Row, Select, Term, Text, Timestamp,
+    MAX_COLUMNS,
 };
 
 /// One pair per group. Either half can be a scalar or tuple.
@@ -52,12 +53,10 @@ comparisons!(u64, u64, |n: &u64| i64::try_from(*n)
     .map(|v| v.to_bind_bytes())
     .unwrap_or_default());
 comparisons!(Option<i128>, i128, |n: &i128| n.to_string().into_bytes());
-comparisons!(Option<Decimal>, Decimal, |d: &Decimal| d
-    .as_str()
-    .as_bytes()
-    .to_vec());
+comparisons!(Option<Decimal>, Decimal, BindValue::to_bind_bytes);
 comparisons!(Option<Id>, Id, BindValue::to_bind_bytes);
 comparisons!(Option<Text>, Text, BindValue::to_bind_bytes);
+comparisons!(Option<Timestamp>, Timestamp, BindValue::to_bind_bytes);
 comparisons!(Option<i64>, i64, BindValue::to_bind_bytes);
 
 /// A filtered selection grouped by typed keys. The limit applies to output groups.

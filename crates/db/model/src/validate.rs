@@ -1,7 +1,19 @@
 //! Rules for present, already parsed values in a `model!` declaration.
 //! Keep application validators deterministic and independent of request state.
-use super::{FieldCode, Text};
+use super::{Decimal, FieldCode, Text};
 use std::ops::RangeInclusive;
+
+/// Require a value that fits the given total and fractional digits exactly.
+/// Insignificant zeros are allowed. Invalid dimensions reject all values.
+pub fn decimal(precision: u16, scale: u16) -> impl Fn(&Decimal) -> Result<(), FieldCode> {
+    move |value| {
+        if value.fits(precision, scale) {
+            Ok(())
+        } else {
+            Err(FieldCode::InvalidValue)
+        }
+    }
+}
 
 /// Match a complete, case-sensitive text value. An empty set rejects all values.
 pub fn inclusion(choices: &'static [&'static str]) -> impl Fn(&Text) -> Result<(), FieldCode> {

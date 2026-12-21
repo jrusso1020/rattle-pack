@@ -7,6 +7,8 @@ The library uses only the Rattle or Rust standard library.
 
 - `Id` accepts positive signed 64-bit identities written in canonical decimal.
   It rejects signs, whitespace, leading zeroes and overflow.
+- [`Uuid`](../../../docs/database.md#uuid-keys-and-relationships) accepts hyphenated UUIDs in either case.
+  Use `Uuid::from_bytes` for 16 raw bytes. Both representations bind as lowercase text.
 - `Text` keeps nonblank printable ASCII exactly as provided, including
   punctuation and leading or trailing spaces. Its byte limit is chosen by
   the caller. Empty, oversized, nonprintable and all-space fields get distinct
@@ -73,7 +75,12 @@ columns and directions for a [composite cursor](../../../docs/database.md#compos
 `batches_in` adds bounds in traversal order. Custom `next_batch` overrides
 now take a `K: CursorKey<M>` parameter alongside the model. Single-ID calls
 can keep `BatchCursor<M>` and infer the key when calling `next_batch`.
-For explicit type arguments, use `next_batch::<M, _>`.
+For explicit type arguments, use `next_batch::<M, _>`. For a UUID scan the
+cursor type is `BatchCursor<M, Column<M, Uuid>>`. Generated field accessors
+infer the type. Hand-written columns without a checkpoint may need an
+explicit type such as `Column::<Ticket, Id>::new("id")` in this preview.
+Custom `ForeignKey` implementations now specify an associated `Key` of
+`Id` or `Uuid`. Each `Loaded<C, Key>` group carries that typed parent key.
 [Counts and existence checks](../../../docs/database.md#counts-and-single-records)
 return one scalar. Only the bounded count needs the limit binding. A query supports up to 64 filter terms, 15 filter bindings
 plus the limit, and eight ordering terms.
@@ -86,17 +93,26 @@ projection allowlist but leaves schema correspondence to application code.
 Column descriptors are copyable. Keep the value returned by `nullable`,
 `validate_with` or `read_with` to use the modified configuration.
 `Row::i64` parses canonical signed decimal text. `Row::boolean` recognizes
-`t/f`, `true/false` and `1/0`.
+`t/f`, `true/false` and `1/0`. `Row::timestamp` decodes an explicit offset
+into a [UTC timestamp](../../../docs/database.md#utc-timestamps) at microsecond
+precision. Declare `Timestamp` or `Option<Timestamp>` in a model.
+`Row::decimal` accepts [exact finite decimals](../../../docs/database.md#exact-decimals).
+The preview `Decimal` type now compares AVG results
+numerically. Compare `as_str()` to include scale in equality checks.
 
 - Declare both directions with `associations!` and the explicit `has_one` or
-  `has_many` keyword. A trailing `?` on the foreign key selects `Option<Id>`.
+  `has_many` keyword. The parent key defaults to `Id`. Use `(id: Uuid)` for a UUID.
+  A trailing `?` on the foreign key selects `Option<Id>` or `Option<Uuid>`.
   [Lending](../examples/lending.rs) exercises all three cardinalities.
 - Build [child writes](../../../docs/database.md#writing-through-a-has-many-association)
   from a declared `has_many`. Use `insert` with a parent or `insert_by_key`
   with its unique ID. Use `update_by_key` or `delete_by_key` to test both keys.
 - Use [nested changesets](../../../docs/database.md#nested-changesets) to cast
   a parent and a bounded collection. A supplied child ID must match a preloaded
-  row under that parent. Omitted children stay untouched.
+  row under that parent. Omitted children stay untouched. The owner and
+  [child identity](../../../docs/database.md#nested-writes-with-uuid-keys)
+  independently accept `Uuid` or `Id`. Use `NestedCast<Draft>` for the validated
+  draft or ordered errors.
   [Unlinking and deletion](../../../docs/database.md#removing-children-explicitly)
   require separate opt-ins. Inspect the submitted operations with `ChildChange`.
 - For a [has-one write](../../../docs/database.md#writing-through-a-has-one-association),
@@ -141,7 +157,10 @@ Column descriptors are copyable. Keep the value returned by `nullable`,
   rejects missing, duplicate or unrelated parent rows. Both batched
   operations skip the adapter for empty inputs. An optional key produces
   an `Option<usize>` per child. NULL consumes no binding or parent row.
-- `HasMany::through` follows a required key on the join record. Its
+- `HasMany::through` follows two required keys on the join record. Each
+  [endpoint](../../../docs/database.md#mixing-uuid-and-integer-keys) can use
+  `Id` or `Uuid`. The owner key determines the argument to `get`. The target
+  key determines the contents of `LinkChanges`.
   `preload_many` performs at most two queries and shares target rows.
   Link order determines the first occurrence of each target within a group.
   With a [join entity](../../../docs/database.md#many-to-many-writes), use

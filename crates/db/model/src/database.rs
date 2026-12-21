@@ -12,10 +12,13 @@ use super::write::{
     Lookup, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
 };
 use super::{
-    Aggregates, BatchCursor, BelongsTo, CursorKey, Dialect, FetchError, Fields, ForeignKey,
-    GroupBy, GroupedRows, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit,
-    Pluck, PreloadError, Projection, Query, RawRows, ReadQuery, Select, Through,
+    Aggregates, AssociationKey, BatchCursor, BelongsTo, CursorKey, Dialect, FetchError, Fields,
+    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, Model,
+    PageLimit, Pluck, PreloadError, Projection, Query, RawRows, ReadQuery, Select, Through,
 };
+
+/// One group per requested owner in input order, including empty groups.
+pub type ChildGroups<C, K> = Vec<Loaded<C, K>>;
 
 fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
     if rows.len() > 1 {
@@ -428,7 +431,7 @@ pub trait Database {
     fn children_by_key<P: Model, C: Model, K: ForeignKey>(
         &self,
         relationship: &HasMany<P, C, K>,
-        key: super::Id,
+        key: K::Key,
         mut query: Select<C>,
     ) -> Result<Vec<C>, PreloadError<Self::Error>> {
         query.with_dialect(self.dialect());
@@ -441,7 +444,7 @@ pub trait Database {
         relationship: &HasMany<P, C, K>,
         parents: &[P],
         mut query: Select<C>,
-    ) -> Result<Vec<Loaded<C>>, PreloadError<Self::Error>> {
+    ) -> Result<ChildGroups<C, K::Key>, PreloadError<Self::Error>> {
         query.with_dialect(self.dialect());
         relationship.preload_many(parents, query, |sql, params, max| {
             self.select(sql, params, max)
@@ -461,13 +464,13 @@ pub trait Database {
     }
 
     /// Follow a typed join model in two bounded reads. Each is a separate SELECT.
-    fn through<P: Model, J: Model, T: Model>(
+    fn through<P: Model, J: Model, T: Model, A: AssociationKey, B: AssociationKey>(
         &self,
-        relationship: &Through<P, J, T>,
+        relationship: &Through<P, J, T, A, B>,
         parents: &[P],
         mut links: Select<J>,
         mut targets: Select<T>,
-    ) -> Result<LoadedThrough<T>, PreloadError<Self::Error>> {
+    ) -> Result<LoadedThrough<T, A>, PreloadError<Self::Error>> {
         links.with_dialect(self.dialect());
         targets.with_dialect(self.dialect());
         relationship.preload_many(parents, links, targets, |sql, params, max| {

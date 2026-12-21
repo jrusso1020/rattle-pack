@@ -28,9 +28,14 @@ fn column(c: &Column) -> String {
         Kind::Text(_) => "text",
         Kind::BigInt(_) => "bigint",
         Kind::Boolean(_) => "boolean",
+        Kind::Decimal | Kind::FixedDecimal { .. } => "numeric",
         Kind::Timestamp { .. } => "timestamptz",
+        Kind::Uuid(_) => "uuid",
     };
     let mut sql = format!("{name} {ty}");
+    if let Kind::FixedDecimal { precision, scale } = c.kind {
+        sql.push_str(&format!("({precision}, {scale})"));
+    }
     if !c.nullable {
         sql.push_str(" NOT NULL");
     }
@@ -66,11 +71,21 @@ fn column(c: &Column) -> String {
                 sql.push_str(&format!(" CHECK ({name} > 0)"));
             }
         }
+        // PostgreSQL allows NaN even in a column with a fixed precision.
+        Kind::FixedDecimal { .. } => sql.push_str(&format!(" CHECK ({name} <> 'NaN'::numeric)")),
         Kind::Boolean(Some(value)) => sql.push_str(if value {
             " DEFAULT TRUE"
         } else {
             " DEFAULT FALSE"
         }),
+        Kind::Uuid(value) => {
+            if value.default_random {
+                sql.push_str(" DEFAULT gen_random_uuid()");
+            }
+            if let Some((table, key)) = value.reference {
+                sql.push_str(&format!(" REFERENCES public.{table}({key})"));
+            }
+        }
         Kind::Timestamp { default_now: true } => sql.push_str(" DEFAULT CURRENT_TIMESTAMP"),
         _ => {}
     }
@@ -139,6 +154,51 @@ mod tests {
     use super::*;
     use pack_model::schema::{Table, Text};
     use pack_model::Migration;
+
+    #[test]
+    fn decimal_columns_preserve_input_scale() {
+        let table = Table::new("rates")
+            .add("rate", Kind::Decimal)
+            .column(Column::new("discount", Kind::Decimal).nullable());
+        let migration =
+            Migration::schema(1, "rates", PostgresSchema, &[Change::CreateTable(table)]).unwrap();
+        assert_eq!(
+            migration.sql(),
+            "CREATE TABLE public.rates (\n    rate numeric NOT NULL,\n    discount numeric\n);\n"
+        );
+    }
+
+    #[test]
+    fn fixed_decimal_bounds_and_nullability_survive_rendering() {
+        let table = Table::new("rates")
+            .add(
+                "fee",
+                Kind::FixedDecimal {
+                    precision: 1,
+                    scale: 0,
+                },
+            )
+            .column(
+                Column::new(
+                    "rate",
+                    Kind::FixedDecimal {
+                        precision: 1000,
+                        scale: 1000,
+                    },
+                )
+                .nullable(),
+            );
+        let migration =
+            Migration::schema(1, "rates", PostgresSchema, &[Change::CreateTable(table)]).unwrap();
+        assert_eq!(
+            migration.sql(),
+            "CREATE TABLE public.rates (
+    fee numeric(1, 0) NOT NULL CHECK (fee <> 'NaN'::numeric),
+    rate numeric(1000, 1000) CHECK (rate <> 'NaN'::numeric)
+);
+"
+        );
+    }
 
     #[test]
     fn literals_and_unique_index_are_deterministic() {

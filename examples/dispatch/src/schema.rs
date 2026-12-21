@@ -1,5 +1,5 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text};
+use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text, Uuid};
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
@@ -42,10 +42,41 @@ fn migrations() -> Result<Vec<Migration>, SchemaError> {
             Change::Sql(GRANTS),
         ],
     )?;
-    Ok(vec![create])
+    // Set the default after adding a nullable column. Version 1 activity has
+    // no recorded instant, so applying this migration must not invent one.
+    let time = Migration::schema(
+        2,
+        "002_activity_time.sql",
+        PostgresSchema,
+        &[
+            Change::AddColumn(
+                "activity",
+                Column::new("occurred_at", Kind::Timestamp { default_now: false }).nullable(),
+            ),
+            Change::Sql("ALTER TABLE public.activity ALTER COLUMN occurred_at SET DEFAULT CURRENT_TIMESTAMP;
+REVOKE INSERT ON public.activity FROM dispatch_app;
+GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;"),
+        ],
+    )?;
+    let identifiers = Migration::schema(
+        3,
+        "003_public_id.sql",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "tickets",
+            Column::new("public_id", Uuid::new().generated()).unique(),
+        )],
+    )?;
+    Ok(vec![create, time, identifiers])
 }
 
-pub fn run(apply: bool) -> u8 {
+pub enum Mode {
+    Status,
+    Apply,
+    Through(usize),
+}
+
+pub fn run(mode: Mode) -> u8 {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let changes = match migrations() {
         Ok(changes) => changes,
@@ -54,10 +85,10 @@ pub fn run(apply: bool) -> u8 {
             return 1;
         }
     };
-    let result = if apply {
-        db.migrate(&changes)
-    } else {
-        db.migration_status(&changes)
+    let result = match mode {
+        Mode::Status => db.migration_status(&changes),
+        Mode::Apply => db.migrate(&changes),
+        Mode::Through(version) => db.migrate_to(&changes, version),
     };
     match result {
         Ok(report) => {

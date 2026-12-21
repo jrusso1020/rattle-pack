@@ -22,6 +22,36 @@ history=$(sql -Atc 'SELECT retired_in, count(*), count(retired_in), sum(cents), 
 [[ $history == $'1|1|1|80|80\n|2|0|175|50' ]]
 oversized=$(sql -Atc 'SELECT 1 FROM prices GROUP BY supplier_id, sku HAVING count(*) > 2')
 [[ -z $oversized ]]
+rates=$(sql -Atc 'SELECT rate, discount FROM supplier_rates ORDER BY rate')
+[[ $rates == $'0.923456789012345678|\n0.923456789012345680|0.0100' ]]
+[[ $(sql -Atc 'SELECT sum(rate) = 1.846913578024691358 AND avg(rate) = 0.923456789012345679 FROM supplier_rates') == t ]]
+# Direct SQL writers get PostgreSQL's scale coercion. The model rejects
+# over-precise input before execution. Leave the example rows intact.
+sql -q <<'SQL'
+BEGIN;
+DO $check$
+DECLARE
+    stored numeric;
+BEGIN
+    INSERT INTO supplier_rates(supplier_id,rate,discount) VALUES (1,0.5,0.01005)
+        RETURNING discount INTO stored;
+    IF stored IS DISTINCT FROM 0.0101 THEN
+        RAISE EXCEPTION 'unexpected discount rounding';
+    END IF;
+    BEGIN
+        INSERT INTO supplier_rates(supplier_id,rate,discount) VALUES (1,0.5,1000);
+        RAISE EXCEPTION 'overflow accepted';
+    EXCEPTION WHEN numeric_value_out_of_range THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO supplier_rates(supplier_id,rate,discount) VALUES (1,0.5,'NaN');
+        RAISE EXCEPTION 'NaN accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $check$;
+ROLLBACK;
+SQL
+echo 'Independent SQL confirmed exact rates, fixed-scale rounding and rejected invalid discounts.'
 # Rank candidates independently of DISTINCT ON.
 best=$(sql -Atc 'SELECT sku, supplier_id, cents FROM (SELECT *, row_number() OVER (PARTITION BY sku ORDER BY cents, id) AS pos FROM prices WHERE retired_in IS NULL) AS ranked WHERE pos = 1 ORDER BY sku LIMIT 2')
 [[ $best == $'bolt|1|125\ngear|3|200' ]]
