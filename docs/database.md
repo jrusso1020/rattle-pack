@@ -20,6 +20,7 @@ Import `model`, `Id`, `Text` and `Model` from [pack_db](../crates/db). The [decl
 - Declare `Book("books")` to use the public schema or `Book("catalog", "books")` for a specific schema. Column names default to field names. [Dispatch](../examples/dispatch/src/store.rs) uses `pub project: Id => "project_id"` to keep its record field independent of the database name.
 - Use `Id` for positive identities, `i64` for signed integers, `bool` for booleans and `Text(128)` for nonblank printable ASCII up to 128 bytes. `Text(5, valid_status)` also calls an application predicate taking `&Text`. Rejection reports the zero-based column and `InvalidValue`.
 - Use [PostgreSQL ranges](#postgresql-ranges) for intervals such as prices, time slots or membership dates.
+- Use [embedded records](#embedded-records-and-virtual-fields) for a typed JSONB object or ordered list. Use virtual fields for temporary per-record state.
 - Use [JSONB documents](#jsonb-documents) for structured objects, lists and scalars with nested queries.
 - Use [PostgreSQL arrays](#postgresql-arrays) for a collection of values of one type, including nullable elements and rectangular grids.
 - Use [mapped enums](#mapped-enums) for a closed set of labels or integer codes. Import a [custom field](#custom-fields) when your domain type has its own validation or storage format.
@@ -258,6 +259,94 @@ Call `db.insert(shipments::receive(&value)?)` to store instructions and `db.all(
 - For tracked edits, numeric scale and object key order do not affect equality. The last duplicate name wins. Array order matters. Numeric input can use exponents. Encoding removes insignificant zeros. The library rejects NUL, malformed escapes, invalid surrogate pairs and nesting beyond 32 containers. Input, encoded text and the total expanded numeric data each have an 8,192-byte budget. Independent database writers must respect these read limits.
 - PostgreSQL [JSONB operators](https://www.postgresql.org/docs/16/functions-json.html) include `contains` and `contained_by` for documents, plus `has_key`, `has_any_key` and `has_all_keys` for top-level keys or string array elements. Key methods return a checked predicate. `path_eq(&["stops", "0", "room"], &Jsonb::integer(7))` compares a nested value in the first stop. Both the path and the value use separate bindings. A missing path never equals JSON null.
 - Declare `PgArray<Jsonb>` with `Kind::Array(ArrayType::Jsonb)` for PostgreSQL `jsonb[]`. To store one JSON array in a `jsonb` column, use `Jsonb::array`. Run `scripts/showcase fields` for [typed route details](../crates/db/examples/fields.rs) and [independent SQL checks](../scripts/test-fields).
+
+### Embedded records and virtual fields
+
+A delivery has one plan. The plan contains an ordered list of stops. Use `embed!` to declare each object and `Embedded<Plan>` for a validated value that can be stored in a `Kind::Jsonb` column. To store a list directly, use `Embedded<Vec<Stop>>`.
+
+```rust
+pub mod route_plans {
+    use pack_db::{embed, model, validate, BuildError, Embedded, Id, Insert};
+
+    embed! {
+        pub struct Stop {
+            pub id: Id,
+            #[validate(validate::range(1..=99))]
+            pub room: i64,
+            pub signed: Option<bool>,
+        }
+    }
+    embed! {
+        pub struct Plan {
+            pub driver: String => "driver_name",
+            pub stops: Vec<Stop>,
+        }
+    }
+    model! {
+        pub struct Delivery("deliveries") {
+            #[generated]
+            pub id: Id,
+            pub plan: Option<Embedded<Plan>>,
+        }
+        virtuals { pub selected: bool = false, }
+    }
+
+    pub fn schedule(plan: &Embedded<Plan>) -> Result<Insert<Delivery>, BuildError> {
+        Delivery::insert()?.set(Delivery::plan()?, plan)
+    }
+}
+```
+
+For request data, use `Delivery::plan()?.cast_embed(bytes)`. An invalid second room reports the path `plan`, `stops`, index `1`, `room` and the rule's error code. The error retains only declared field names and positions. Use `Embedded::<Plan>::parse(bytes)` for a standalone document. Ordinary `cast` and row decoding keep their existing field and column errors.
+
+For typed data, build `let checked = Embedded::new(plan)?`, then call `db.insert(route_plans::schedule(&checked)?)`. To fix errors in place, import `EmbeddedRecord` and call `plan.validate_embed()` before moving it. A field rule receives a reference to the declared type, including the option for an optional member. Use `String` for UTF-8, `Text` for printable nonblank ASCII, or a typed number, boolean, UUID, date or time. Applications can implement `EmbedValue` for additional member types.
+
+- Read the typed record with `value()` and its stored shape with `document()`. A missing optional member and JSON null both load as `None`. The document retains the difference. An explicit replacement writes `None` as JSON null. A present value that would also encode as JSON null, such as `Some(None)`, is rejected. SQL NULL means the entire optional plan is absent. JSON null in place of a plan is invalid.
+- Unknown keys and duplicate declared names fail validation. Duplicate input keys follow PostgreSQL JSONB semantics and keep the last value. The existing 8192-byte and 32-level JSONB limits apply. Use [untyped JSONB](#jsonb-documents) when additional keys must survive schema changes.
+- Use `into_inner()` to take ownership, edit the record, then validate a replacement with `Embedded::new`. Tracked edits compare stored JSONB values. A replacement overwrites the whole document. Use [optimistic locking](#typed-writes-and-associations) to detect concurrent changes. The same JSONB containment, key and path filters work on typed columns.
+- The `virtuals` block follows any `keys` block. Its fields are ordinary instance data. Each read and each returned row initializes them from their declared defaults. They have no query methods and consume no SQL columns.
+
+Run `scripts/showcase fields` for the [route example](../crates/db/examples/fields.rs). It reads an existing document through both models, validates a second stop and checks the stored JSON before rolling the draft back.
+
+### Editing an embedded list by ID
+
+Suppose two dispatchers load the same delivery. One changes a room while the other adds a stop. Use the loaded plan to prepare a patch, then apply it with `set_embed`. PostgreSQL checks the original document and the delivery ID in one update. The second writer can reload the plan and resolve the difference if the first writer has already saved.
+
+```rust
+pub mod route_edits {
+    use super::route_plans::{Delivery, Plan, Stop};
+    use pack_db::{BuildError, EmbedChange, EmbedListError, EmbedPatch, Embedded, Id, Update};
+
+    pub fn reroute(
+        current: &Embedded<Plan>, changed: Stop, cancelled: Id, extra: Stop,
+    ) -> Result<EmbedPatch<'_, Plan>, EmbedListError> {
+        current.edit_list(Plan::stops(), Stop::id(), [
+            EmbedChange::Replace(changed),
+            EmbedChange::Remove(cancelled),
+            EmbedChange::Insert(extra),
+        ])
+    }
+
+    pub fn save(id: Id, patch: &EmbedPatch<'_, Plan>)
+        -> Result<Option<Update<Delivery>>, BuildError>
+    {
+        if !patch.changed() {
+            return Ok(None);
+        }
+        let update = Delivery::update(Delivery::id()?, &id)?;
+        Ok(Some(update.set_embed(Delivery::plan()?, patch)?))
+    }
+}
+```
+
+Call `route_edits::save(delivery.id, &patch)?` to prepare a statement. `None` here means there is no change. For `Some(update)`, call `db.update(update)`. A successful execution returning `None` means the document or row no longer matches the scope. Keep authorization filters on the update. Add a version guard when you must also detect changes that were later reverted.
+
+- Select a required `Id` or `Uuid` member. Use `current.edit_items(Stop::id(), changes)` for a root `Embedded<Vec<Stop>>`. Use `edit_list` for a list field in an object.
+- A replacement supplies the complete item with its existing ID. It keeps its position. Inserts append in submission order. Omitted items and unrelated document fields retain their exact JSONB values. Only `Remove` deletes an item.
+- Repeating an ID, inserting an existing ID or replacing or removing an unknown ID fails. Error indexes refer to the submitted operations. `DuplicateStored` identifies the duplicate in the loaded list. Both member and document validation run before saving.
+- Preview `patch.replacement()` to inspect the result. Passing the patch to `set_embed` keeps the stale-write check. A plain `set` is an unconditional assignment within the supplied row scope.
+
+The [route example](../crates/db/examples/fields.rs) opens two sessions on the same plan. Run `scripts/showcase fields` to check the stale edit and the final stop order against [independent SQL](../scripts/test-fields).
 
 ### PostgreSQL arrays
 
@@ -1302,6 +1391,36 @@ The table shows a single hop. With nesting, a related record carries the next re
 - The root page controls how many books you get. For a single related record, the loader derives its own cap from the number of distinct keys, replacing the related selection's limit. A filter can hide a card and yield `None`. Filtering out a referenced borrower fails the lookup because the book has a non-null key.
 - Enforce a unique foreign key for `has_one`. With fewer than 64 keys, the loader requests an extra row to catch duplicate matches. At 64 keys, PostgreSQL sorts larger groups first so a duplicate cannot hide beyond the result cap. The output retains root order. Ambiguous results fail before any deeper lookup.
 - If you already have records in memory, use the [standalone relationship methods](#one-to-one-and-optional-relationships). Single-column links use individual bindings for up to 15 distinct keys. [Composite links](#reading-composite-associations) use two arrays.
+
+### Reusing a loaded parent
+
+Use `with_inverse()` when a child needs to travel with the owner you just loaded. For example, a flat reading list can keep a link from each volume to its shelf. The [library models](#named-and-composite-keys) identify each shelf by both library and shelf number.
+
+```rust
+pub type LocatedVolume = pack_db::WithParent<library::Volume, std::sync::Arc<library::Shelf>>;
+
+pub fn reading_list<D: pack_db::Database>(db: &D, library_id: pack_db::Id)
+    -> Result<Vec<LocatedVolume>, pack_db::FetchError<D::Error>>
+{
+    use library::{Shelf, Volume};
+    use pack_db::{Order, PageLimit};
+
+    let mut shelves = Shelf::select(PageLimit::new(10).unwrap())?;
+    shelves.eq(&Shelf::library()?, &library_id)?
+        .order_by(&Shelf::number()?, Order::Asc)?;
+    let volumes = Volume::select(PageLimit::new(2).unwrap())?;
+    let query = shelves
+        .preload_per_parent(Shelf::volumes()?, volumes, Volume::number()?, Order::Desc)?
+        .with_inverse();
+    Ok(db.all(query)?.into_iter().flat_map(|row| row.children).collect())
+}
+```
+
+A populated shelf page takes two SELECTs. Each item exposes `item.record.title` and `item.parent.number`. Volumes from one shelf share its `Arc` even after the group is dropped. To keep empty shelves, return the grouped results from `db.all(query)` before flattening. An empty root page takes one SELECT.
+
+- Call `with_inverse()` after the last `has_many` or `has_one` at a level. All such siblings share the same owner. Even a nullable key has a definite owner for every matched child.
+- Opt in separately at each nested level. The link points to the immediate model, which holds no back-reference to the result tree. Separate calls to the database load separate records.
+- To filter or reload the parent, use an explicit `belongs_to` preload. It still issues its own query. A level that includes a `belongs_to` branch cannot use `with_inverse()`.
 
 ### Loading sibling associations
 

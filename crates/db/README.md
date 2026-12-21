@@ -78,6 +78,8 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
+| Validate a document with nested records | `embed!`, `Embedded`, `cast_embed` | [Delivery stops and virtual fields](../../docs/database.md#embedded-records-and-virtual-fields) |
+| Change individual items in a stored list | `edit_list`, `edit_items`, `set_embed` | [Editing by ID](../../docs/database.md#editing-an-embedded-list-by-id) |
 | Store and query JSON documents | `Jsonb`, `Kind::Jsonb`, `path_eq` | [Shipment instructions](../../docs/database.md#jsonb-documents) |
 | Query typed arrays and preserve indexes | `PgArray`, `schema::ArrayType`, `overlaps` | [Array guide](../../docs/database.md#postgresql-arrays) |
 | Map variants to labels or integer codes | `db_enum!`, `LABELS`, `CODES` | [Mapped enums](../../docs/database.md#mapped-enums) |
@@ -110,6 +112,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Read by a pair of owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |
+| Keep the loaded owner on each child | `with_inverse`, `WithParent` | [Reusing a loaded parent](../../docs/database.md#reusing-a-loaded-parent) |
 | Load a member’s card and loans together | `preload`, `WithRelations` | [Sibling associations](../../docs/database.md#loading-sibling-associations) |
 | Resume one collection in a page of parents | `join_per_parent`, `after` | [Resuming one shelf](../../docs/database.md#resuming-one-shelf) |
 | Keep the top matches for each parent | `preload_per_parent` | [Per-parent limits](../../docs/database.md#per-parent-limits) |

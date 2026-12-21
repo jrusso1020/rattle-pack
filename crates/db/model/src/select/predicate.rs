@@ -137,41 +137,53 @@ fn json_keys(keys: &[&str]) -> Result<Vec<u8>, FieldCode> {
     Ok(PgArray::<String>::from_values(values)?.to_bind_bytes())
 }
 
+// Rattle resolves methods by the concrete column type. Share the JSONB
+// operations without extending unrelated column types.
+macro_rules! json_predicates {
+    () => {
+        /// PostgreSQL JSONB containment (@>).
+        pub fn contains(&self, value: &Jsonb) -> Predicate<M> {
+            self.test(Operator::Contains, vec![value.to_bind_bytes()])
+        }
+
+        /// PostgreSQL JSONB reverse containment (<@).
+        pub fn contained_by(&self, value: &Jsonb) -> Predicate<M> {
+            self.test(Operator::ContainedBy, vec![value.to_bind_bytes()])
+        }
+
+        /// Test for a top-level object key or string in an array.
+        pub fn has_key(&self, key: &str) -> Result<Predicate<M>, FieldCode> {
+            super::super::jsonb::check_string(key)?;
+            Ok(self.test(Operator::HasKey, vec![key.as_bytes().to_vec()]))
+        }
+
+        /// True when any supplied key exists at the top level.
+        pub fn has_any_key(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
+            Ok(self.test(Operator::HasAnyKey, vec![json_keys(keys)?]))
+        }
+
+        /// True when all supplied keys exist at the top level.
+        pub fn has_all_keys(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
+            Ok(self.test(Operator::HasAllKeys, vec![json_keys(keys)?]))
+        }
+
+        /// Compare a nested JSONB value. PostgreSQL interprets numeric segments
+        /// inside arrays as zero-based indexes. Missing paths do not equal JSON null.
+        pub fn path_eq(&self, path: &[&str], value: &Jsonb) -> Result<Predicate<M>, FieldCode> {
+            Ok(self.test(
+                Operator::JsonPathEqual,
+                vec![json_keys(path)?, value.to_bind_bytes()],
+            ))
+        }
+    };
+}
+
 impl<M: Model> Column<M, Jsonb> {
-    /// PostgreSQL JSONB containment (@>).
-    pub fn contains(&self, value: &Jsonb) -> Predicate<M> {
-        self.test(Operator::Contains, vec![value.to_bind_bytes()])
-    }
+    json_predicates!();
+}
 
-    /// PostgreSQL JSONB reverse containment (<@).
-    pub fn contained_by(&self, value: &Jsonb) -> Predicate<M> {
-        self.test(Operator::ContainedBy, vec![value.to_bind_bytes()])
-    }
-
-    /// Test for a top-level object key or string in an array.
-    pub fn has_key(&self, key: &str) -> Result<Predicate<M>, FieldCode> {
-        super::super::jsonb::check_string(key)?;
-        Ok(self.test(Operator::HasKey, vec![key.as_bytes().to_vec()]))
-    }
-
-    /// True when any supplied key exists at the top level.
-    pub fn has_any_key(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
-        Ok(self.test(Operator::HasAnyKey, vec![json_keys(keys)?]))
-    }
-
-    /// True when all supplied keys exist at the top level.
-    pub fn has_all_keys(&self, keys: &[&str]) -> Result<Predicate<M>, FieldCode> {
-        Ok(self.test(Operator::HasAllKeys, vec![json_keys(keys)?]))
-    }
-
-    /// Compare a nested JSONB value. PostgreSQL interprets numeric segments
-    /// inside arrays as zero-based indexes. Missing paths do not equal JSON null.
-    pub fn path_eq(&self, path: &[&str], value: &Jsonb) -> Result<Predicate<M>, FieldCode> {
-        Ok(self.test(
-            Operator::JsonPathEqual,
-            vec![json_keys(path)?, value.to_bind_bytes()],
-        ))
-    }
+impl<M: Model, T: super::super::EmbeddedRecord> Column<M, super::super::Embedded<T>> {
+    json_predicates!();
 }
 
 impl<M: Model, T: RangeElement> Column<M, PgRange<T>> {

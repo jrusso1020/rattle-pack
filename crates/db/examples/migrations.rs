@@ -4,7 +4,8 @@ use pack_db::postgres::Error;
 use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
 use pack_db::{
     associations, model, Binary, BuildError, Database, Id, LikePattern, Migration, Order,
-    PageLimit, Postgres, PostgresSchema, Text, TransactionError, Uuid, WriteError, WriteSession,
+    PageLimit, Postgres, PostgresSchema, ReadQuery, Session, Text, TransactionError, Uuid,
+    WriteError, WriteSession,
 };
 
 model! {
@@ -278,10 +279,27 @@ fn exercise_copies(db: &Postgres<'_>, first: &Edition, second: &Edition) -> Resu
         key,
         Order::Asc,
     )?;
-    let pages = db.all(ranked).unwrap();
+    // Reuse the edition for every matching copy, even with a nullable key.
+    let mut tx = db.begin().unwrap();
+    let mut statements = 0;
+    let pages = ranked
+        .with_inverse()
+        .run(tx.dialect(), |sql, params, cap| {
+            statements += 1;
+            tx.select(sql, params, cap)
+        })
+        .unwrap();
+    assert_eq!(statements, 2);
+    assert_eq!(pages.len(), 2);
     for page in pages {
         assert_eq!(page.children.len(), usize::from(page.record.id == first.id));
+        for copy in page.children {
+            assert_eq!(copy.record.edition, Some(page.record.id));
+            assert!(std::sync::Arc::ptr_eq(&page.record, &copy.parent));
+        }
     }
+    tx.rollback().unwrap();
+    println!("Loaded editions and copies with shared owners in two SELECTs.");
     let joined = db
         .all(Cover::select(limit)?.inner_join(Cover::owner()?)?)
         .unwrap();
