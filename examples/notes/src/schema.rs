@@ -74,6 +74,7 @@ GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
 pub enum Mode {
     Status,
     Snapshot,
+    Export,
     Apply,
     Through(usize),
     RevertTo(usize),
@@ -90,6 +91,15 @@ pub fn run(mode: Mode) -> u8 {
     };
     let result = match mode {
         Mode::Status => db.migration_status(&changes),
+        Mode::Export => {
+            return match db.export_schema(&changes) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Schema export failed: {:?}", error);
+                    1
+                }
+            };
+        }
         Mode::Snapshot => {
             return match db.schema_snapshot("public", &changes) {
                 Ok(snapshot) => {

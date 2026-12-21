@@ -28,6 +28,8 @@ On a separate fresh cluster the showcase runs status, applies the full manifest,
 
 The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
 
+The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 4 into an empty cluster. Missing `pack_app` makes the restore roll back. With the role in place, the example checks that notes and revisions are empty, upgrades to version 5 and inserts a note as `pack_app`.
+
 Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
 
 The [custom field](../../docs/database.md#custom-fields) `NoteBody` gives notes and revisions one validation rule for external input, stored rows and projections.

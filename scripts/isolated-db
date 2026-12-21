@@ -40,6 +40,57 @@ migrate_app() {
   echo "Live schema matches $2."
 }
 
+# Round-trip a populated, older schema into a separate empty cluster. The
+# service role is cluster-level state and must be provisioned before restore.
+check_structure_restore() {
+  local binary=$1 role=$2 expected=$3 tool=crates/db/tools/pack-db
+  local dump="$tmp/structure.sql" before="$tmp/before.jsonl"
+  docker exec "$client" /tmp/migrator --schema-snapshot >"$before"
+  docker cp "$binary" "$db:/tmp/exporter"
+  "$tool" --container "$db" dump --app /tmp/exporter --output "$dump"
+  (
+    . scripts/isolated-db
+    start_database
+    restore() {
+      "$tool" --container "$db" load --input "$dump" --database pack --user postgres
+    }
+    reject_restore() {
+      if restore 2>"$tmp/restore-error"; then echo "Unexpected restore success" >&2; exit 1; fi
+      grep -Fq "SQLSTATE $1" "$tmp/restore-error" || { cat "$tmp/restore-error" >&2; exit 1; }
+    }
+    case "$role" in
+      pack_app)
+        # GRANT fails after table creation. The entire restore must roll back.
+        reject_restore 42704
+        [[ $(sql -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace") == 0 ]]
+        sql -q -c 'CREATE ROLE pack_app LOGIN'
+        empty='SELECT NOT EXISTS (SELECT FROM notes) AND NOT EXISTS (SELECT FROM note_revisions)'
+        write="SET ROLE pack_app; INSERT INTO notes(body) VALUES ('Restored') RETURNING id"
+        ;;
+      dispatch_app)
+        sql -q -c 'CREATE ROLE dispatch_app LOGIN'
+        # Even an unrelated table disqualifies the target.
+        sql -q -c 'CREATE TABLE existing AS SELECT 7 AS id'
+        reject_restore PDB01
+        [[ $(sql -Atc 'SELECT id FROM existing') == 7 ]]
+        sql -q -c 'DROP TABLE existing'
+        empty='SELECT NOT EXISTS (SELECT FROM projects) AND NOT EXISTS (SELECT FROM tickets)
+          AND NOT EXISTS (SELECT FROM activity)'
+        write="SET ROLE dispatch_app; INSERT INTO projects(name) VALUES ('Restored') RETURNING id"
+        ;;
+      *) exit 2 ;;
+    esac
+    restore
+    docker cp "$binary" "$client:/tmp/migrator"
+    docker exec "$client" /tmp/migrator --schema-snapshot | cmp - "$before"
+    [[ $(sql -Atc "$empty") == t ]]
+    docker exec "$client" /tmp/migrator --migrate
+    docker exec "$client" /tmp/migrator --schema-snapshot | cmp - "$expected"
+    [[ $(sql -Atq -c "$write") == 1 ]]
+    echo "Restored schema and history without app rows. Upgraded and wrote as $role."
+  )
+}
+
 start_app() {
   app=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/service)
   docker cp "$1" "$app:/tmp/service"

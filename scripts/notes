@@ -38,6 +38,7 @@ notes_binary="$tmp/notes"
   docker exec "$client" /tmp/migrator --revert-to 4
   [[ $(sql -Atc "SELECT to_regclass('public.revisions_by_version') IS NULL
     AND (SELECT max(version) FROM public.pack_migrations) = 4") == t ]]
+  check_structure_restore "$notes_binary" pack_app examples/notes/schema.jsonl
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc "SELECT public_id FROM notes ORDER BY id") == "$keys" ]]
   [[ $(sql -Atc "SELECT to_regclass('public.revisions_by_version') IS NOT NULL") == t ]]
