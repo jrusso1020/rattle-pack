@@ -6,6 +6,8 @@ Six open source libraries for [Anthropic’s Rattle](https://github.com/anthropi
 
 Independent research preview. Use disposable environments and synthetic data. The HTTP subset and trust-only PostgreSQL client are unsuitable for production.
 
+Local documentation pilot: [build and open the HTTP package guide](docs/packages/README.md), including native installation, a runnable app and generated Rust-compat reference.
+
 ## Try one library
 
 With Git and stable Rust installed, run the HTTP example offline after cloning.
