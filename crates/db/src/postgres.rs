@@ -1,12 +1,12 @@
-//! Connect pack_model's portable API to the isolated PostgreSQL client.
+//! PostgreSQL sessions, migration rendering and errors for local development.
 mod migration;
 mod schema;
 pub use schema::PostgresSchema;
 
 use pack_model::database::{Database, Session};
 use pack_model::{Dialect, FetchError, Model, RawRows, Select};
-pub use pack_repo::{Constraint, Error};
-use pack_repo::{LocalRepo, Transaction};
+pub use pack_pg_wire::{Constraint, Error};
+use pack_pg_wire::{LocalRepo, Transaction};
 
 /// Private IPv4 loopback, trust authentication only. No connections are pooled.
 pub struct Postgres<'a>(LocalRepo<'a>);

@@ -1,10 +1,10 @@
 //! A consumer of the public database API. Use a fresh disposable database.
-use pack_model::database::{Database, Session, TransactionError};
-use pack_model::migration::MigrationError;
-use pack_model::schema::{Change, Column as SchemaColumn, Kind, Text as SchemaText};
-use pack_model::{Column, Id, Migration, Model, PageLimit, Row, RowError, Select, Table, Text};
-use pack_postgres::Postgres;
-use pack_postgres::PostgresSchema;
+use pack_db::migration::MigrationError;
+use pack_db::schema::{Change, Column as SchemaColumn, Kind, Text as SchemaText};
+use pack_db::Postgres;
+use pack_db::PostgresSchema;
+use pack_db::{Column, Id, Migration, Model, PageLimit, Row, RowError, Select, Table, Text};
+use pack_db::{Database, Session, TransactionError};
 
 struct Book {
     id: Id,

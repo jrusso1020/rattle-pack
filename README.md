@@ -2,7 +2,7 @@
 
 [![Check](https://github.com/jrusso1020/rattle-pack/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/jrusso1020/rattle-pack/actions/workflows/check.yml) · [Releases](https://github.com/jrusso1020/rattle-pack/releases) · [Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md)
 
-Six open source libraries for [Anthropic’s Rattle](https://github.com/anthropics/rattle) cover HTTP, PostgreSQL, data modeling, property testing, I/O fault injection and streaming frames. Use one package on its own or follow a request through [Dispatch](examples/dispatch), a PostgreSQL-backed issue tracker. Each library depends only on the standard library.
+Open source libraries for [Anthropic’s Rattle](https://github.com/anthropics/rattle). Build an HTTP service with [pack_http](crates/http) and [pack_db](crates/db), test it with seeded inputs and scripted I/O, or follow a request through [Dispatch](examples/dispatch). All libraries build from this repository and the standard library.
 
 Independent research preview. Use disposable environments and synthetic data. The HTTP subset and trust-only PostgreSQL client are unsuitable for production.
 
@@ -42,8 +42,7 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 | Library | What it gives you | Smallest example |
 | --- | --- | --- |
 | [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
-| [pack_model](crates/model) | Typed filters, changesets, row decoding and batched associations | [Load related records](crates/model/examples/associations.rs) |
-| [pack_repo](crates/repo) | Bounded PostgreSQL queries and explicit transactions on isolated loopback | [Bind a text value](crates/repo/examples/parameter.rs) |
+| [pack_db](crates/db) | Typed models, queries, associations, migrations and PostgreSQL transactions | [Define a schema offline](crates/db#try-a-schema) |
 | [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
 | [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
@@ -52,7 +51,7 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 Run `scripts/showcase migrations` to [inspect and apply migrations](docs/database.md#schema-migrations), preserve existing records during an upgrade and recover from failed DDL. [Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same public API.
 
-Use [pack_postgres](adapters/postgres) to connect the model and repository libraries. Start with [a transaction](adapters/postgres/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. The adapter is optional. PostgreSQL is the only implemented driver. [How to add another](docs/database.md#adding-a-driver).
+Add [pack_db](crates/db) as the only database dependency. Start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. PostgreSQL is the first driver. [How to add another](docs/database.md#adding-a-driver).
 
 ## Write a property
 
@@ -103,8 +102,7 @@ Add just the targets you use to your Rattle rule's `deps` alongside `@rattle//li
 "@rattle_pack//crates/iotest:pack_iotest",
 "@rattle_pack//crates/frame:pack_frame",
 "@rattle_pack//crates/http:pack_http",
-"@rattle_pack//crates/model:pack_model",
-"@rattle_pack//crates/repo:pack_repo",
+"@rattle_pack//crates/db:pack_db",
 ```
 
 For Cargo, keep the default `rust-compat` feature enabled and use a path dependency like `pack_check = { path = "../rattle-pack/crates/check" }`. See the [Notes manifest](examples/notes/Cargo.toml) for a consumer combining HTTP and database packages.

@@ -1,0 +1,12 @@
+[package]
+name = "pack_db"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jrusso1020/rattle-pack"
+description = "Typed models, queries, migrations and PostgreSQL transactions for Rattle"
+publish = false
+
+[dependencies]
+pack_model = { path = "model" }
+pack_pg_wire = { path = "pg_wire" }

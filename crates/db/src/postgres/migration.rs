@@ -2,7 +2,7 @@
 use super::{Error, PgTransaction};
 use pack_model::migration::{Applied, MigrationSession};
 use pack_model::{Migration, Row};
-use pack_repo::MAX_ROWS;
+use pack_pg_wire::MAX_ROWS;
 
 const LEDGER: &str = "CREATE TABLE IF NOT EXISTS public.pack_migrations (
     version integer PRIMARY KEY CHECK (version > 0),

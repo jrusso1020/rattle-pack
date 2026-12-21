@@ -11,7 +11,7 @@ case "${CHECKED:-off}" in
   off) ;;
   *) echo 'CHECKED must be take or off.' >&2; exit 2 ;;
 esac
-"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/repo:repo_test //crates/model:model_test //adapters/postgres:postgres_test //examples/dispatch:dispatch_test
+"$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
 "$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
 python3 scripts/test-http-serving.py bazel-bin/crates/http_server/server_loopback
 python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
@@ -43,6 +43,23 @@ rattle_binary(
 )
 BUILD
 "$bazel" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:sample
+
+# The database guide must compile from a separate module with no direct
+# dependency on either of the lower-level crates.
+awk '/^```rust$/{show=1;next} /^```$/{show=0} show' "$pack/crates/db/README.md" > src/main.rs
+cat > BUILD.bazel <<'BUILD'
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "database",
+    crate_edition = "2021",
+    deps = [
+        "@rattle_pack//crates/db:pack_db",
+        "@rattle//library/std",
+    ],
+)
+BUILD
+"$bazel" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:database
 
 # Native quickstart as a fresh consumer of the public library interfaces.
 cp "$pack/examples/http-server/src/main.rs" "$client/src/main.rs"

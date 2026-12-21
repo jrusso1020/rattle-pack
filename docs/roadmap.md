@@ -1,6 +1,6 @@
 # Development priorities
 
-One repository keeps public APIs, examples and proof checks together. All six libraries depend only on the standard library. [Applications](../examples) have their own manifests and build targets.
+One repository keeps public APIs, examples and proof checks together. Leaf crates use only the standard library. [pack_db](../crates/db) combines its model and PostgreSQL wire crates. [Applications](../examples) have their own manifests and build targets.
 
 ## Implemented through v0.5
 
@@ -16,13 +16,13 @@ One repository keeps public APIs, examples and proof checks together. All six li
 
 ## Local development
 
-[Versioned migrations](database.md#schema-migrations) are available in the development checkout for Notes and Dispatch.
+Notes and Dispatch use one database dependency for typed models, [schema definitions and versioned migrations](database.md#schema-migrations).
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and explore typed schema changes over the existing migration API. |
+| P1 | Extend [the data layer](database.md) | Map named constraints to changeset fields and verify the field errors against a live database. |
 | P1 | Test portability | Run the same association and transaction cases with a second real driver, starting with SQLite. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |

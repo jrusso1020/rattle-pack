@@ -2,23 +2,23 @@
 mod model;
 mod schema;
 
-use model::{parse_id, Changeset, Note};
+use model::{NewNote, Note, StorageError};
+use pack_db::{Id, Postgres};
 use pack_http::{encode_response, Request, RequestParser, Status};
 use pack_http_server::{param, Dispatcher, Handler, HandlerFn, Param, Response};
-use pack_repo::{Error, LocalRepo};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-fn route(repo: &LocalRepo<'_>, request: Request) -> Result<(Status, Vec<u8>), Error> {
+fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), StorageError> {
     let path = request.target.as_slice();
     let method = request.method.as_slice();
     if method == b"POST" && path == b"/notes" {
-        let Some(change) = Changeset::cast(request.body) else {
+        let Some(change) = NewNote::cast(&request.body) else {
             return Ok((Status::BadRequest, Vec::new()));
         };
         let saved = Note::create(repo, change)?;
-        return Ok((Status::Created, saved.id.to_string().into_bytes()));
+        return Ok((Status::Created, saved.id.get().to_string().into_bytes()));
     }
     let mut reads = Dispatcher::new();
     assert!(reads.route(b"GET", b"/notes/:id", HandlerFn(read_note)));
@@ -32,17 +32,17 @@ fn route(repo: &LocalRepo<'_>, request: Request) -> Result<(Status, Vec<u8>), Er
 fn read_note(
     _request: &Request,
     params: &[Param],
-    repo: &mut &LocalRepo<'_>,
-) -> Result<Option<Response>, Error> {
-    if let Some(id) = param(params, b"id").and_then(parse_id) {
+    repo: &mut &Postgres<'_>,
+) -> Result<Option<Response>, StorageError> {
+    if let Some(id) = param(params, b"id").and_then(Id::parse) {
         if let Some(note) = Note::find(repo, id)? {
-            return Ok(Some(Response::new(Status::Ok, note.body)));
+            return Ok(Some(Response::new(Status::Ok, note.body.into_bytes())));
         }
     }
     Ok(None)
 }
 
-fn serve(mut stream: TcpStream, repo: &LocalRepo<'_>) -> std::io::Result<()> {
+fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
     let timeout = Duration::from_secs(5);
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -129,7 +129,7 @@ fn run() -> u8 {
 }
 
 fn serve_local() {
-    let repo = LocalRepo::new(5432, "pack", "pack_app").unwrap();
+    let repo = Postgres::new(5432, "pack", "pack_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     println!("Ready on 127.0.0.1:8080");

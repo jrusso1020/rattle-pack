@@ -1,16 +1,16 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
-    name = "pack_postgres",
+    name = "pack_db",
     crate_edition = "2021",
     deps = [
-        "//crates/model:pack_model",
-        "//crates/repo:pack_repo",
+        "//crates/db/model:pack_model",
+        "//crates/db/pg_wire:pack_pg_wire",
         "@rattle//library/std",
     ],
 )
 
 rattle_test(
-    name = "postgres_test",
-    crate = ":pack_postgres",
+    name = "db_test",
+    crate = ":pack_db",
 )

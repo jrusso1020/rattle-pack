@@ -4,7 +4,7 @@ The code targets [anthropics/rattle at 3237c1496](https://github.com/anthropics/
 
 ## Functional coverage
 
-Each package calls functions with AnTT postconditions in its own Rattle module. These statements quantify over inputs satisfying the functions' preconditions. The `#[total]` functions also prove termination without panic under those conditions assuming no thread is starved. Operations that may grow a vector specify their result on normal return.
+Each leaf package calls functions with AnTT postconditions in its own Rattle module. The database entry point composes the model and wire libraries. These statements quantify over inputs satisfying the functions' preconditions. The `#[total]` functions also prove termination without panic under those conditions assuming no thread is starved. Operations that may grow a vector specify their result on normal return.
 
 | Package and source | Functional contract | Behavior checked by examples and tests |
 | --- | --- | --- |
@@ -12,8 +12,8 @@ Each package calls functions with AnTT postconditions in its own Rattle module. 
 | [pack_iotest](../crates/iotest/src/verified.rt) | Exact prefix transfer and remaining bytes. The schedule cursor starts empty and advances by the exact length-major lexicographic successor or exhausts. Replay returns the mapped sequence or rejects an invalid ID. Minimization preserves failure by deletions and rules out each further single deletion. | Script consumption, handling zero progress, recovery after errors, composition with standard I/O helpers |
 | [pack_frame](../crates/frame/src/verified.rt) | Exact length-prefixed encoding. The public decoder loop implements a byte-by-byte specification including output, state, rejection and EOF. Arbitrary finite chunk partitions have the same final state, messages and EOF result as concatenation. | Concrete round trips, transport delivery, interaction with scripted failures |
 | [pack_http](../crates/http/src/verified.rt) | Bounded head scanning, byte conservation, split laws for head and body, consumption, decimal limits, sticky rejection and EOF. The public parser binds the decision to the [request grammar](../crates/http/specs/GrammarHead.antt) on the exact collected bytes. | Malformed request corpus, response encoding, pipelining and independent reference comparison |
-| [pack_model](../crates/model/src/verified.rt) | Canonical positive decimal IDs up to the signed 64-bit maximum, exact text classification and accepted bytes, column access with missing and null results, page limits, row counts, identifiers, placeholder encoding, binding capacity, key lookup and the forward migration count | Typed adapter calls, SQL placeholder order, field errors, model decoding and changesets |
-| [pack_repo](../crates/repo/src/verified.rt) | Bounded message length, exact counted parameter bytes and SQL NULL in Bind and exact one-byte ReadyForQuery state | Protocol transcript tests, row order, error recovery, transaction outcomes and real persistence |
+| [pack_model](../crates/db/model/src/verified.rt) | Canonical positive decimal IDs up to the signed 64-bit maximum, exact text classification and accepted bytes, column access with missing and null results, page limits, row counts, identifiers, placeholder encoding, binding capacity, key lookup and the forward migration count | Typed adapter calls, SQL placeholder order, field errors, model decoding and changesets |
+| [pack_pg_wire](../crates/db/pg_wire/src/verified.rt) | Bounded message length, exact counted parameter bytes and SQL NULL in Bind and exact one-byte ReadyForQuery state | Protocol transcript tests, row order, error recovery, transaction outcomes and real persistence |
 
 ### HTTP and storage boundaries
 
@@ -53,7 +53,7 @@ The hash pins the release file. The publisher supplies the compiler and the prec
 
 Run `scripts/showcase ci` with [Docker prerequisites](../README.md#see-it-work) to include the parameter example, Notes and Dispatch against disposable PostgreSQL. With a compiler already on PATH, `scripts/rattle server /tmp/notes` builds just the service and `scripts/notes /tmp/notes` tests it using Docker. The equivalent commands for Dispatch are `scripts/rattle dispatch /tmp/dispatch` and `scripts/dispatch /tmp/dispatch`.
 
-The [migration contract](../crates/model/src/verified.rt) checks the number of pending steps for a forward target and refusal of backward or out-of-range targets. Rust tests cover schema validation and SQL rendering. The Notes and Dispatch showcases check the installed SQL against the original files. Manifest identity, locks, SQL execution, version history and rollback are tested at runtime. Run `scripts/showcase migrations` for a native consumer against disposable PostgreSQL.
+The [migration contract](../crates/db/model/src/verified.rt) checks the number of pending steps for a forward target and refusal of backward or out-of-range targets. Rust tests cover schema validation and SQL rendering. The Notes and Dispatch showcases check the installed SQL against the original files. Manifest identity, locks, SQL execution, version history and rollback are tested at runtime. Run `scripts/showcase migrations` for a native consumer against disposable PostgreSQL.
 
 ## Negative proof test
 
@@ -102,7 +102,7 @@ The original must prove first. The changed copy must then fail with a single unr
 For development with [Bazel 9.3.1 and upstream's build instructions](https://github.com/anthropics/rattle/blob/main/rattle/README.md), use the complete upstream tree including `antt` and `x86-model`. Set `RATTLE` to the absolute path of its inner `rattle` folder containing `MODULE.bazel`. With a compiler built from source, run from Rattle Pack's root.
 
 ```sh
-bazel test --override_module=rattle="$RATTLE" --test_output=errors //crates/... //adapters/...
+bazel test --override_module=rattle="$RATTLE" --test_output=errors //crates/...
 bazel build --override_module=rattle="$RATTLE" //examples/notes:notes //examples/dispatch:dispatch
 bazel run --override_module=rattle="$RATTLE" //examples/stream-lab:demo
 bazel run --override_module=rattle="$RATTLE" //contracts:accounting
@@ -112,6 +112,6 @@ For the prebuilt route, use a disposable upstream checkout at the stated revisio
 
 ## Fast local loop
 
-With Python 3, stable Rust, rustfmt and Clippy installed, run `scripts/check`. Rattle loads the `.rt` sources directly. The default Cargo feature `rust-compat` selects a checked-in Rust view of each module. Keep this feature enabled for Cargo. After changing any contracted function run `scripts/project` to regenerate the views. The script removes supported contract lines, the proof import and Rattle attributes, then formats the remaining implementation. CI compares each result byte for byte. The Rust binaries themselves carry no Rattle verdict. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. Use `cargo test -p pack_frame` to narrow the run to one package.
+With Python 3, stable Rust, rustfmt and Clippy installed, run `scripts/check`. Rattle loads the `.rt` sources directly. The default Cargo feature `rust-compat` selects a checked-in Rust view of each module. Keep this feature enabled for Cargo. After changing any contracted function run `scripts/project` to regenerate the views. The script removes supported contract lines, the proof import and Rattle attributes, then formats the remaining implementation. CI compares each result byte for byte. The Rust binaries themselves carry no Rattle verdict. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. The check also builds both database guide snippets in a fresh Cargo project with only `pack_db` and runs the offline schema preview. Use `cargo test -p pack_frame` to narrow the run to one package.
 
-For a single command that tests the crates, runs the integrated demo and contract program, and runs the README snippet in a fresh consumer module, use `RATTLE=/absolute/path/to/rattle/rattle scripts/bazel-check`. Set `CHECKED=take` only when using the recorded library evidence. This gate needs network access for Bazel dependencies.
+For a single command that tests the crates, runs the integrated demo and contract program, and runs the root and database README snippets in a fresh consumer module, use `RATTLE=/absolute/path/to/rattle/rattle scripts/bazel-check`. Set `CHECKED=take` only when using the recorded library evidence. This gate needs network access for Bazel dependencies.

@@ -11,7 +11,7 @@ scripts/showcase console
 
 Each command builds the server with proof checking, runs [Dispatch’s migration command](src/schema.rs) against an empty database and starts a Python standard-library client on private loopback. No host ports are published. Use synthetic data. The database disappears when the session ends. The client container has a 15-minute lifetime.
 
-The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
+The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) with two references, a project index and a composite activity key. The [original SQL](src/migrations/001_dispatch.sql) pins the expected history. The command runs through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
 
 ## Try an edit conflict
 
@@ -54,8 +54,8 @@ The first move takes ticket 1 from version 2 to version 3. The repeated edit ret
 ## Trace the write
 
 1. [client.py](client.py) sends a form body such as `version=2&status=done`. [main.rs](src/main.rs) feeds incoming chunks to [pack_http](../../crates/http) and hands one request at a time to the router.
-2. [input.rs](src/input.rs) accepts only the two writable fields. It rejects duplicate keys, invalid escapes, invalid IDs and unknown states. A [pack_model](../../crates/model) changeset carries typed values or field-level errors.
-3. [store.rs](src/store.rs) runs a typed query with separate parameter bindings on a [pack_postgres](../../adapters/postgres) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
+2. [input.rs](src/input.rs) accepts only the two writable fields. It rejects duplicate keys, invalid escapes, invalid IDs and unknown states. A [pack_db](../../crates/db) changeset carries typed values or field-level errors.
+3. [store.rs](src/store.rs) runs a typed query with separate parameter bindings on a [pack_db](../../crates/db) transaction. The SQL update matches the project, ticket, current version and permitted transition together. Only `open → doing → done → open` is allowed.
 4. The application decodes the returned ticket, inserts a matching activity record, verifies the returned fields and commits. A failed operation rolls back. An uncertain commit returns a storage error. Read the current state before deciding whether to retry.
 5. [output.rs](src/output.rs) serializes printable ASCII fields as JSON. The export route wraps each event in a [pack_frame](../../crates/frame) message. The console independently decodes its four-byte big-endian length and prints the history.
 
@@ -81,4 +81,4 @@ Malformed input returns 400. Missing records or mismatched projects return 404. 
 
 The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and thirteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks all 18 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
 
-Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the four packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.
+Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the three packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.

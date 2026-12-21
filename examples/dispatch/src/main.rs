@@ -8,9 +8,9 @@ mod store;
 mod tests;
 
 use output::{list, Json};
+use pack_db::Postgres;
+use pack_db::{FieldError, Id};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
-use pack_model::{FieldError, Id};
-use pack_postgres::Postgres;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;

@@ -1,5 +1,7 @@
 # pack_model
 
+Applications can import these types directly from [pack_db](..). Use this crate alone for driver-independent model and query code.
+
 Validate writable fields, decode raw database rows and describe typed queries.
 The library uses only the Rattle or Rust standard library.
 
@@ -45,7 +47,7 @@ Use `query.is_null(&author)?` for missing authors or `query.is_not_null(&author)
 for present authors, including empty strings. Both require a projected column
 and consume no bindings. A query accepts up to 64 filter terms, including
 association filters. A further term returns `BuildError::TooManyFilters`
-without changing the query. See the [PostgreSQL example](../../adapters/postgres/examples/migrations.rs).
+without changing the query. See the [PostgreSQL example](../examples/migrations.rs).
 
 Append order terms with `order_by`. Use a unique final ordering key for
 repeatable paging. Each SELECT includes a required page limit and supplies it
@@ -84,6 +86,6 @@ adapter and application's responsibility.
 
 ## Connect a driver
 
-The [Database and Session traits](src/database.rs) expose typed reads, explicit associations and transaction callbacks without a driver dependency. The [PostgreSQL adapter](../../adapters/postgres) is a complete example. See [adding another driver](../../docs/database.md#adding-a-driver) for the expected wire representation and tests.
+The [Database and Session traits](src/database.rs) expose typed reads, explicit associations and transaction callbacks without a driver dependency. The [PostgreSQL adapter](../src/postgres.rs) is a complete example. See [adding another driver](../../../docs/database.md#adding-a-driver) for the expected wire representation and tests.
 
-The same Database trait exposes [migration status and forward upgrades](../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering.
+The same Database trait exposes [migration status and forward upgrades](../../../docs/database.md#schema-migrations) when the session implements `MigrationSession`. A driver can implement this capability independently of query rendering.

@@ -1,12 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
-    name = "pack_repo",
+    name = "pack_pg_wire",
     crate_edition = "2021",
     deps = ["@rattle//library/std"],
 )
 
 rattle_test(
-    name = "repo_test",
-    crate = ":pack_repo",
+    name = "pg_wire_test",
+    crate = ":pack_pg_wire",
 )
