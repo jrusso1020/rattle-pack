@@ -87,7 +87,9 @@ for pkg in "$@"; do
   cp -R "$package/src" "$dir/src/pack_$pkg"
   while IFS= read -r -d '' module; do
     [[ ${module##*/} != lib.rs ]] || continue
-    sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' "$module" > "$module.tmp"
+    # In a nested package a declarative macro's $crate points at the staged binary.
+    sed -E -e 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \
+      -e '/^macro_rules! /,/^}/s/\$crate::/$crate::pack_'"$pkg"'::/g' "$module" > "$module.tmp"
     mv "$module.tmp" "$module"
   done < <(find "$dir/src/pack_$pkg" -type f -name '*.rs' -print0)
   sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \

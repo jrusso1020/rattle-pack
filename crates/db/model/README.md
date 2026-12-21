@@ -15,7 +15,9 @@ The library uses only the Rattle or Rust standard library.
   Use a write type that contains just the fields the caller can set.
 - `Row` checks the expected field count. Its getters distinguish a missing
   column, SQL NULL, empty bytes and values that cannot form the requested type.
-  Implement `Model::from_row` for the matching record.
+  Use [model!](../../../docs/database.md#typed-models) to generate the record,
+  decoder and typed columns together. You can also implement `Model::from_row`
+  directly for custom representations.
 - `Query<M>` pairs a fixed statement with ordered bindings, a return model and
   a result cap. The repository executes the statement and enforces that cap.
   `PageLimit` admits 1–64. The caller uses an explicit SQL limit for lists.
@@ -36,7 +38,7 @@ execution and consistency depend on the application and repository adapter.
 
 ## Typed filters and associations
 
-Define a `Table<M>` with a schema, table name and list of selected columns
+The [declaration example](../examples/models.rs) uses generated columns. For manual projections, define a `Table<M>` with a schema, table name and list of selected columns
 in the order expected by `Model::from_row`. Declare `Column<M, T>` values for
 filters and ordering. The type `T` controls which value may be bound to that
 column. For example, `Column::<Ticket, Id>::new("project_id")` takes an `Id`

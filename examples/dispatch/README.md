@@ -11,6 +11,8 @@ scripts/showcase console
 
 Each command builds the server with proof checking, runs [Dispatch’s migration command](src/schema.rs) against an empty database and starts a Python standard-library client on private loopback. No host ports are published. Use synthetic data. The database disappears when the session ends. The client container has a 15-minute lifetime.
 
+The [three model declarations](src/store.rs) define record fields, decoder order and typed columns. Ticket and activity share the status predicate. The project and ticket foreign keys use source aliases in both queries and associations.
+
 The compiled `--migration-status` command lists pending steps. `--migrate` applies the [typed schema](src/schema.rs) with two references, a project index and a composite activity key. The [original SQL](src/migrations/001_dispatch.sql) pins the expected history. The command runs through the [shared database API](../../docs/database.md#schema-migrations). These commands exit before opening a listener. The HTTP service connects as `dispatch_app`.
 
 ## Try an edit conflict

@@ -1,29 +1,20 @@
 //! The application owns its record shape and which fields a caller can set.
-use pack_db::{
-    Column, Database, Id, Model, PageLimit, Param, Postgres, Query, Row, RowError, Select, Session,
-    Table, Text,
-};
+use pack_db::{model, Database, Id, PageLimit, Param, Postgres, Query, Session, Text};
+
+const BODY_LIMIT: u16 = 256;
+
+model! {
+    pub struct Note("notes") {
+        pub id: Id,
+        pub body: Text(BODY_LIMIT),
+    }
+}
 
 pub struct NewNote(Text);
 
 impl NewNote {
     pub fn cast(bytes: &[u8]) -> Option<Self> {
-        Text::parse(bytes, 256).ok().map(Self)
-    }
-}
-
-pub struct Note {
-    pub id: Id,
-    pub body: Text,
-}
-
-impl Model for Note {
-    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
-        let row = Row::new(fields, 2)?;
-        Ok(Self {
-            id: row.id(0)?,
-            body: row.text(1, 256)?,
-        })
+        Text::parse(bytes, BODY_LIMIT).ok().map(Self)
     }
 }
 
@@ -49,9 +40,8 @@ impl Note {
     }
 
     pub fn find(db: &Postgres<'_>, id: Id) -> Result<Option<Self>, StorageError> {
-        let table = Table::new("public", "notes", &["id", "body"]).map_err(|_| StorageError)?;
-        let mut query = Select::<Note>::new(table, PageLimit::new(1).unwrap());
-        let key = Column::new("id").map_err(|_| StorageError)?;
+        let mut query = Self::select(PageLimit::new(1).unwrap()).map_err(|_| StorageError)?;
+        let key = Self::id().map_err(|_| StorageError)?;
         query.eq(&key, &id).map_err(|_| StorageError)?;
         let note = db.optional(query).map_err(|_| StorageError)?;
         if note.as_ref().is_some_and(|row| row.id != id) {
@@ -64,6 +54,7 @@ impl Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pack_db::Model;
 
     #[test]
     fn accepts_only_canonical_positive_identities() {

@@ -1,81 +1,35 @@
 //! The application joins typed models to a particular storage adapter.
 use crate::input::{valid_priority, valid_status, Filters, Move, NewTicket};
-use pack_db::postgres::{PgTransaction, Postgres};
-use pack_db::{BelongsTo, BuildError, Column, HasMany, Order, Select, Table};
-use pack_db::{Database, Session, TransactionError};
-use pack_db::{FieldCode, Id, Model, PageLimit, Param, Query, Row, RowError, Text};
+use pack_db::postgres::PgTransaction;
+use pack_db::{
+    model, BelongsTo, BuildError, Column, Database, HasMany, Id, Model, Order, PageLimit, Param,
+    Postgres, Query, Select, Session, Text, TransactionError,
+};
 
-#[derive(Clone)]
-pub struct Project {
-    pub id: Id,
-    pub name: Text,
-}
-
-pub struct Ticket {
-    pub id: Id,
-    pub project: Id,
-    pub title: Text,
-    pub priority: Text,
-    pub status: Text,
-    pub version: Id,
-}
-
-pub struct Activity {
-    pub ticket: Id,
-    pub version: Id,
-    pub status: Text,
-}
-
-impl Model for Project {
-    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
-        let row = Row::new(fields, 2)?;
-        Ok(Self {
-            id: row.id(0)?,
-            name: row.text(1, 64)?,
-        })
+model! {
+    #[derive(Clone)]
+    pub struct Project("projects") {
+        pub id: Id,
+        pub name: Text(64),
     }
 }
 
-fn status_field(row: &Row<'_>, column: usize) -> Result<Text, RowError> {
-    let status = row.text(column, 5)?;
-    if !valid_status(&status) {
-        return Err(RowError::Invalid {
-            column,
-            code: FieldCode::InvalidValue,
-        });
-    }
-    Ok(status)
-}
-
-impl Model for Ticket {
-    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
-        let row = Row::new(fields, 6)?;
-        let priority = row.text(3, 6)?;
-        if !valid_priority(&priority) {
-            return Err(RowError::Invalid {
-                column: 3,
-                code: FieldCode::InvalidValue,
-            });
-        }
-        Ok(Self {
-            id: row.id(0)?,
-            project: row.id(1)?,
-            title: row.text(2, 128)?,
-            priority,
-            status: status_field(&row, 4)?,
-            version: row.id(5)?,
-        })
+model! {
+    pub struct Ticket("tickets") {
+        pub id: Id,
+        pub project: Id => "project_id",
+        pub title: Text(128),
+        pub priority: Text(6, valid_priority),
+        pub status: Text(5, valid_status),
+        pub version: Id,
     }
 }
 
-impl Model for Activity {
-    fn from_row(fields: &[Option<Vec<u8>>]) -> Result<Self, RowError> {
-        let row = Row::new(fields, 3)?;
-        Ok(Self {
-            ticket: row.id(0)?,
-            version: row.id(1)?,
-            status: status_field(&row, 2)?,
-        })
+model! {
+    pub struct Activity("activity") {
+        pub ticket: Id => "ticket_id",
+        pub version: Id,
+        pub status: Text(5, valid_status),
     }
 }
 
@@ -115,36 +69,29 @@ fn limit() -> PageLimit {
     PageLimit::new(10).unwrap()
 }
 
-fn page<M: Model>(table: Table<M>, key: &'static str, after: Option<Id>) -> ResultOf<Select<M>> {
-    let id = Column::<M, Id>::new(key)?;
-    let mut query = Select::new(table, limit());
+fn page<M: Model>(
+    mut query: Select<M>,
+    key: Column<M, Id>,
+    after: Option<Id>,
+) -> ResultOf<Select<M>> {
     if let Some(cursor) = after {
-        query.gt(&id, &cursor)?;
+        query.gt(&key, &cursor)?;
     }
-    query.order_by(&id, Order::Asc)?;
+    query.order_by(&key, Order::Asc)?;
     Ok(query)
 }
 
 fn project_page(after: Option<Id>) -> ResultOf<Select<Project>> {
-    page(
-        Table::new("public", "projects", &["id", "name"])?,
-        "id",
-        after,
-    )
+    page(Project::select(limit())?, Project::id()?, after)
 }
 
 fn ticket_page(filters: Filters) -> ResultOf<Select<Ticket>> {
-    let table = Table::new(
-        "public",
-        "tickets",
-        &["id", "project_id", "title", "priority", "status", "version"],
-    )?;
-    let mut query = page(table, "id", filters.after)?;
+    let mut query = page(Ticket::select(limit())?, Ticket::id()?, filters.after)?;
     if let Some(status) = filters.status {
-        query.eq(&Column::new("status")?, &status)?;
+        query.eq(&Ticket::status()?, &status)?;
     }
     if let Some(priority) = filters.priority {
-        query.eq(&Column::new("priority")?, &priority)?;
+        query.eq(&Ticket::priority()?, &priority)?;
     }
     Ok(query)
 }
@@ -168,7 +115,7 @@ pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
 
 pub fn board(repo: &Postgres<'_>, project: Id, filters: Filters) -> ResultOf<Vec<Ticket>> {
     let mut query = project_page(None)?;
-    query.eq(&Column::new("id")?, &project)?;
+    query.eq(&Project::id()?, &project)?;
     let owner = repo
         .optional(query)
         .map_err(|_| Problem::Storage)?
@@ -179,7 +126,7 @@ pub fn board(repo: &Postgres<'_>, project: Id, filters: Filters) -> ResultOf<Vec
     let tickets = HasMany::new(
         |p: &Project| p.id,
         |t: &Ticket| t.project,
-        Column::new("project_id")?,
+        Ticket::project()?,
     );
     repo.children(&tickets, &owner, ticket_page(filters)?)
         .map_err(|_| Problem::Storage)
@@ -195,11 +142,7 @@ pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
     let tickets = repo
         .all(ticket_page(filters)?)
         .map_err(|_| Problem::Storage)?;
-    let owners = BelongsTo::new(
-        |t: &Ticket| t.project,
-        |p: &Project| p.id,
-        Column::new("id")?,
-    );
+    let owners = BelongsTo::new(|t: &Ticket| t.project, |p: &Project| p.id, Project::id()?);
     let links = repo
         .parents(&owners, &tickets, project_page(None)?)
         .map_err(|_| Problem::Storage)?;
@@ -216,8 +159,8 @@ pub fn inbox(repo: &Postgres<'_>, filters: Filters) -> ResultOf<Vec<Entry>> {
 pub fn find(repo: &Postgres<'_>, project: Id, id: Id) -> ResultOf<Ticket> {
     let mut query = ticket_page(Filters::default())?;
     query
-        .eq(&Column::new("project_id")?, &project)?
-        .eq(&Column::new("id")?, &id)?;
+        .eq(&Ticket::project()?, &project)?
+        .eq(&Ticket::id()?, &id)?;
     let ticket = repo
         .optional(query)
         .map_err(|_| Problem::Storage)?
@@ -298,12 +241,11 @@ pub fn history(
     after: Option<Id>,
 ) -> ResultOf<Vec<Activity>> {
     let ticket = find(repo, project, id)?;
-    let table = Table::new("public", "activity", &["ticket_id", "version", "status"])?;
-    let query = page(table, "version", after)?;
+    let query = page(Activity::select(limit())?, Activity::version()?, after)?;
     let activity = HasMany::new(
         |t: &Ticket| t.id,
         |a: &Activity| a.ticket,
-        Column::new("ticket_id")?,
+        Activity::ticket()?,
     );
     repo.children(&activity, &ticket, query)
         .map_err(|_| Problem::Storage)
