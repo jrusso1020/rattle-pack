@@ -1,0 +1,10 @@
+[package]
+name = "pack-http-quickstart"
+version = "0.5.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+pack_http = { path = "../../crates/http" }
+pack_http_server = { path = "../../crates/http_server" }

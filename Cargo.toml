@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["adapters/postgres", "crates/check", "crates/frame", "crates/iotest", "crates/http", "crates/repo", "crates/model", "examples/stream-lab", "examples/notes", "examples/dispatch"]
+members = ["adapters/postgres", "crates/check", "crates/frame", "crates/iotest", "crates/http", "crates/http_server", "crates/repo", "crates/model", "examples/stream-lab", "examples/notes", "examples/http-server", "examples/dispatch"]

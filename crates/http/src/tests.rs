@@ -189,3 +189,47 @@ fn checks_host_labels_decimal_ports_and_target_escape_boundaries() {
         assert!(parser.push(wire).unwrap_err() == ParseError::BadRequest);
     }
 }
+
+#[test]
+fn typed_response_fields_preserve_framing_and_allow() {
+    use crate::{encode_response_fields, ContentType, ResponseFieldError};
+    let allowed = vec![b"GET".to_vec(), b"HEAD".to_vec()];
+    let wire = encode_response_fields(
+        Status::MethodNotAllowed,
+        b"",
+        true,
+        true,
+        ContentType::Binary,
+        &allowed,
+    )
+    .unwrap();
+    assert!(wire.starts_with(b"HTTP/1.1 405 Method Not Allowed\r\n"));
+    assert!(wire.windows(18).any(|w| w == b"Allow: GET, HEAD\r\n"));
+    assert!(wire.ends_with(b"\r\n\r\n"));
+    assert_eq!(
+        encode_response_fields(Status::Ok, b"abc", false, false, ContentType::Binary, &[]).unwrap(),
+        encode_response(Status::Ok, b"abc", false, false)
+    );
+    assert_eq!(
+        encode_response_fields(
+            Status::MethodNotAllowed,
+            b"",
+            false,
+            false,
+            ContentType::Binary,
+            &[]
+        ),
+        Err(ResponseFieldError::InvalidAllow)
+    );
+    assert_eq!(
+        encode_response_fields(
+            Status::Ok,
+            b"",
+            false,
+            false,
+            ContentType::Binary,
+            &[b"get".to_vec()]
+        ),
+        Err(ResponseFieldError::InvalidAllow)
+    );
+}

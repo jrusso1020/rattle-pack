@@ -25,10 +25,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-http-quickstart"
+version = "0.5.0"
+dependencies = [
+ "pack_http",
+ "pack_http_server",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.5.0"
 dependencies = [
  "pack_http",
+ "pack_http_server",
  "pack_model",
  "pack_postgres",
  "pack_repo",
@@ -45,6 +54,13 @@ version = "0.5.0"
 [[package]]
 name = "pack_http"
 version = "0.5.0"
+
+[[package]]
+name = "pack_http_server"
+version = "0.5.0"
+dependencies = [
+ "pack_http",
+]
 
 [[package]]
 name = "pack_iotest"
