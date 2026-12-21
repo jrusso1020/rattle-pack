@@ -1,9 +1,9 @@
 //! The application joins typed models to a particular storage adapter.
 use crate::input::{valid_priority, valid_status, Filters, Move, NewTicket};
-use pack_model::database::{Database, Session, TransactionError};
-use pack_model::{BelongsTo, BuildError, Column, HasMany, Order, Select, Table};
-use pack_model::{FieldCode, Id, Model, PageLimit, Param, Query, Row, RowError, Text};
-use pack_postgres::{PgTransaction, Postgres};
+use pack_db::postgres::{PgTransaction, Postgres};
+use pack_db::{BelongsTo, BuildError, Column, HasMany, Order, Select, Table};
+use pack_db::{Database, Session, TransactionError};
+use pack_db::{FieldCode, Id, Model, PageLimit, Param, Query, Row, RowError, Text};
 
 #[derive(Clone)]
 pub struct Project {

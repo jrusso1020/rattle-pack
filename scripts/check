@@ -2,19 +2,28 @@
 # Fast compatibility gate. All inputs are local to the checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Primitive libraries use std only; the server companion depends only on pack_http.
+# Leaf libraries use std. The database and HTTP server compose local crates.
 cargo metadata --offline --locked --no-deps --format-version 1 | python3 -c '
 import json, sys
 from pathlib import Path
 workspace = json.load(sys.stdin)
 crates = Path(workspace["workspace_root"]) / "crates"
 for package in workspace["packages"]:
-    if Path(package["manifest_path"]).parent.parent == crates and package["dependencies"]:
-        if package["name"] == "pack_http_server" and all(
-            d["name"] == "pack_http" and d["source"] is None for d in package["dependencies"]
-        ):
-            continue
-        sys.exit(package["name"] + " has an unexpected library dependency")
+    root = Path(package["manifest_path"]).parent
+    deps = package["dependencies"]
+    if root == crates / "db":
+        expected = {root / "model", root / "pg_wire"}
+        if len(deps) != 2 or {Path(dep.get("path", "")) for dep in deps} != expected:
+            sys.exit("pack_db must depend only on its local model and wire crates")
+    elif root == crates / "http_server":
+        if len(deps) != 1 or deps[0]["name"] != "pack_http" or deps[0].get("path") != str(crates / "http"):
+            sys.exit("pack_http_server must depend only on the local pack_http")
+    elif crates in root.parents and deps:
+        sys.exit(package["name"] + " must build with only the standard library")
+    elif root.name in ("notes", "dispatch"):
+        db = [dep["name"] for dep in deps if crates / "db" in Path(dep.get("path", "")).parents]
+        if db or "pack_db" not in [dep["name"] for dep in deps]:
+            sys.exit(root.name + " must use pack_db as its only database dependency")
 '
 scripts/project --check
 scripts/test-rejection
@@ -32,3 +41,25 @@ python3 scripts/test-http-serving.py "${CARGO_TARGET_DIR:-target}/debug/examples
 
 cargo build --quiet --locked --offline -p pack-http-quickstart
 python3 scripts/test-http-quickstart.py "${CARGO_TARGET_DIR:-target}/debug/pack-http-quickstart"
+
+# Build both guides exactly as a consumer with only the public DB dependency.
+client=$(mktemp -d)
+trap 'rm -r -- "$client"' EXIT
+ln -s "$PWD" "$client/rattle-pack"
+mkdir -p "$client/reader/src/bin"
+cat > "$client/reader/Cargo.toml" <<'TOML'
+[package]
+name = "reader"
+version = "0.0.0"
+edition = "2021"
+TOML
+awk '/^```toml$/{show=1;next} /^```$/{show=0} show' crates/db/README.md >> "$client/reader/Cargo.toml"
+awk '/^```rust$/{show=1;next} /^```$/{show=0} show' crates/db/README.md > "$client/reader/src/main.rs"
+awk '/^```rust$/{show=1;next} /^```$/{show=0} show' docs/database.md > "$client/reader/src/bin/guide.rs"
+(
+  cd "$client/reader"
+  cargo check --quiet --offline --bins
+  sql=$(cargo run --quiet --offline --bin reader)
+  [[ $sql == 'CREATE TABLE public.books ('* ]]
+)
+echo 'Database guides built with only pack_db. Offline schema preview passed.'

@@ -15,7 +15,7 @@ The example splits an HTTP body across reads and immediately parses the followin
 
 ## Where changes go
 
-- Keep each package under `crates/` independently usable with only the standard library. Put a minimal consumer in its `examples/` directory. Put multi-library applications and their domain rules under [examples/](examples).
+- Keep leaf crates independently usable with only the standard library. The [database package](crates/db) composes its two local libraries. Applications should only need `pack_db` for database work. Put a minimal consumer in its `examples/` directory. Put multi-library applications and their domain rules under [examples/](examples).
 - Edit the original `.rt` module, then run `scripts/project http` (replace `http` with your package name). Commit the generated Rust compatibility files with the source. Edit ordinary, handwritten `.rs` files directly.
 - Keep specifications in `specs/` and proof steps in `proofs/`. Explain contract changes, add a failing case or negative control, and update the [coverage table](docs/verification.md#functional-coverage). Distinguish what the prover checks from what a test exercises.
 - Use synthetic data. Include the smallest failing input, replay seed and revision when possible. Follow the [security policy](SECURITY.md) for sensitive reports.

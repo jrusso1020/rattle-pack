@@ -1,0 +1,71 @@
+# pack_db
+
+One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16. Use the local driver only with disposable data on isolated loopback.
+
+## Add it to an application
+
+With sibling checkouts, add this to your Cargo manifest.
+
+```toml
+[dependencies]
+pack_db = { path = "../rattle-pack/crates/db" }
+```
+
+For Rattle, [configure the workspace](../../README.md#use-a-package) and depend on `@rattle_pack//crates/db:pack_db` and the standard library. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames.
+
+## Try a schema
+
+This program prints the exact migration body without opening a connection.
+
+```rust
+use pack_db::schema::{Change, Kind, Table, Text};
+use pack_db::{Migration, PostgresSchema};
+
+fn main() {
+    let books = Table::new("books")
+        .add("id", Kind::Identity)
+        .add("title", Text::new().printable(128));
+    let changes = [Change::CreateTable(books)];
+    let create = Migration::schema(1, "create_books", PostgresSchema, &changes).unwrap();
+    print!("{}", create.sql());
+}
+```
+
+Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
+
+| I want to | Start with | Example |
+| --- | --- | --- |
+| Validate and decode a record | `Id`, `Text`, `Model`, `Row` | [Notes](../../examples/notes/src/model.rs) |
+| Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
+| Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
+| Load related records | `Select`, `BelongsTo`, `HasMany` | [Dispatch store](../../examples/dispatch/src/store.rs) |
+| Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
+
+## Start with a transaction
+
+Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). Read the [standalone example](examples/transaction.rs) alongside the output. It uses the Notes table created by the harness.
+
+1. Insert a note with a bound value and decode the returned ID.
+2. Run a typed SELECT through the same session. The transaction sees the new note. A second connection cannot see it.
+3. Return an application error and check the note is absent after rollback.
+4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.
+
+Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgres::new(5432, "pack", "pack_app")` inside the isolated sandbox.
+
+| Operation | Semantics |
+| --- | --- |
+| `db.all(select)` | A bounded page on a new read-only connection |
+| `db.optional(select)` | Zero or one result, overriding the query limit to detect a second match |
+| `db.children`, `db.children_many`, `db.parents` | Explicit association reads with key validation, one shared page per query |
+| `db.transaction(op)` | Commit on success and roll back on callback error |
+| `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
+
+The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
+
+Use only trusted generated SQL and static statements. No passwords, TLS, remote connections or pooling are supported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
+
+## Moving from separate database packages
+
+Replace `pack_model`, `pack_repo` and `pack_postgres` dependencies in applications with `pack_db`. Import model types, `Database` and `Session` from the crate root. Driver-specific errors and `PgTransaction` live in `pack_db::postgres`. Schema declarations live in `pack_db::schema` so they stay distinct from the query types `Table` and `Column`. The old Cargo paths and Bazel labels have been removed. Replace the three application targets with `@rattle_pack//crates/db:pack_db`. The model target is now `//crates/db/model:pack_model` and the wire target is `//crates/db/pg_wire:pack_pg_wire`. Existing migration SQL stays unchanged.
+
+For driver authors, [model](model) provides the portable contracts and [pg_wire](pg_wire) implements the PostgreSQL protocol. Both build independently using only the standard library. The [PostgreSQL module](src/postgres.rs) connects them. Direct wire consumers can use `pack_pg_wire` from `crates/db/pg_wire`.

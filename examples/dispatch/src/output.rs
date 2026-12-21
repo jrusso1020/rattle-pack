@@ -1,7 +1,7 @@
 //! Responses are built from validated printable ASCII, fixed labels and numbers.
 use crate::store::{Activity, Entry, Project, Ticket};
+use pack_db::{FieldCode, FieldError, Text};
 use pack_frame::encode;
-use pack_model::{FieldCode, FieldError, Text};
 
 fn quote(text: &Text) -> String {
     let mut result = String::from("\"");

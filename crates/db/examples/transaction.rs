@@ -1,7 +1,7 @@
 //! Run against the disposable Notes schema via scripts/showcase notes.
-use pack_model::database::{Database, Session, TransactionError};
-use pack_model::{Column, Id, Model, PageLimit, Param, Query, Row, RowError, Select, Table, Text};
-use pack_postgres::{Constraint, Error, Postgres};
+use pack_db::postgres::{Constraint, Error, Postgres};
+use pack_db::{Column, Id, Model, PageLimit, Param, Query, Row, RowError, Select, Table, Text};
+use pack_db::{Database, Session, TransactionError};
 
 struct Note(Id);
 impl Model for Note {

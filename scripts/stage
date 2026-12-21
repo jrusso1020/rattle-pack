@@ -20,8 +20,16 @@ if [[ ! -f $source || -e $dir/src || -e $dir/specs || -e $dir/proofs ]]; then
   exit 2
 fi
 package_path() {
-  if [[ $1 == postgres ]]; then echo "$repo/adapters/postgres"; else echo "$repo/crates/$1"; fi
+  case "$1" in
+    model|pg_wire) echo "$repo/crates/db/$1" ;;
+    *) echo "$repo/crates/$1" ;;
+  esac
 }
+
+# Expand the database dependency graph for the single-crate compiler.
+for pkg in "$@"; do
+  if [[ $pkg == db ]]; then set -- "$@" model pg_wire; break; fi
+done
 
 seen=' '
 for pkg in "$@"; do
@@ -77,11 +85,11 @@ for pkg in "$@"; do
   package=$(package_path "$pkg")
   namespace=Package_$pkg
   cp -R "$package/src" "$dir/src/pack_$pkg"
-  for module in "$dir/src/pack_$pkg/"*.rs; do
+  while IFS= read -r -d '' module; do
     [[ ${module##*/} != lib.rs ]] || continue
     sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' "$module" > "$module.tmp"
     mv "$module.tmp" "$module"
-  done
+  done < <(find "$dir/src/pack_$pkg" -type f -name '*.rs' -print0)
   sed -E 's/^([[:space:]]*(pub[[:space:]]+)?use[[:space:]]+)pack_/\1crate::pack_/' \
     "$dir/src/pack_$pkg/lib.rs" > "$dir/src/pack_$pkg.rs"
   rm "$dir/src/pack_$pkg/lib.rs"

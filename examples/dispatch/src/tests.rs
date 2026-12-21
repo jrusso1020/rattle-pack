@@ -1,8 +1,8 @@
 use super::*;
 use pack_check::{check, Config};
+use pack_db::{Model, Text};
 use pack_frame::Decoder;
 use pack_iotest::{ReadStep, ScriptedReader};
-use pack_model::{Model, Text};
 
 #[test]
 fn writable_fields_are_explicit_and_decoded_once() {

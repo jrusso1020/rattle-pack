@@ -26,20 +26,21 @@ run_example() {
 # exactly one implementation line. Leave the specification untouched.
 mutate() {
   local pkg=$1 goal=$2 original=$3 changed=$4 source=${5:-verified.rt}
-  local dir="$work/pack_$pkg"
+  local dir="$work/pack_$pkg" package="crates/$pkg"
+  if [[ $pkg == model || $pkg == pg_wire ]]; then package="crates/db/$pkg"; fi
   mkdir -p "$dir/src"
-  cp -R "crates/$pkg/proofs" "$dir/"
-  if [[ -d crates/$pkg/specs ]]; then
-    cp -R "crates/$pkg/specs" "$dir/"
+  cp -R "$package/proofs" "$dir/"
+  if [[ -d $package/specs ]]; then
+    cp -R "$package/specs" "$dir/"
   fi
   if [[ $pkg == http ]]; then
     # The framing implementation calls the package's head grammar.
-    cp -R "crates/$pkg/src/." "$dir/src/"
+    cp -R "$package/src/." "$dir/src/"
     mv "$dir/src/lib.rs" "$dir/src/main.rs"
     echo 'fn main() {}' >> "$dir/src/main.rs"
   else
     echo 'mod verified; fn main() {}' > "$dir/src/main.rs"
-    cp "crates/$pkg/src/verified.rt" "$dir/src/"
+    cp "$package/src/verified.rt" "$dir/src/"
   fi
   awk -v old="$original" -v new="$changed" '
     $0 == old { print new; hits++; next }
@@ -86,9 +87,9 @@ contract() {
     '        if state.host || !valid_host(value) {' '        if !valid_host(value) {' syntax.rt
   mutate http append_body-returns-clause-bytes \
     '    body.extend_from_slice(input.split_at(count).0);' ''
-  mutate repo bind_text-returns-clause-accepted \
+  mutate pg_wire bind_text-returns-clause-accepted \
     '    out.extend_from_slice(value);' ''
-  mutate repo ready_state-returns-clause-exact \
+  mutate pg_wire ready_state-returns-clause-exact \
     '        _ => false,' '        _ => true,'
   mutate model parse_identity-loop-index-preserved \
     '        value = value * 10 + digit;' '        value = value * 10;'
@@ -111,12 +112,12 @@ case "${1:-all}" in
     run_example fragments crates/frame/examples/fragments.rs frame
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example server_dispatch crates/http_server/examples/server_dispatch.rs http http_server
-    run_example typed_query crates/model/examples/typed_query.rs model
-    run_example associations crates/model/examples/associations.rs model
+    run_example typed_query crates/db/model/examples/typed_query.rs model
+    run_example associations crates/db/model/examples/associations.rs model
     ;;
   dispatch)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle dispatch OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/dispatch" examples/dispatch/src/main.rs frame http model repo postgres
+    scripts/stage "$work/dispatch" examples/dispatch/src/main.rs frame http db
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/dispatch" >/dev/null
     exit 0
     ;;
@@ -134,7 +135,7 @@ case "${1:-all}" in
     ;;
   server)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle server OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/notes" examples/notes/src/main.rs http http_server model repo postgres
+    scripts/stage "$work/notes" examples/notes/src/main.rs http http_server db
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/notes" >/dev/null
     exit 0
     ;;

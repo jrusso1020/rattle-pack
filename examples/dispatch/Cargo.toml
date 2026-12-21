@@ -11,10 +11,9 @@ default = ["rust-compat"]
 rust-compat = []
 
 [dependencies]
+pack_db = { path = "../../crates/db" }
 pack_frame = { path = "../../crates/frame" }
 pack_http = { path = "../../crates/http" }
-pack_model = { path = "../../crates/model" }
-pack_postgres = { path = "../../adapters/postgres" }
 
 [dev-dependencies]
 pack_check = { path = "../../crates/check" }

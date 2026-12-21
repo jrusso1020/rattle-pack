@@ -1,4 +1,6 @@
-# pack_repo
+# pack_pg_wire
+
+For most applications, start with [pack_db](..). Choose this package for direct PostgreSQL protocol access.
 
 A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loopback and uses passwordless authentication inside a private test network with disposable data.
 
@@ -16,12 +18,12 @@ Use `LocalRepo::begin` to obtain a dedicated `Transaction`. Its `query_one` and 
 
 A statement rejected by PostgreSQL leaves the transaction available for rollback after the adapter receives its failed-transaction status. A wire error, transport failure or excess result closes the session. Dropping an open session lets PostgreSQL roll back the transaction. Commit succeeds after the server confirms both `COMMIT` and the idle state. An unconfirmed commit returns `UnknownOutcome`. Reconcile it against durable data before reissuing a write. A standalone write can also commit before the client sees a transport error. [PostgreSQL message flow](https://www.postgresql.org/docs/current/protocol-flow.html).
 
-The [wire contracts](src/verified.rt) cover message lengths, appended Bind fields and the exact byte used to validate ReadyForQuery state. PostgreSQL controls database execution and durability. Run `cargo test -p pack_repo` for transcript tests or `scripts/showcase notes` for a live round trip. The [consumer](../../examples/notes) owns the schema, migration, SQL and validation.
+The [wire contracts](src/verified.rt) cover message lengths, appended Bind fields and the exact byte used to validate ReadyForQuery state. PostgreSQL controls database execution and durability. Run `cargo test -p pack_pg_wire` for transcript tests or `scripts/showcase notes` for a live round trip. The [consumer](../../../examples/notes) owns the schema, migration, SQL and validation.
 
 ## Nullable bindings and generated reads
 
 `query_nullable` accepts `&[Option<&[u8]>]` for standalone and transaction statements. `None` emits a signed length of -1. `Some(b"")` emits zero. Read [the parameter example](examples/parameter.rs) to see both round-trip.
 
-`LocalRepo::select` uses a fresh read-only transaction and rolls it back after the result. `Transaction::select` runs on the current connection and sees pending writes. Both accept only trusted SELECT renderings with a positive result cap. The prefix check is a guard against mistakes. Keep untrusted text in parameter bindings. Use [pack_postgres](../../adapters/postgres) for a typed consumer.
+`LocalRepo::select` uses a fresh read-only transaction and rolls it back after the result. `Transaction::select` runs on the current connection and sees pending writes. Both accept only trusted SELECT renderings with a positive result cap. The prefix check is a guard against mistakes. Keep untrusted text in parameter bindings. Use [pack_db](..) for a typed consumer.
 
 [SQLSTATE](https://www.postgresql.org/docs/16/errcodes-appendix.html) selects structured errors for unique, foreign key, not-null, check and exclusion constraints, serialization failures and deadlocks. Unclassified server rejections remain `Rejected`. The client discards server messages and field values. Code matching the older error enum exhaustively needs to handle the new variants.

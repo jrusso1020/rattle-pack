@@ -1,5 +1,5 @@
 //! Use with a disposable loopback PostgreSQL session. Requires no tables.
-use pack_repo::LocalRepo;
+use pack_pg_wire::LocalRepo;
 fn main() {
     let repo = LocalRepo::new(5432, "pack", "pack_app").unwrap();
     let value = b"it's a parameter";

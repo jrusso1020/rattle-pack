@@ -1,8 +1,6 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_model::database::Database;
-use pack_model::schema::{Change, Column, Kind, SchemaError, Table, Text};
-use pack_model::Migration;
-use pack_postgres::{Postgres, PostgresSchema};
+use pack_db::schema::{Change, Column, Kind, SchemaError, Table, Text};
+use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
     let notes = Table::new("notes")

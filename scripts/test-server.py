@@ -196,7 +196,12 @@ def check_healthy():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-db", action="store_true")
-    if parser.parse_args().offline_db:
+    parser.add_argument("--rewritten-note", action="store_true")
+    args = parser.parse_args()
+    if args.rewritten_note:
+        call(b"POST", b"/notes", 500, b"original")
+        assert call(b"GET", b"/notes/1", 200) == FIRST_NOTE
+    elif args.offline_db:
         call(b"GET", b"/notes/1", 500)
         print("Unavailable database returned a framed 500 response.")
     else:

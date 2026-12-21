@@ -8,10 +8,9 @@ rattle_binary(
         "//crates/iotest:pack_iotest",
     ],
     deps = [
+        "//crates/db:pack_db",
         "//crates/frame:pack_frame",
         "//crates/http:pack_http",
-        "//crates/model:pack_model",
-        "//adapters/postgres:pack_postgres",
         "@rattle//library/std",
     ],
 )

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("check", "frame", "iotest", "http", "repo", "model")
+PACKAGES = ("check", "frame", "iotest", "http", "pg_wire", "model")
 
 
 def project(source, name):
@@ -46,7 +46,12 @@ parser.add_argument("--check", action="store_true")
 parser.add_argument("package", nargs="?", choices=PACKAGES)
 args = parser.parse_args()
 for package in [args.package] if args.package else PACKAGES:
-    src = ROOT / "crates" / package / "src"
+    base = ROOT / "crates"
+    if package in ("pg_wire", "model"):
+        base /= "db"
+    src = base / package / "src"
+    if not src.is_dir():
+        raise SystemExit(f"Missing package directory {src}")
     for source in sorted(src.glob("*.rt")):
         name = "rust" if source.stem == "verified" else source.stem
         generated = src / f"{name}_compat.rs"

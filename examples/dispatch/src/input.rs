@@ -1,5 +1,5 @@
 //! Small form decoder. Field names are literal, only values are escaped.
-use pack_model::{Changeset, FieldCode, FieldError, Id, Text};
+use pack_db::{Changeset, FieldCode, FieldError, Id, Text};
 
 pub struct NewTicket {
     pub title: Text,

@@ -21,10 +21,10 @@ Run `scripts/test-migrations` to exercise the [shared database API](../../docs/d
 ## Trace a single write
 
 1. [serve](src/main.rs) reads loopback TCP on port 8080. [pack_http](../../crates/http) returns one request and the number of bytes consumed. Remaining bytes may begin the next request.
-2. [route](src/main.rs) passes the raw body of `POST /notes` to [Changeset::cast](src/model.rs). Only 1–256 printable ASCII bytes with a non-space character are accepted. Clients cannot supply an ID.
-3. [Note::create](src/model.rs) passes fixed SQL and a separate value to [pack_repo](../../crates/repo). PostgreSQL assigns an ID under [the application schema](src/migrations/001_notes.sql). The application validates the returned row and responds with the decimal ID.
+2. [route](src/main.rs) passes the raw body of `POST /notes` to [NewNote::cast](src/model.rs). Only 1–256 printable ASCII bytes with a non-space character are accepted. Clients cannot supply an ID.
+3. [Note::create](src/model.rs) passes fixed SQL and a separate value to [pack_db](../../crates/db). PostgreSQL assigns an ID under [the application schema](src/schema.rs). The transaction decodes the returned row and checks the body before commit. The response contains the decimal ID.
 4. `GET /notes/1` calls `Note::find` in a new database session. The response body is the stored text. `HEAD` returns its length without the body. A missing note returns 404.
-5. [The client](../../scripts/test-server.py) checks fragmentation, pipelining, reconnects and invalid requests. [The harness](../../scripts/notes) queries the table independently. A separate [transaction example](../../adapters/postgres/examples/transaction.rs) uses the same schema to demonstrate the typed adapter with two sessions. Finally the harness stops PostgreSQL to test the failure path.
+5. [The client](../../scripts/test-server.py) checks fragmentation, pipelining, reconnects and invalid requests. [The harness](../../scripts/notes) queries the table independently. A separate [transaction example](../../crates/db/examples/transaction.rs) uses the same schema to demonstrate the typed adapter with two sessions. A synthetic trigger changes an inserted body. Notes rejects the mismatch and the harness confirms that the row rolled back. Finally the harness stops PostgreSQL to test the failure path.
 
 ## What crosses the wire?
 

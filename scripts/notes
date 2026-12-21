@@ -72,5 +72,18 @@ if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
   docker exec "$client" /tmp/transaction
   [[ $(sql -At -c 'SELECT count(*) FROM public.notes') == 2 ]]
 fi
+# Change a valid value before RETURNING. A mismatch must abort the insert.
+sql -q <<'SQL'
+CREATE FUNCTION replace_body() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.body := 'rewritten';
+  RETURN NEW;
+END $$;
+CREATE TRIGGER rewrite_note BEFORE INSERT ON public.notes
+  FOR EACH ROW EXECUTE FUNCTION replace_body();
+SQL
+docker exec -i "$client" python - --rewritten-note <scripts/test-server.py
+[[ $(sql -Atc 'SELECT count(*) FROM public.notes') == 2 ]]
+echo 'A changed RETURNING value rolled back the insert.'
 docker stop -t 10 "$db" >/dev/null
 docker exec -i "$client" python - --offline-db <scripts/test-server.py
