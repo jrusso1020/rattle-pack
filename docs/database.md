@@ -707,7 +707,7 @@ pub mod report {
 ```
 
 - `pluck` keeps the scope, order and page size. Use `.optional()` on a nullable field to receive `Option<T>`. Either kind of nullability mismatch gives `FetchError::Build(BuildError::ProjectionNullability { .. })` before execution.
-- `pick` reads the first match in explicit order. `pluck_one` checks uniqueness by requesting up to two rows, even on a one-row page. For a single nullable field, `None` means no match and `Some(None)` means a matching SQL NULL. [Notes](../examples/notes/src/model.rs) checks the projected ID before returning the body. [Dispatch](../examples/dispatch/src/store.rs) verifies the ticket and project before passing the ticket ID to `children_by_key`. That method checks the returned children's keys. The application owns the parent access check.
+- `pick` reads the first match in explicit order. `pluck_one` checks uniqueness by requesting up to two rows, even on a one-row page. For a single nullable field, `None` means no match and `Some(None)` means a matching SQL NULL. [Notes](../examples/notes/src/model.rs) checks the projected ID before returning the body.
 - `aggregate` uses the ordered, limited input as a subquery, following [Ecto Repo.aggregate](https://hexdocs.pm/ecto/Ecto.Repo.html#aggregate/3). Supply a unique final ordering term for deterministic page membership. `aggregate_all` drops ordering and the limit. Both keep every predicate, including a cursor. A tuple of calculations uses one statement. Separate calls may observe different snapshots.
 - Use these methods on `Database` or on an open `Session`. Match query errors in services. The runnable examples use assertions and unwrap to fail on unexpected responses.
 
@@ -754,6 +754,8 @@ The first supplier contributes three prices even with a two-group limit. To repo
 - Each `having` adds an AND condition. Use `eq`, `gt`, `gte`, `lt` or `lte` on an aggregate. Supply a reference to the underlying result type, for example a `u64` count within signed bigint range, an `i128` sum, or `Decimal::parse(b"84.5").unwrap()` for an average. A NULL aggregate fails these comparisons. Thresholds use bound parameters after the original filters. Together they can use 15 bindings, reserving one for the limit.
 - Order the selection by grouping keys only. Use the grouped query to append aggregate ordering. Unspecified keys break ties in ascending order. PostgreSQL applies the page limit last. All filters, including a cursor, still restrict input rows. A row cursor can split a group.
 - Keys and calculations together may return up to 64 fields. Repeated grouping keys and invalid orderings fail before the driver runs. The query and its typed results work on both `Database` and `Session`.
+
+For per-parent calculations across an association, see [grouping joined rows](#grouping-joined-rows).
 
 ## Distinct values and first matches
 
@@ -1186,9 +1188,50 @@ With ten members, this returns at most twenty books and twenty reading-list entr
 - The actual parent count times the child limit must fit in 64 rows for each relationship. For a limit of two, 32 parents fit. A 33rd causes `PreloadError::TooManyParents { max: 32 }` before the child SELECT, even if some parents have no matches. Reduce the parent page or the per-parent limit. PostgreSQL may examine more rows than it returns.
 - This query requires PostgreSQL. The adapter checks the total result and each group's length. A group over its limit returns `PreloadError::ChildLimitExceeded` with the zero-based parent position. As with shared preloads, child failures carry their depth in `FetchError::Preload`.
 
+## Association filters
+
+Use `exists()` for a source row with at least one related record, `missing()` for a source row with none and `exists_where(condition)` to require a matching record. Each returns a typed predicate. A single PostgreSQL [EXISTS](https://www.postgresql.org/docs/16/functions-subquery.html#FUNCTIONS-SUBQUERY-EXISTS) test answers the question without loading children or duplicating a parent. A member with twelve matching books takes one slot on the page.
+
+The following examples use the [loan models](#association-joins). The first pages through members holding a book with a given title. The second finds books without a borrower, including a NULL holder. The third follows a book to its borrower and then to the borrower's books.
+
+```rust
+pub mod loan_filters {
+    use super::loans::{Book, Member};
+    use pack_db::{BuildError, Id, Order, PageLimit, Select, Text};
+
+    pub fn readers(title: &Text, after: Option<Id>) -> Result<Select<Member>, BuildError> {
+        let mut query = Member::select(PageLimit::new(10).unwrap())?
+            .page_by(Member::id()?, Order::Asc, after)?;
+        query.filter(Member::books()?.exists_where(Book::title()?.eq(title))?)?;
+        Ok(query)
+    }
+
+    pub fn available() -> Result<Select<Book>, BuildError> {
+        let mut query = Book::select(PageLimit::new(10).unwrap())?;
+        query.filter(Book::borrower()?.missing()?)?;
+        query.order_by(&Book::id()?, Order::Asc)?;
+        Ok(query)
+    }
+
+    pub fn same_borrowers(title: &Text) -> Result<Select<Book>, BuildError> {
+        let mut query = Book::select(PageLimit::new(10).unwrap())?;
+        let holds_title = Member::books()?.exists_where(Book::title()?.eq(title))?;
+        query.filter(Book::borrower()?.exists_where(holds_title)?)?;
+        query.order_by(&Book::id()?, Order::Asc)?;
+        Ok(query)
+    }
+}
+```
+
+Pass the selection to `db.all`, `db.pluck` or `db.count_all`. Use `db.exists(query)` when you only need a single yes or no for the whole selection. For a list of members **without a matching title**, negate the complete predicate with `Member::books()?.exists_where(Book::title()?.eq(title))?.negate()`. Negating just the title asks whether some book has a different title. Members with no books satisfy only the first question.
+
+Combine child conditions inside one `exists_where` to require the same child to satisfy both. Two separate existence tests may match two different children. Nested conditions refer to the immediately enclosing record. Each direct relationship uses one of the 64 filter terms. A [through relationship](#many-to-many-reads) requires both a link and a visible target, using two terms. All levels share the 15 filter bindings, plus the outer limit. The PostgreSQL adapter's 8192-byte statement limit still applies. Keep nested conditions shallow and index the foreign keys used to match related records.
+
+Run `scripts/showcase notes` to see [notes with edits or missing revisions](../examples/notes/README.md). Run `scripts/showcase dispatch` for [projects with focus tickets or past completions](../examples/dispatch/README.md).
+
 ## Association joins
 
-Use a join to read pairs of records in one SQL statement. Both `db.all` and `tx.all` accept the resulting query. Start with a selection on the left model and follow one declared relationship.
+Use a join to read pairs of records in one SQL statement. Both `db.all` and `tx.all` accept the resulting query. Start with a selection on the left model and follow a declared relationship. You can [keep joining](#joining-multiple-associations) from either end.
 
 | Method | Row type | When a row has no match |
 | --- | --- | --- |
@@ -1228,9 +1271,147 @@ pub mod loans {
 
 The left filter selects the member in WHERE. The right predicate in `on` restricts which books match. A member without that title still appears. A missing member produces an empty vector. [Notes](../examples/notes/src/model.rs) uses that distinction for revision history. [Dispatch](../examples/dispatch/src/store.rs) uses an inner join for the required project on each ticket.
 
-A page counts **joined rows**. A member with three matching books takes three slots and can span the page boundary. To page by member ID, page the members first and use `children_many` with a separate child budget. To keep one copy of each borrower, use `parents`. Enforce a `has_one` key with a unique constraint. A join returns every match.
+A page counts **joined rows**. To filter the source without returning pairs, use [association filters](#association-filters). A member with three matching books takes three slots and can span the page boundary. To page members with a separate limit per collection, use [join_per_parent](#paging-children-per-parent). To keep one copy of each borrower, use `parents`. Enforce a `has_one` key with a unique constraint. A join returns every match.
 
-Both models use their full declared projections. Fixed aliases distinguish repeated column names and self joins. Order the left side before joining and append right-side ordering on the join. Both sides share 64 columns, 64 predicate terms, 15 filter parameters plus the limit, and eight orderings. Run `scripts/showcase lending` for [the complete program](../crates/db/examples/lending.rs).
+By default the query returns both complete models. Fixed aliases distinguish repeated column names and self joins. Order the left side before joining and append right-side ordering on the join. Both sides share 64 columns, 64 predicate terms, 15 filter parameters plus the limit, and eight orderings. Run `scripts/showcase lending` for [the complete program](../crates/db/examples/lending.rs).
+
+### Paging children per parent
+
+To show ten members with their two newest book IDs **in one PostgreSQL statement**, page the members before expanding the collection. `join_per_parent` uses a [lateral join](https://www.postgresql.org/docs/16/queries-table-expressions.html#QUERIES-LATERAL). A prolific reader gets two slots. A member without books still appears with an empty `children` vector.
+
+```rust
+pub mod recent_loans {
+    use super::loans::{Book, Member};
+    use pack_db::{BuildError, Id, Order, PageLimit, ReadQuery, WithChildren};
+
+    pub fn page(after_member: Option<Id>, resume: Option<(Id, Id)>)
+        -> Result<impl ReadQuery<Output = WithChildren<Id, Id>>, BuildError>
+    {
+        let members = Member::select(PageLimit::new(10).unwrap())?
+            .page_by(Member::id()?, Order::Asc, after_member)?;
+        let books = Book::select(PageLimit::new(2).unwrap())?;
+        let mut query = members.join_per_parent(
+            Member::books()?, books, Book::id()?, Order::Desc,
+        )?;
+        if let Some((member_id, last_book_id)) = resume {
+            query.after(member_id, last_book_id)?;
+        }
+        query.select(Member::id()?, Book::id()?)
+    }
+}
+```
+
+Start with `db.all(recent_loans::page(None, None)?)?`. If member 1 has IDs 14, 12 and 1, the first page shows 14 and 12. Pass `Some((member_id, last_book_id))` with 1 and 12 to show only 1 for that member. Everyone else starts at their newest book again. To move to the next set of members, pass the last member ID as `after_member`. The parent query determines membership even if you supply a checkpoint for someone outside the page.
+
+- Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable non-null key unique within the parent. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
+- Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query adds the parent key in ascending order if absent. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
+- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs two bindings per field in the child order. With no other filters, you can resume seven members on a single ID or three on a two-field key. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
+
+Run `scripts/showcase lending` to [compare both approaches](../crates/db/examples/lending.rs) across a tie. [Notes](../examples/notes/README.md) pages revisions newest first. [Dispatch](../examples/dispatch/README.md) filters tickets before taking two per project.
+
+### Selecting joined fields
+
+Call `select(left, right)` after filtering and ordering. Each argument can be one column or a tuple from that side of the relationship. These queries use the [loan models](#association-joins) above.
+
+```rust
+pub mod loan_pairs {
+    use super::loans::{Book, Member};
+    use pack_db::{BuildError, Id, Order, PageLimit, ReadQuery, Text};
+
+    pub fn titles(member: Id, page: PageLimit)
+        -> Result<impl ReadQuery<Output = (Text, Option<Text>)>, BuildError>
+    {
+        let mut reader = Member::select(page)?;
+        reader.eq(&Member::id()?, &member)?;
+        let mut loans = reader.left_join(Member::books()?)?;
+        loans.order_by(&Book::id()?, Order::Asc)?;
+        loans.select(Member::name()?, Book::title()?)
+    }
+
+    pub fn borrowed(page: PageLimit)
+        -> Result<impl ReadQuery<Output = ((Id, Text), Text)>, BuildError>
+    {
+        let mut books = Book::select(page)?;
+        books.order_by(&Book::id()?, Order::Asc)?;
+        books.inner_join(Book::borrower()?)?
+            .select((Book::id()?, Book::title()?), Member::name()?)
+    }
+}
+```
+
+Run `db.all(loan_pairs::titles(member, page)?)?` to get one pair per book. A member with no books yields one pair with `None`. An unknown member yields no pairs. Use `tx.all(loan_pairs::borrowed(page)?)?` inside a transaction to read only books that have a borrower.
+
+A left join wraps the whole right selection in `Option`. For a nullable column, add `.optional()` just as for `pluck`. A matched row with a single NULL field yields `Some(None)`. A missing row yields `None`.
+
+The query reads each relationship key once to verify the pair, even if you omit both keys from the result. The 64-column limit includes these internal fields. A narrow selection can fit even when the two complete models exceed that limit. The builder checks projected width at `select` and full-record width at `all`, before sending SQL. A repeated column on the same side is rejected.
+
+[Notes](../examples/notes/src/model.rs) reads revisions without loading the current note body. [Dispatch](../examples/dispatch/src/store.rs) uses `on` for its activity cursor so an exhausted page still identifies the ticket.
+
+### Joining multiple associations
+
+Follow another association with `inner_join` or `left_join`. Each step starts from the last model. To add a second association of the original model, use `inner_join_from_source` or `left_join_from_source`.
+
+This query uses the [shelf models](#mixing-uuid-and-integer-keys) to list featured placements with their books. It follows a UUID key and then an integer key in one statement.
+
+```rust
+pub mod featured_books {
+    use super::shelves::{Book, Placement, Shelf};
+    use pack_db::{BuildError, Id, Order, PageLimit, ReadQuery, Uuid};
+
+    pub fn list(page: PageLimit)
+        -> Result<impl ReadQuery<Output = ((Uuid, Option<bool>), Option<Id>)>, BuildError>
+    {
+        let mut shelves = Shelf::select(page)?;
+        shelves.order_by(&Shelf::id()?, Order::Asc)?;
+        let mut placements = shelves.left_join(Shelf::placements()?)?;
+        placements.on(Placement::featured()?.eq(&true))?
+            .order_by(&Placement::book_id()?, Order::Asc)?;
+        let books = placements.left_join(Placement::book()?)?;
+        books.select((Shelf::id()?, Placement::featured()?), Book::id()?)
+    }
+}
+```
+
+Use `db.all(featured_books::list(page)?)?` or `tx.all`. Each join adds a pair around the result so far. Without `select`, these two left joins produce `((Shelf, Option<Placement>), Option<Book>)`. With the selection above, a shelf without a featured placement gives `((shelf_id, None), None)`. Changing the last join to an inner join removes that row.
+
+| Starting point | Example | Result |
+| --- | --- | --- |
+| Latest model | [Dispatch event](../examples/dispatch/src/store.rs) | Activity to ticket to project. The requested project must own the ticket. |
+| Original model | [Notes comparison](../examples/notes/src/model.rs) | Note to two independent revisions. Either side may be missing. |
+
+Add `on` and `order_by` to the step that owns the column before adding the next join. Predicates in ON bind in path order, followed by source filters and the limit. Repeated tables receive independent aliases. The entire query shares the column, predicate, binding and ordering limits above. Each binding includes any missing relationship keys once for validation.
+
+Two independent collections with three and four matches produce twelve rows per source. Constrain each match, as Notes does with unique versions, or use [sibling preloads](#loading-sibling-associations) for separate lists. The page limit counts result rows. Grouped reports currently support one join.
+
+### Grouping joined rows
+
+To calculate one result per member, group by the member ID. This [loan report](#association-joins) ranks members by how many copies of one title they hold. Pass `minimum = 0` to include members who hold none.
+
+```rust
+pub mod loan_report {
+    use super::loans::{Book, Member};
+    use pack_db::{Database, FetchError, GroupedRows, Id, Order, PageLimit, Text};
+
+    pub fn by_title<D: Database>(
+        db: &D, title: &Text, minimum: u64, page: PageLimit,
+    ) -> Result<GroupedRows<Id, (u64, Option<Id>)>, FetchError<D::Error>> {
+        let mut loans = Member::select(page)?.left_join(Member::books()?)?;
+        loans.on(Book::title()?.eq(title))?;
+        let mut groups = loans.group_by(Member::id()?)?;
+        groups.having(Book::id()?.count().gte(&minimum))?
+            .order_by(Book::id()?.count(), Order::Desc)?;
+        db.grouped(groups, (Book::id()?.count(), Book::id()?.min()))
+    }
+}
+```
+
+For two copies with IDs 5 and 9, the measures are `(2, Some(5))`. For a member with no matches, they are `(0, None)`. A left join still emits a row for that member, so `count_rows()` would return one. Count a non-null child key when you want the number of matches. Use `inner_join` to omit unmatched members entirely.
+
+- **Keys** come from the left model. Include the ID in a tuple such as `(Member::id()?, Member::name()?)` to keep members with the same name separate. Only the requested fields define a group.
+- **Calculations** use the right model. Put match conditions in `on`, filter groups with `having`, and call `db.grouped` or `tx.grouped`. Parameters follow SQL order, starting with ON, then WHERE, HAVING and the limit.
+- **Paging** limits groups after calculation. The report above breaks equal counts by ascending member ID. To page by ID, use `page_by` on the source and keep ID as the leading order. A lone ID cursor cannot resume a ranking by count. Ordering by an ungrouped field, including a right-side field before grouping, returns `BuildError::UngroupedOrder`.
+
+Run [Notes](../examples/notes/README.md) for revision totals or type `workload` in [Dispatch](../examples/dispatch/README.md) to find the first focus ticket on every board.
 
 ## Bulk writes
 

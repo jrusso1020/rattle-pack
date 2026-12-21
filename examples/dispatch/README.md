@@ -39,9 +39,11 @@ Enter these commands in order.
 board doing high
 board doing high -- north
 board focus
+workload
 move 1 2 done
 move 1 2 done
 history 1
+event 1 1
 board
 new Fieldwork
 add high Replace the rain gauge
@@ -58,6 +60,12 @@ Before quitting, try `show 1`. Copy the UUID it prints and run `show UUID` with 
 
 ## Trace a read
 
+`projects focus` calls `GET /projects?tickets=focus` and returns each project with a focus ticket once. Use `projects any` or `projects none` to check for tickets. `projects ever_done` follows tickets to their activity records, so a reopened ticket still counts. These [association filters](../../docs/database.md#association-filters) page by project ID even if one project has more matches than a full page. The console follows every page.
+
+Use `GET /projects/preview` for up to two focus ticket IDs per project, in ascending ID order. For example, if project 1 returns `[3, 8]`, request `/projects/preview?project=1&after_ticket=8` for its next two. Other projects keep their first two tickets. An empty list keeps the project visible. The [joined query](../../docs/database.md#paging-children-per-parent) applies the focus rule before the limit. Pass `after` separately to advance past a project ID.
+
+Type `workload` to see every project's focus count and first matching ticket in board order. `GET /projects/workload` runs one [grouped left join](../../docs/database.md#grouping-joined-rows) per page. The focus rule lives in `ON` so even projects with no matching tickets appear with `focus_count` zero and `first_ticket_id` null. The console follows the project ID cursor automatically.
+
 `board doing high` sends `GET /projects/1/tickets?status=doing&priority=high`. The router validates the filters. The [store](src/store.rs) constructs a typed SELECT, applies a required project scope with `HasMany`, and orders by ticket ID. Each page binds its own filters and exclusive cursor.
 
 `board focus` requests `GET /projects/1/tickets?view=focus`. The [shared rule](../../docs/database.md#grouped-filters) includes high-priority tickets and tickets in progress, then excludes completed work. Each board keeps its own project scope around the entire rule. `inbox focus` uses the same rule across projects. Combine it with other filters, for example `board focus normal` shows normal-priority work in progress.
@@ -66,7 +74,9 @@ Append `-- TEXT` to either command to search titles. For instance, `board doing 
 
 `inbox high` calls `GET /tickets?priority=high`. The [inbox query](src/store.rs) follows `Ticket::owner()?` with an [inner join](../../docs/database.md#association-joins). Each ticket has one required project, so a page of up to ten pairs keeps the ticket cursor and ordering. Each JSON item contains a `ticket` and a `project` read in the same PostgreSQL snapshot. This single-user inbox spans all projects.
 
-`history 1` uses [a typed projection](../../docs/database.md#projections-and-aggregates) to look up the ticket and project IDs together. A ticket belonging to a different project returns 404. With the verified ticket ID, `children_by_key` loads the activity page and checks every event belongs to that ticket.
+Use `event 1 1` to see the first recorded status of ticket 1 alongside its current state and project. The [store](src/store.rs) follows [two inner joins](../../docs/database.md#joining-multiple-associations) from activity to ticket to project. The historical event stays the same when the ticket changes. The project and ticket describe their state at the time of the read. A missing version or a project mismatch returns 404.
+
+`history 1` reads ticket and project IDs alongside activity in a single [projected left join](../../docs/database.md#selecting-joined-fields). The ticket must belong to the requested project or the server returns 404. The cursor filters events in `ON`, so a ticket with no later events returns an empty page. Each event's ticket ID is checked before the server returns it.
 
 History and the framed export carry the same JSON. Each new event includes a [UTC timestamp](../../docs/database.md#utc-timestamps). Legacy events have `"occurred_at": null`. Use the version as the cursor because multiple events can share an instant.
 
@@ -89,13 +99,16 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | Method and target | Inputs | Successful result |
 | --- | --- | --- |
 | POST /projects | `name` up to 64 bytes | 201 with project |
-| GET /projects | Optional cursor | Project list |
+| GET /projects | Optional `after` and `tickets` (`any`, `none`, `focus`, `ever_done`) | Project list |
+| GET /projects/preview | Optional `after`, optional pair `project` and `after_ticket` | Project IDs with up to two `focus_ticket_ids` each |
+| GET /projects/workload | Optional `after` | Project IDs and names with focus counts and first matching ticket IDs |
 | POST /projects/P/tickets | `title` up to 128 bytes, `priority` high or normal | 201 with open ticket at version 1 |
 | GET /projects/P/tickets | Optional `view=focus`, `after`, `status`, `priority` and `q` | Project ticket list |
 | GET /tickets | Same filters | Cross-project inbox |
 | GET /projects/P/tickets/T | None | One ticket |
 | GET /projects/P/tickets/by-uuid/UUID | None | One ticket in this project, 400 for a malformed UUID, 404 for an unknown or out-of-project ticket |
 | POST /projects/P/tickets/T/move | `version` and `status` | Updated ticket |
+| GET /projects/P/tickets/T/events/V | Positive version V | Historical event, current ticket and project |
 | GET /projects/P/tickets/T/history | Optional cursor | Activity list |
 | GET /projects/P/tickets/T/export | Optional cursor | Same events as framed JSON |
 

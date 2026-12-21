@@ -108,7 +108,11 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |
 | Load a member’s card and loans together | `preload`, `WithRelations` | [Sibling associations](../../docs/database.md#loading-sibling-associations) |
 | Keep the top matches for each parent | `preload_per_parent` | [Per-parent limits](../../docs/database.md#per-parent-limits) |
+| Filter parents without repeating them | `exists`, `exists_where`, `missing` | [Association filters](../../docs/database.md#association-filters) |
 | Read pairs in one statement | `inner_join`, `left_join`, `on` | [Association joins](../../docs/database.md#association-joins) |
+| Read selected fields from each model | `join.select(left, right)`, `db.all` | [Selecting joined fields](../../docs/database.md#selecting-joined-fields) |
+| Join nested or sibling associations | `join.inner_join`, `join.left_join_from_source` | [Joining multiple associations](../../docs/database.md#joining-multiple-associations) |
+| Summarize children per parent | `join.group_by(keys)?`, `db.grouped` | [Grouping joined rows](../../docs/database.md#grouping-joined-rows) |
 | Recover a rejected group inside a transaction | `tx.savepoint`, `SavepointSession`, `SavepointError` | [Booking fallback](../../docs/database.md#savepoints) |
 | Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
 | Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
@@ -162,7 +166,9 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 | `db.transaction(op)` | Commit on success and roll back on callback error |
 | `tx.fetch(query)`, `tx.all(select)` | Static typed statements and generated reads on the same session |
 
-Import `Session` for projected, grouped, distinct and aggregate reads inside a transaction. Custom session implementations provide `dialect` and `select` for generated reads. Any driver overriding `pluck` should accept `impl Into<Pluck<M>>` for its query parameter or inherit the provided implementation. Exhaustive `FetchError` matches should handle `Build`, `MissingOrder`, `MissingScalar` and `InvalidCursor`. Exhaustive `BuildError` matches need `ProjectionNullability`, `NullableCursor`, `CursorOrder`, `UngroupedOrder`, `DistinctOrder` and `UnsupportedDialect`.
+Import `Session` for projected, grouped, distinct and aggregate reads inside a transaction. For joined reports, `GroupBy<L, K, R>` uses left keys and right calculations. Existing `GroupBy<M, K>` annotations still work. Explicit `grouped::<M, K, A>` calls need a fourth argument for the measure model, usually inferred with `_`. Drivers that override `grouped` must support this extra model parameter or inherit the default method.
+
+Custom session implementations provide `dialect` and `select` for generated reads. Any driver overriding `pluck` should accept `impl Into<Pluck<M>>` for its query parameter or inherit the provided implementation. Exhaustive `FetchError` matches should handle `Build`, `MissingOrder`, `MissingScalar` and `InvalidCursor`. Exhaustive `BuildError` matches need `ProjectionNullability`, `NullableCursor`, `CursorOrder`, `UngroupedOrder`, `DistinctOrder` and `UnsupportedDialect`.
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 

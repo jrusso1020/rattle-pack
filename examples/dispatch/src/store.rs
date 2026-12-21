@@ -1,10 +1,10 @@
 //! The application joins typed models to a particular storage adapter.
-use crate::input::{Filters, Move, NewTicket};
+use crate::input::{Filters, Move, NewTicket, TicketFilter};
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     associations, db_enum, model, BuildError, ConstraintKind, Database, FieldError, Id,
     LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Session, Text,
-    Timestamp, TransactionError, Uuid, WriteError, WriteSession,
+    Timestamp, TransactionError, Uuid, WithChildren, WriteError, WriteSession,
 };
 
 model! {
@@ -137,8 +137,69 @@ fn ticket_page(filters: Filters) -> ResultOf<Select<Ticket>> {
     Ok(query)
 }
 
-pub fn projects(repo: &Postgres<'_>, after: Option<Id>) -> ResultOf<Vec<Project>> {
-    repo.all(project_page(after)?).map_err(|_| Problem::Storage)
+pub fn previews(
+    repo: &Postgres<'_>,
+    after: Option<Id>,
+    resume: Option<(Id, Id)>,
+) -> ResultOf<Vec<WithChildren<Id, Id>>> {
+    let mut focus = Ticket::select(PageLimit::new(2).unwrap())?;
+    focus.filter(Ticket::focus()?)?;
+    let mut page = project_page(after)?.join_per_parent(
+        Project::tickets()?,
+        focus,
+        Ticket::id()?,
+        Order::Asc,
+    )?;
+    if let Some((project, ticket)) = resume {
+        page.after(project, ticket)?;
+    }
+    repo.all(page.select(Project::id()?, Ticket::id()?)?)
+        .map_err(|_| Problem::Storage)
+}
+
+pub struct Workload {
+    pub project: Project,
+    pub focus_count: u64,
+    pub first_ticket_id: Option<Id>,
+}
+
+pub fn workload(repo: &Postgres<'_>, after: Option<Id>) -> ResultOf<Vec<Workload>> {
+    let mut join = project_page(after)?.left_join(Project::tickets()?)?;
+    // Keep every project, even when none of its tickets needs attention.
+    join.on(Ticket::focus()?)?;
+    let groups = join.group_by((Project::id()?, Project::name()?))?;
+    let rows = repo
+        .grouped(groups, (Ticket::id()?.count(), Ticket::id()?.min()))
+        .map_err(|_| Problem::Storage)?;
+    let mut result = Vec::new();
+    for ((id, name), (focus_count, first_ticket_id)) in rows {
+        result.push(Workload {
+            project: Project { id, name },
+            focus_count,
+            first_ticket_id,
+        });
+    }
+    Ok(result)
+}
+
+pub fn projects(
+    repo: &Postgres<'_>,
+    after: Option<Id>,
+    filter: Option<TicketFilter>,
+) -> ResultOf<Vec<Project>> {
+    let mut query = project_page(after)?;
+    if let Some(filter) = filter {
+        let tickets = Project::tickets()?;
+        query.filter(match filter {
+            TicketFilter::Any => tickets.exists()?,
+            TicketFilter::None => tickets.missing()?,
+            TicketFilter::Focus => tickets.exists_where(Ticket::focus()?)?,
+            TicketFilter::EverDone => tickets.exists_where(
+                Ticket::activities()?.exists_where(Activity::status()?.eq(&TicketStatus::Done))?,
+            )?,
+        })?;
+    }
+    repo.all(query).map_err(|_| Problem::Storage)
 }
 
 pub fn create_project(repo: &Postgres<'_>, name: Text) -> ResultOf<Project> {
@@ -293,24 +354,72 @@ pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> Re
     })
 }
 
+pub struct EventDetails {
+    pub event: Activity,
+    pub ticket: Ticket,
+    pub project: Project,
+}
+
+/// Read the historical transition and current board context in one snapshot.
+pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<EventDetails> {
+    let mut events = Activity::select(PageLimit::new(2).unwrap())?;
+    events
+        .eq(&Activity::ticket()?, &id)?
+        .eq(&Activity::version()?, &version)?;
+    let mut tickets = events.inner_join(Activity::parent()?)?;
+    tickets.on(Ticket::project()?.eq(&project))?;
+    let query = tickets.inner_join(Ticket::owner()?)?;
+    let mut rows = repo.all(query).map_err(|_| Problem::Storage)?;
+    let ((event, ticket), owner) = rows.pop().ok_or(Problem::Missing)?;
+    if !rows.is_empty() || owner.id != project || ticket.id != id || event.version != version {
+        return Err(Problem::Storage);
+    }
+    Ok(EventDetails {
+        event,
+        ticket,
+        project: owner,
+    })
+}
+
 pub fn history(
     repo: &Postgres<'_>,
     project: Id,
     id: Id,
     after: Option<Id>,
 ) -> ResultOf<Vec<Activity>> {
-    let (ticket, owner) = repo
-        .pluck_one(
-            ticket_lookup(project, TicketKey::Internal(id))?,
-            (Ticket::id()?, Ticket::project()?),
-        )
-        .map_err(|_| Problem::Storage)?
-        .ok_or(Problem::Missing)?;
-    if ticket != id || owner != project {
-        return Err(Problem::Storage);
+    let mut ticket = ticket_lookup(project, TicketKey::Internal(id))?;
+    ticket.with_limit(limit());
+    let mut query = ticket.left_join(Ticket::activities()?)?;
+    // Keep the ticket visible when the cursor is past the last event.
+    if let Some(version) = after {
+        query.on(Activity::version()?.gt(&version))?;
     }
-    let query = Activity::select(limit())?.page_by(Activity::version()?, Order::Asc, after)?;
-    let activity = Ticket::activities()?;
-    repo.children_by_key(&activity, ticket, query)
-        .map_err(|_| Problem::Storage)
+    query.order_by(&Activity::version()?, Order::Asc)?;
+    let fields = query.select(
+        (Ticket::id()?, Ticket::project()?),
+        (
+            Activity::version()?,
+            Activity::status()?,
+            Activity::occurred_at()?.optional(),
+        ),
+    )?;
+    let rows = repo.all(fields).map_err(|_| Problem::Storage)?;
+    if rows.is_empty() {
+        return Err(Problem::Missing);
+    }
+    let mut events = Vec::new();
+    for ((ticket, owner), event) in rows {
+        if ticket != id || owner != project {
+            return Err(Problem::Storage);
+        }
+        if let Some((version, status, occurred_at)) = event {
+            events.push(Activity {
+                ticket,
+                version,
+                status,
+                occurred_at,
+            });
+        }
+    }
+    Ok(events)
 }

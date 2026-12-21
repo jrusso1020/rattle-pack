@@ -1,6 +1,7 @@
 //! Nonempty, model-specific expressions for SELECT.
 use super::super::{
-    schema::RangeType, ArrayElement, FieldCode, Jsonb, PgArray, PgRange, RangeElement,
+    schema::RangeType, ArrayElement, Entity, FieldCode, JoinKeys, Jsonb, PgArray, PgRange,
+    RangeElement,
 };
 use super::{
     quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
@@ -37,6 +38,13 @@ enum Expression {
         column: &'static str,
         op: Operator,
         slots: usize,
+    },
+    Exists {
+        schema: &'static str,
+        table: &'static str,
+        outer: &'static str,
+        inner: &'static str,
+        condition: Option<Box<Self>>,
     },
     And(Box<(Self, Self)>),
     Or(Box<(Self, Self)>),
@@ -247,6 +255,42 @@ impl<M: Model> Column<M, Text> {
 }
 
 impl<M: Model> Predicate<M> {
+    pub(crate) fn related<R: Entity>(
+        keys: JoinKeys<M, R>,
+        condition: Option<Predicate<R>>,
+    ) -> Result<Self, BuildError> {
+        let target = R::table()?;
+        if !target.columns.contains(&keys.right) {
+            return Err(BuildError::UnknownColumn);
+        }
+        let (condition, terms, bindings) = match condition {
+            Some(filter) => {
+                filter.check_columns(target.columns)?;
+                if filter.terms >= MAX_FILTERS {
+                    return Err(BuildError::TooManyFilters);
+                }
+                (
+                    Some(Box::new(filter.expr)),
+                    filter.terms + 1,
+                    filter.bindings,
+                )
+            }
+            None => (None, 1, Vec::new()),
+        };
+        Ok(Self {
+            expr: Expression::Exists {
+                schema: target.schema,
+                table: target.name,
+                outer: keys.left,
+                inner: keys.right,
+                condition,
+            },
+            terms,
+            bindings,
+            model: PhantomData,
+        })
+    }
+
     /// Require both conditions within a single group.
     pub fn and(self, other: Self) -> Result<Self, BuildError> {
         self.combine(other, Expression::And)
@@ -292,8 +336,14 @@ impl<M: Model> Predicate<M> {
         }
     }
 
-    pub(super) fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8) {
-        self.render_qualified(sql, sqlite, number, b"");
+    pub(super) fn render(
+        &self,
+        sql: &mut Vec<u8>,
+        sqlite: bool,
+        number: &mut u8,
+        table: &'static str,
+    ) {
+        self.expr.render(sql, sqlite, number, Scope::Table(table));
     }
 
     pub(super) fn render_qualified(
@@ -301,9 +351,34 @@ impl<M: Model> Predicate<M> {
         sql: &mut Vec<u8>,
         sqlite: bool,
         number: &mut u8,
-        prefix: &'static [u8],
+        prefix: &[u8],
     ) {
-        self.expr.render(sql, sqlite, number, prefix);
+        self.expr.render(sql, sqlite, number, Scope::Join(prefix));
+    }
+}
+
+// The enclosing table needs qualification only inside a subquery. A dot
+// in each generated alias prevents collisions with legal model identifiers.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    Table(&'static str),
+    Join(&'a [u8]),
+    Related(usize, &'a [u8]),
+}
+
+impl Scope<'_> {
+    fn qualify(self, sql: &mut Vec<u8>) {
+        match self {
+            Self::Table(name) => {
+                quoted(sql, name);
+                sql.push(b'.');
+            }
+            Self::Join(prefix) => sql.extend_from_slice(prefix),
+            Self::Related(_, alias) => {
+                sql.extend_from_slice(alias);
+                sql.push(b'.');
+            }
+        }
     }
 }
 
@@ -311,34 +386,68 @@ impl Expression {
     fn allowed(&self, columns: &[&str]) -> bool {
         match self {
             Self::Test { column, .. } => columns.contains(column),
+            Self::Exists { outer, .. } => columns.contains(outer),
             Self::Not(expr) => expr.allowed(columns),
             Self::And(pair) | Self::Or(pair) => pair.0.allowed(columns) && pair.1.allowed(columns),
         }
     }
 
-    fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8, prefix: &'static [u8]) {
+    fn render(&self, sql: &mut Vec<u8>, sqlite: bool, number: &mut u8, scope: Scope<'_>) {
         match self {
+            Self::Exists {
+                schema,
+                table,
+                outer,
+                inner,
+                condition,
+            } => {
+                let depth = match scope {
+                    Scope::Related(n, _) => n + 1,
+                    _ => 1,
+                };
+                let alias = format!(r#""pack.{depth}""#);
+                let child = Scope::Related(depth, alias.as_bytes());
+                sql.extend_from_slice(b"EXISTS (SELECT 1 FROM ");
+                quoted(sql, schema);
+                sql.push(b'.');
+                quoted(sql, table);
+                sql.extend_from_slice(b" AS ");
+                sql.extend_from_slice(alias.as_bytes());
+                sql.extend_from_slice(b" WHERE ");
+                child.qualify(sql);
+                quoted(sql, inner);
+                sql.extend_from_slice(b" = ");
+                scope.qualify(sql);
+                quoted(sql, outer);
+                if let Some(condition) = condition {
+                    sql.extend_from_slice(b" AND ");
+                    condition.render(sql, sqlite, number, child);
+                }
+                sql.push(b')');
+            }
             Self::And(pair) | Self::Or(pair) => {
                 sql.push(b'(');
-                pair.0.render(sql, sqlite, number, prefix);
+                pair.0.render(sql, sqlite, number, scope);
                 sql.extend_from_slice(if matches!(self, Self::And(_)) {
                     b" AND "
                 } else {
                     b" OR "
                 });
-                pair.1.render(sql, sqlite, number, prefix);
+                pair.1.render(sql, sqlite, number, scope);
                 sql.push(b')');
             }
             Self::Not(expr) => {
                 sql.extend_from_slice(b"NOT (");
-                expr.render(sql, sqlite, number, prefix);
+                expr.render(sql, sqlite, number, scope);
                 sql.push(b')');
             }
             Self::Test { column, op, slots } => {
                 if matches!(op, Operator::LowerEqual) {
                     sql.extend_from_slice(b"lower(");
                 }
-                sql.extend_from_slice(prefix);
+                if !matches!(scope, Scope::Table(_)) {
+                    scope.qualify(sql);
+                }
                 quoted(sql, column);
                 sql.extend_from_slice(match op {
                     Operator::Like => b" LIKE ",

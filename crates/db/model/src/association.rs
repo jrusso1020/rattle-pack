@@ -3,7 +3,7 @@
 use super::select::MAX_FILTER_BINDINGS;
 use super::{
     verified, BindValue, BuildError, Column, Conflict, Delete, Dialect, Entity, FetchError, Id,
-    Insert, Model, PageLimit, RawRows, Select, Update, Uuid,
+    Insert, Model, PageLimit, Predicate, RawRows, Select, Update, Uuid,
 };
 
 mod replace;
@@ -741,6 +741,7 @@ pub struct JoinKeys<L: Model, R: Model> {
     pub(super) left: &'static str,
     pub(super) right: &'static str,
     pub(super) uuid: bool,
+    pub(super) left_nullable: bool,
     models: std::marker::PhantomData<(L, R)>,
 }
 
@@ -750,6 +751,7 @@ impl<L: Model, R: Model> JoinKeys<L, R> {
             left: left.name,
             right: right.name,
             uuid: K::UUID,
+            left_nullable: left.nullable,
             models: std::marker::PhantomData,
         }
     }
@@ -770,5 +772,49 @@ impl<P: Model, C: Model, K: ForeignKey> From<HasOne<P, C, K>> for JoinKeys<P, C>
 impl<C: Model, P: Model, K: ForeignKey> From<BelongsTo<C, P, K>> for JoinKeys<C, P> {
     fn from(relation: BelongsTo<C, P, K>) -> Self {
         Self::new(relation.foreign_column, relation.parent_column)
+    }
+}
+
+// Reuse the same traversal direction and mapped keys as the join builder.
+macro_rules! association_filters {
+    ($relation:ident) => {
+        impl<L: Model, R: Entity, K: ForeignKey> $relation<L, R, K> {
+            /// Match each source record with at least one related row.
+            pub fn exists(self) -> Result<Predicate<L>, BuildError> {
+                Predicate::related(self.into(), None)
+            }
+
+            /// Require a related row satisfying the entire predicate.
+            pub fn exists_where(self, condition: Predicate<R>) -> Result<Predicate<L>, BuildError> {
+                Predicate::related(self.into(), Some(condition))
+            }
+
+            /// Match records without a related row, including absent optional keys.
+            pub fn missing(self) -> Result<Predicate<L>, BuildError> {
+                Ok(self.exists()?.negate())
+            }
+        }
+    };
+}
+
+association_filters!(HasMany);
+association_filters!(HasOne);
+association_filters!(BelongsTo);
+
+impl<P: Model, J: Entity, T: Entity, A: ForeignKey, B: ForeignKey> Through<P, J, T, A, B> {
+    /// Require a link with a visible target.
+    pub fn exists(self) -> Result<Predicate<P>, BuildError> {
+        self.links.exists_where(self.targets.exists()?)
+    }
+
+    /// Require a link to a target satisfying the entire predicate.
+    pub fn exists_where(self, condition: Predicate<T>) -> Result<Predicate<P>, BuildError> {
+        self.links
+            .exists_where(self.targets.exists_where(condition)?)
+    }
+
+    /// Match records without a visible target through the link table.
+    pub fn missing(self) -> Result<Predicate<P>, BuildError> {
+        Ok(self.exists()?.negate())
     }
 }

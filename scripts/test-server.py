@@ -138,6 +138,11 @@ def check_request_budget():
 
 
 def check_healthy():
+    assert call(b"GET", b"/notes?history=summary", 200) == b""
+    assert call(b"GET", b"/notes?history=recent", 200) == b""
+    for bad in [b"note=1", b"before=1", b"note=0&before=1", b"note=1&before=2&before=1"]:
+        call(b"GET", b"/notes?history=recent&" + bad, 400)
+    call(b"GET", b"/notes?history=summary&note=1&before=1", 400)
     create_first_note()
     assert call(b"GET", b"/notes/1", 200) == FIRST_NOTE
     assert call(b"POST", b"/notes", 201, SECOND_NOTE) == b"2"
@@ -195,6 +200,12 @@ def check_healthy():
 
 
 def check_revisions():
+    for bad in [b"", b"after=1", b"history=", b"history=invalid", b"history=any&after=01",
+                b"history=edited&history=any", b"history=any&after=1&after=2", b"history=any&x=y"]:
+        call(b"GET", b"/notes?" + bad, 400)
+    assert call(b"GET", b"/notes?history=any", 200) == b"1\n2\n"
+    assert call(b"GET", b"/notes?history=edited", 200) == b""
+    assert call(b"GET", b"/notes?history=missing", 200) == b""
     public = b"/notes/2/public-id"
     key = call(b"GET", public, 200)
     parsed = UUID(key.decode("ascii"))
@@ -242,6 +253,49 @@ def check_revisions():
     assert call(b"GET", created, 200) == instant
     assert call(b"GET", public, 200) == key
     assert call(b"GET", lookup + key, 200) == body
+    # Eleven edits must produce one matching note, with no body in the listing.
+    assert call(b"GET", b"/notes?history=edited", 200) == b"2\n"
+    assert call(b"GET", b"/notes?after=1&history=any", 200) == b"2\n"
+    assert call(b"GET", b"/notes?history=edited&after=2", 200) == b""
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", b"/notes?history=edited", close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == 2
+        expect_closed(reader)
+    # The first revision has fallen off the ten-entry history page.
+    compare = b"/notes/2/compare"
+    pair = b"1 " + SECOND_NOTE + b"\n12 " + body + b"\n"
+    assert call(b"GET", compare + b"?from=1&to=12", 200) == pair
+    assert call(b"GET", compare + b"?to=2&from=12", 200) == b"12 " + body + b"\n2 Ada's second draft; $1\n"
+    assert call(b"GET", compare + b"?from=1&to=1", 200) == (b"1 " + SECOND_NOTE + b"\n") * 2
+    assert call(b"GET", compare + b"?from=99&to=12", 200) == b"99\n12 " + body + b"\n"
+    assert call(b"GET", compare + b"?from=12&to=99", 200) == b"12 " + body + b"\n99\n"
+    call(b"GET", b"/notes/999/compare?from=1&to=12", 404)
+    for bad in [b"", b"?from=1", b"?from=01&to=2", b"?to=0&from=1",
+                b"?from=1&to=2&to=3", b"?from=1&to=2&extra=1"]:
+        call(b"GET", compare + bad, 400)
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", compare + b"?from=1&to=12", close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == len(pair)
+        expect_closed(reader)
+    recent = b"/notes?history=recent"
+    assert call(b"GET", recent, 200) == b"1 1\n2 12 11\n"
+    assert call(b"GET", recent + b"&after=1", 200) == b"2 12 11\n"
+    for version in range(11, 0, -2):
+        target = recent + f"&note=2&before={version}".encode()
+        tail = f" {version - 1} {version - 2}" if version > 1 else ""
+        assert call(b"GET", target, 200) == f"1 1\n2{tail}\n".encode()
+    summary = b"1 1 1\n2 12 12\n"
+    assert call(b"GET", b"/notes?history=summary", 200) == summary
+    assert call(b"GET", b"/notes?after=1&history=summary", 200) == b"2 12 12\n"
+    assert call(b"GET", b"/notes?history=summary&after=2", 200) == b""
+    call(b"GET", b"/notes?history=summary&after=0", 400)
+    with connect() as (sock, reader):
+        sock.sendall(request(b"HEAD", b"/notes?history=summary", close=True))
+        headers, _ = response(reader, 200, head_only=True)
+        assert int(headers[b"content-length"]) == len(summary)
+        expect_closed(reader)
     expected = b"".join(entries)
     assert call(b"GET", b"/notes/2/revisions", 200) == expected
     with connect() as (sock, reader):
@@ -264,9 +318,22 @@ def main():
         assert call(b"GET", b"/notes/2", 200) == SECOND_NOTE
         assert call(b"GET", b"/notes/2/revisions", 200) == b"1 " + SECOND_NOTE + b"\n"
     elif args.empty_history is not None:
+        call(b"GET", b"/notes/1", 500)
+        assert call(b"GET", b"/notes/1/revisions", 200) == b"1 " + FIRST_NOTE + b"\n"
+        assert call(b"GET", b"/notes?history=summary", 200) == (
+            b"1 1 1\n2 12 12\n" + f"{args.empty_history} 0 -\n".encode()
+        )
+        assert call(b"GET", b"/notes?history=recent", 200) == (
+            b"1 1\n2 12 11\n" + f"{args.empty_history}\n".encode()
+        )
+        target = f"/notes/{args.empty_history}/compare?from=1&to=2".encode()
+        assert call(b"GET", target, 200) == b"1\n2\n"
+        assert call(b"GET", b"/notes/1/compare?from=2&to=1", 200) == b"2\n1 " + FIRST_NOTE + b"\n"
         target = f"/notes/{args.empty_history}/revisions".encode()
         assert call(b"GET", target, 200) == b""
-        print("A note without revisions returned an empty history.")
+        assert call(b"GET", b"/notes?history=missing", 200) == f"{args.empty_history}\n".encode()
+        assert call(b"GET", b"/notes?history=any", 200) == b"1\n2\n"
+        print("A note without revisions appeared only in the missing history filter.")
     elif args.revisions:
         check_revisions()
     elif args.rewritten_note:
@@ -274,6 +341,10 @@ def main():
         assert call(b"GET", b"/notes/1", 200) == FIRST_NOTE
     elif args.offline_db:
         call(b"GET", b"/notes/1", 500)
+        call(b"GET", b"/notes?history=missing", 500)
+        call(b"GET", b"/notes?history=summary", 500)
+        call(b"GET", b"/notes?history=recent", 500)
+        call(b"GET", b"/notes/1/compare?from=1&to=2", 500)
         print("Unavailable database returned a framed 500 response.")
     else:
         check_healthy()

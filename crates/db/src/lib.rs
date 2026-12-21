@@ -354,6 +354,56 @@
 //! }
 //! ```
 //!
+//! Joined fields stay on their declared side of the join.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::owner(author); }
+//! let query = Author::select(PageLimit::new(2).unwrap()).unwrap()
+//!     .left_join(Author::books().unwrap()).unwrap();
+//! let _ = query.select(Book::author().unwrap(), Author::id().unwrap());
+//! ```
+//!
+//! The next association must start on the latest model. To return to
+//! the root, use a method ending in `_from_source`.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{associations, model, Id, PageLimit};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::owner(author); }
+//! let books = Author::select(PageLimit::new(2).unwrap()).unwrap()
+//!     .left_join(Author::books().unwrap()).unwrap();
+//! let _ = books.left_join(Author::books().unwrap());
+//! ```
+//!
+//! Grouped join calculations must use columns on the right.
+//!
+//! ```compile_fail,E0277
+//! use pack_db::{associations, model, Database, Id, PageLimit, Postgres};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::owner(author); }
+//! fn counts(db: &Postgres<'_>) {
+//!     let groups = Author::select(PageLimit::new(2).unwrap()).unwrap()
+//!         .left_join(Author::books().unwrap()).unwrap()
+//!         .group_by(Author::id().unwrap()).unwrap();
+//!     let _ = db.grouped(groups, Author::id().unwrap().count());
+//! }
+//! ```
+//!
+//! A relationship condition must describe a row at the other end.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{associations, model, Id};
+//! model! { pub struct Author("authors") { pub id: Id } }
+//! model! { pub struct Book("books") { pub author: Id } }
+//! associations! { pub has_many Author::books(id) => Book::owner(author); }
+//! let _ = Author::books().unwrap().exists_where(Author::id().unwrap().is_null());
+//! ```
+//!
 //! Lowercase index expressions require a text column.
 //!
 //! ```compile_fail,E0308
@@ -554,14 +604,14 @@ pub use pack_model::{
     Conflict, ConstraintKind, Creation, CreationResult, CursorKey, CustomField, Date, Decimal,
     Delete, Dialect, Edit, Entity, FetchError, FieldCode, FieldError, FieldWrite, Fields,
     ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Having, Id, Inner, Insert, Join, JoinKeys,
-    Jsonb, Left, LikePattern, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough,
-    LocalTimestamp, Migration, Model, Nested, NestedCast, NestedChangeset, NestedError,
-    NestedResult, NestedWrite, NestedWriteError, OptionalColumn, Order, PageLimit, Param, Params,
-    PgArray, PgRange, Pluck, Predicate, Preload, PreloadError, PreloadMany, Projection, Query,
-    RangeElement, RawRow, RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult,
-    ReturningSession, Row, RowError, Select, Siblings, Table, Text, Through, Time, Timestamp,
-    Update, Uuid, WithChild, WithChildren, WithParent, WithRelations, WriteError, WriteResult,
-    WriteSession, WriteStatement,
+    JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Jsonb, Left, LikePattern, LinkChanges,
+    LinkSession, Loaded, LoadedParents, LoadedThrough, LocalTimestamp, Migration, Model, Nested,
+    NestedCast, NestedChangeset, NestedError, NestedResult, NestedWrite, NestedWriteError,
+    OptionalColumn, Order, PageLimit, Param, Params, PathFields, PgArray, PgRange, Pluck,
+    Predicate, Preload, PreloadError, PreloadMany, Projection, Query, RangeElement, RawRow,
+    RawRows, ReadQuery, ReplaceError, ReplaceResult, ReturningResult, ReturningSession, Row,
+    RowError, Select, Siblings, Table, Text, Through, Time, Timestamp, Update, Uuid, WithChild,
+    WithChildren, WithParent, WithRelations, WriteError, WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 

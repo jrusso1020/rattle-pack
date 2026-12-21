@@ -1,9 +1,10 @@
 //! Grouped reports share projections, row bounds and parameter accounting with SELECT.
-use super::super::{verified, BindValue, Dialect, Order, Param, PhantomData, MAX_ORDERINGS};
+use super::super::join::{fields, JoinClause};
+use super::super::{verified, BindValue, Dialect, Order, Param, PhantomData, Table, MAX_ORDERINGS};
 use super::{
-    fetch_decoded, render_list, render_names, Aggregate, Aggregates, BuildError, Date, Decimal,
-    FetchError, Fields, Id, LocalTimestamp, Model, Projection, RawRows, Row, Select, Term, Text,
-    Time, Timestamp, MAX_COLUMNS,
+    fetch_decoded, render_list, Aggregate, Aggregates, BuildError, Date, Decimal, FetchError,
+    Fields, Id, LocalTimestamp, Model, Projection, RawRows, Row, Select, Term, Text, Time,
+    Timestamp, MAX_COLUMNS,
 };
 
 /// One pair per group. Either half can be a scalar or tuple.
@@ -68,53 +69,77 @@ comparisons!(Option<i64>, i64, BindValue::to_bind_bytes);
 
 /// A filtered selection grouped by typed keys. The limit applies to output groups.
 #[must_use]
-pub struct GroupBy<M: Model, K> {
+pub struct GroupBy<M: Model, K, R: Model = M> {
+    join: Option<(JoinClause<R>, bool)>,
     query: Select<M>,
     keys: K,
     names: Vec<&'static str>,
-    having: Vec<Having<M>>,
+    having: Vec<Having<R>>,
     orderings: Vec<(Term, Order)>,
 }
 
 impl<M: Model> Select<M> {
     /// Group all matching rows. Existing ordering must refer to grouping keys.
     pub fn group_by<K: Projection<M, Fields>>(self, keys: K) -> Result<GroupBy<M, K>, BuildError> {
-        let names = self.key_names(&keys)?;
-        if self.orderings.iter().any(|(name, _)| !names.contains(name)) {
+        GroupBy::new(self, keys, None)
+    }
+}
+
+impl<M: Model, K: Projection<M, Fields>, R: Model> GroupBy<M, K, R> {
+    pub(crate) fn new(
+        query: Select<M>,
+        keys: K,
+        join: Option<(JoinClause<R>, bool)>,
+    ) -> Result<Self, BuildError> {
+        let names = query.table.field_names(&keys)?;
+        if query
+            .orderings
+            .iter()
+            .any(|(name, _)| !names.contains(name))
+        {
             return Err(BuildError::UngroupedOrder);
         }
-        let orderings = self.field_order();
-        Ok(GroupBy {
-            query: self,
+        let orderings = query.field_order();
+        Ok(Self {
+            query,
+            join,
             keys,
             names,
             having: vec![],
             orderings,
         })
     }
-}
 
-impl<M: Model, K: Projection<M, Fields>> GroupBy<M, K> {
+    fn measure_columns(&self) -> &'static [&'static str] {
+        match &self.join {
+            Some((clause, _)) => clause.target.columns,
+            None => self.query.table.columns,
+        }
+    }
+
     /// Require one more condition. The original scope and other conditions still apply.
-    pub fn having(&mut self, condition: Having<M>) -> Result<&mut Self, BuildError> {
-        self.query.check_term(condition.term)?;
+    pub fn having(&mut self, condition: Having<R>) -> Result<&mut Self, BuildError> {
+        condition.term.check(self.measure_columns())?;
         if condition.value.is_empty() || condition.value.len() > 8192 {
             return Err(BuildError::InvalidBinding);
         }
         let total = self.having.len() + 1;
-        self.query.check_filter_room(total, total)?;
+        match &self.join {
+            Some((clause, _)) => clause.check_room(&self.query, total, total)?,
+            None => self.query.check_filter_room(total, total)?,
+        }
         self.having.push(condition);
         Ok(self)
     }
 
     /// Order by a calculation. Remaining key columns break ties in ascending order.
-    pub fn order_by<T, R>(
+    pub fn order_by<T, V>(
         &mut self,
-        measure: Aggregate<M, T, R>,
+        measure: Aggregate<R, T, V>,
         direction: Order,
     ) -> Result<&mut Self, BuildError> {
         let term = measure.term();
-        self.query.check_term(term)?;
+        term.check(self.measure_columns())?;
         if self.orderings.len() >= MAX_ORDERINGS {
             return Err(BuildError::TooManyOrderings);
         }
@@ -122,7 +147,7 @@ impl<M: Model, K: Projection<M, Fields>> GroupBy<M, K> {
         Ok(self)
     }
 
-    pub(crate) fn fetch<A: Projection<M, Aggregates>, E, F>(
+    pub(crate) fn fetch<A: Projection<R, Aggregates>, E, F>(
         mut self,
         measures: A,
         dialect: Dialect,
@@ -131,32 +156,35 @@ impl<M: Model, K: Projection<M, Fields>> GroupBy<M, K> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        let query = self.query.with_dialect(dialect);
-        let terms = query
-            .terms::<Aggregates, A>(&measures)
+        let terms = Table::<R>::terms_for::<Aggregates, A>(self.measure_columns(), &measures)
             .map_err(FetchError::Build)?;
+        let query = self.query.with_dialect(dialect);
         let width = self.names.len() + terms.len();
         if width > MAX_COLUMNS {
             return Err(FetchError::Build(BuildError::ColumnCount));
         }
         let mut sql = b"SELECT ".to_vec();
-        render_names(&mut sql, &self.names);
+        let joined = self.join.is_some();
+        let prefix: &[u8] = if joined { b"l." } else { b"" };
+        fields(&mut sql, prefix, &self.names);
         sql.extend_from_slice(b", ");
-        render_list(&mut sql, &terms);
-        let mut number = query.render_source(&mut sql);
+        render_list(&mut sql, &terms, joined);
+        let (mut number, mut values) = match &self.join {
+            Some((clause, outer)) => clause.render(query, *outer, dialect, &mut sql),
+            None => (query.render_source(&mut sql), query.filter_values()),
+        };
         sql.extend_from_slice(b" GROUP BY ");
-        render_names(&mut sql, &self.names);
+        fields(&mut sql, prefix, &self.names);
         let sqlite = dialect == Dialect::Sqlite;
-        let mut values = query.filter_values();
         for (index, condition) in self.having.into_iter().enumerate() {
             sql.extend_from_slice(if index == 0 { b" HAVING " } else { b" AND " });
-            condition.term.render(&mut sql);
+            condition.term.render(&mut sql, joined);
             sql.extend_from_slice(condition.operator);
             verified::append_placeholder(&mut sql, sqlite, number);
             number += 1;
             values.push(condition.value);
         }
-        query.finish_keys(&mut sql, self.orderings, &self.names, number);
+        query.finish_keys(&mut sql, self.orderings, &self.names, number, joined);
         values.push(Param::Limit(query.limit).to_bytes());
         let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
         fetch_decoded(sql, values, query.max_rows(), execute, |raw| {

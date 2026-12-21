@@ -139,13 +139,14 @@ fn seeded_history_survives_short_reads_and_interruptions() {
 
 #[test]
 fn ticket_filters_are_closed_and_scoped() {
+    use input::Scope;
     let filters = input::filters(
         Some(b"priority=high&after=12&status=doing&q=Test+%25_!&view=focus"),
-        true,
+        Scope::Tickets,
     )
     .unwrap();
     assert!(filters.focus);
-    assert!(!input::filters(None, true).unwrap().focus);
+    assert!(!input::filters(None, Scope::Tickets).unwrap().focus);
     assert_eq!(filters.after.unwrap().get(), 12);
     assert_eq!(filters.title_contains.unwrap().as_bytes(), b"Test %_!");
     assert_eq!(filters.status, Some(store::TicketStatus::InProgress));
@@ -168,11 +169,11 @@ fn ticket_filters_are_closed_and_scoped() {
         "project_id=4",
         "priority=high&",
     ] {
-        assert!(input::filters(Some(bad.as_bytes()), true).is_none());
+        assert!(input::filters(Some(bad.as_bytes()), Scope::Tickets).is_none());
     }
-    assert!(input::filters(Some(b"status=open"), false).is_none());
-    assert!(input::filters(Some(b"q=search"), false).is_none());
-    assert!(input::filters(Some(b"view=focus"), false).is_none());
+    assert!(input::filters(Some(b"status=open"), Scope::Cursor).is_none());
+    assert!(input::filters(Some(b"q=search"), Scope::Cursor).is_none());
+    assert!(input::filters(Some(b"view=focus"), Scope::Cursor).is_none());
 }
 
 #[test]
@@ -239,4 +240,22 @@ fn full_width_activity_and_legacy_rows_fit_the_frame() {
     assert!(output::frames(std::slice::from_ref(&event)).is_some());
     event.occurred_at = None;
     assert!(event.json().contains(r#""occurred_at":null"#));
+}
+
+#[test]
+fn project_filters_accept_only_project_scoped_conditions() {
+    use input::{filters, Scope, TicketFilter};
+    let parsed = filters(Some(b"tickets=ever_done&after=2"), Scope::Projects).unwrap();
+    assert_eq!(parsed.tickets, Some(TicketFilter::EverDone));
+    assert_eq!(parsed.after.unwrap().get(), 2);
+    assert!(filters(Some(b"tickets=any"), Scope::Tickets).is_none());
+    assert!(filters(Some(b"tickets=focus"), Scope::Cursor).is_none());
+    for bad in [
+        "tickets=any&tickets=none",
+        "tickets=",
+        "tickets=unknown",
+        "tickets=none&view=focus",
+    ] {
+        assert!(filters(Some(bad.as_bytes()), Scope::Projects).is_none());
+    }
 }

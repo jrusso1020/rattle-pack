@@ -88,9 +88,10 @@ macro_rules! read_methods {
         }
 
         /// Return a bounded page of group keys and their calculated values.
-        fn grouped<M: Model, K: Projection<M, Fields>, A: Projection<M, Aggregates>>(
+        /// After a join, group keys belong to the left model and measures to the right.
+        fn grouped<M: Model, K: Projection<M, Fields>, A: Projection<R, Aggregates>, R: Model>(
             &$($access)? self,
-            query: GroupBy<M, K>,
+            query: GroupBy<M, K, R>,
             measures: A,
         ) -> Result<GroupedRows<K::Output, A::Output>, FetchError<Self::Error>> {
             query.fetch(measures, self.dialect(), |sql, params, max| self.select(sql, params, max))

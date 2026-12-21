@@ -47,7 +47,17 @@ The [Note declaration](src/model.rs) generates its typed ID filter and row decod
 
 `PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) uses the same plan with `revise_note` as the first step. A missing or stale note stops the plan before `append_revision`. The harness revokes permission to append a revision and checks the previous body and history survive.
 
-`GET /notes/2/revisions` uses a [left join](../../docs/database.md#association-joins) on `Note::revisions()` to return the latest ten entries, newest first. A missing note returns `404`. An existing note without revisions returns `200` with an empty body. Each line is a decimal version, one space, the original body and a newline. Read the first version before editing. `HEAD` returns the same content length.
+`GET /notes?history=edited` returns the IDs of notes with a recorded revision above version 1. Use `history=any` for notes with any revision, including their initial version, and `history=missing` to find gaps. These [association filters](../../docs/database.md#association-filters) return up to ten IDs in ascending order, one per line, without note bodies. Append `&after=2` to continue after note 2. Repeated or invalid parameters return 400. `HEAD` returns the same content length.
+
+Use `GET /notes?history=recent` for the two latest revision numbers per note. Each line starts with the note ID. A line containing just the ID means this page has no revisions. If the response includes `2 12 11`, request `/notes?history=recent&note=2&before=11` to get versions 10 and 9 for note 2. The other notes still show their newest versions. Use `after` to move past a note ID. One [joined query](../../docs/database.md#paging-children-per-parent) reads up to ten notes without fetching bodies.
+
+Use `GET /notes?history=summary` to audit revision history without fetching any bodies. Each line gives the note ID, revision count and latest version. For example, `2 12 12` means note 2 has twelve recorded revisions and its latest is version 12. A note without revisions has a zero count and a dash for the version. The [grouped left join](../../docs/database.md#grouping-joined-rows) counts every revision before limiting the page to ten notes. Continue with `&after=2` for IDs above 2.
+
+Compare any two versions with `GET /notes/2/compare?from=1&to=12`. The [query](src/model.rs) joins the same [association twice](../../docs/database.md#joining-multiple-associations), once per version. Both revisions come from one snapshot even if the first is outside the latest ten entries.
+
+The response has two lines in request order. Each line contains the requested version, one space and the saved body. A missing revision produces just its version and a newline. A missing note returns 404. Both version parameters are required and must be positive decimal IDs. Unknown or repeated parameters return 400.
+
+`GET /notes/2/revisions` uses a [left join](../../docs/database.md#association-joins) on `Note::revisions()` to return the latest ten entries, newest first. The [field selection](../../docs/database.md#selecting-joined-fields) reads only the ID from the current note, plus each revision's version, body and relationship key. A missing note returns `404`. An existing note without revisions returns `200` with an empty body. Each line is a decimal version, one space, the original body and a newline. Read the first version before editing. `HEAD` returns the same content length.
 
 ## What crosses the wire?
 

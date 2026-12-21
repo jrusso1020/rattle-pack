@@ -126,7 +126,8 @@ def seed():
     return project["id"]
 
 
-HELP = """projects                      list projects
+HELP = """projects [any|none|focus|ever_done]   list projects by ticket activity
+workload                      show focus counts and first ticket per project
 new NAME                      create and select a project
 use PROJECT                   select a project
 board [focus] [STATUS] [PRIORITY]   show the current project
@@ -136,6 +137,7 @@ inbox [focus] [STATUS] [PRIORITY]   list tickets across projects
 add high|normal TITLE         create a ticket
 move TICKET VERSION STATUS    open -> doing -> done -> open
 show TICKET|UUID              show a ticket and its public UUID
+event TICKET VERSION          compare a past event with the ticket now
 history TICKET                decode the framed activity log
 help                          show this list
 quit                          discard the session"""
@@ -154,8 +156,14 @@ def console():
             if verb == "quit":
                 break
             if verb == "projects":
-                for p in pages("/projects"):
+                filters = {"tickets": args.strip()} if args.strip() else {}
+                for p in pages("/projects", filters=filters):
                     print(p["id"], p["name"])
+            elif verb == "workload" and not args:
+                for p in pages("/projects/workload"):
+                    first = p["first_ticket_id"]
+                    label = f"first #{first}" if first is not None else "clear"
+                    print(f'{p["name"]}   {p["focus_count"]} in focus   {label}')
             elif verb == "new":
                 project = request("/projects", {"name": args})["id"]
                 board(project)
@@ -179,6 +187,12 @@ def console():
                 ticket = request(f"{path}/{target}")
                 display(ticket)
                 print(ticket["public_id"])
+            elif verb == "event":
+                ticket, version = args.split()
+                detail = request(f"{path}/{int(ticket)}/events/{int(version)}")
+                print(detail["project"]["name"])
+                print(f'v{detail["event"]["version"]} {detail["event"]["status"]} -> now')
+                display(detail["ticket"])
             elif verb == "history":
                 url = f"{path}/{int(args)}/export"
                 cursor = 0

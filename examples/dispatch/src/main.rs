@@ -53,16 +53,22 @@ fn route(repo: &Postgres<'_>, req: Request) -> Result<Response, Failure> {
     if get && !req.body.is_empty() || post && query.is_some() {
         return Err(Failure::Invalid);
     }
-    let tickets = matches!(
-        parts.as_slice(),
-        [b"", b"tickets"] | [b"", b"projects", _, b"tickets"]
-    );
-    let filters = input::filters(query, tickets).ok_or(Failure::Invalid)?;
+    let scope = match parts.as_slice() {
+        [b"", b"projects", b"preview"] => input::Scope::Preview,
+        [b"", b"projects"] => input::Scope::Projects,
+        [b"", b"tickets"] | [b"", b"projects", _, b"tickets"] => input::Scope::Tickets,
+        _ => input::Scope::Cursor,
+    };
+    let filters = input::filters(query, scope).ok_or(Failure::Invalid)?;
     let after = filters.after;
     let ok = Status::Ok;
     let created = Status::Created;
     let (status, json) = match parts.as_slice() {
-        [b"", b"projects"] if get => (ok, list(&store::projects(repo, after)?)),
+        [b"", b"projects"] if get => (ok, list(&store::projects(repo, after, filters.tickets)?)),
+        [b"", b"projects", b"preview"] if get => {
+            (ok, list(&store::previews(repo, after, filters.resume)?))
+        }
+        [b"", b"projects", b"workload"] if get => (ok, list(&store::workload(repo, after)?)),
         [b"", b"projects"] if post => (
             created,
             store::create_project(repo, input::project(&req.body)?)?.json(),
@@ -98,6 +104,12 @@ fn route(repo: &Postgres<'_>, req: Request) -> Result<Response, Failure> {
             ok,
             store::move_ticket(repo, id(p)?, id(t)?, input::movement(&req.body)?)?.json(),
         ),
+        [b"", b"projects", p, b"tickets", t, b"events", v] if get => {
+            if query.is_some() {
+                return Err(Failure::Invalid);
+            }
+            (ok, store::event(repo, id(p)?, id(t)?, id(v)?)?.json())
+        }
         [b"", b"projects", p, b"tickets", t, b"history"] if get => {
             (ok, list(&store::history(repo, id(p)?, id(t)?, after)?))
         }

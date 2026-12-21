@@ -7,7 +7,9 @@ use super::{
 use std::marker::PhantomData;
 
 mod join;
-pub use join::{Entity, Inner, Join, Left};
+pub use join::{
+    Entity, Inner, Join, JoinPath, JoinedFields, JoinedPage, JoinedPageFields, Left, PathFields,
+};
 mod preload;
 pub use preload::{
     Preload, PreloadMany, Siblings, WithChild, WithChildren, WithParent, WithRelations,
@@ -102,6 +104,12 @@ pub enum BuildError {
     UngroupedOrder,
     DistinctOrder,
     PreloadOrder,
+    PageBudget {
+        parents: u16,
+        children: u16,
+    },
+    DuplicateCursor,
+    JoinSource,
     UnsupportedDialect,
     NullKey,
     ProtectedColumn,
@@ -527,7 +535,7 @@ impl<M: Model> Select<M> {
             } else {
                 sql.extend_from_slice(b" AND ");
             }
-            filter.render(sql, sqlite, &mut number);
+            filter.render(sql, sqlite, &mut number, self.table.name);
         }
 
         number
