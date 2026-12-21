@@ -1,5 +1,6 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_db::migration::MigrationError;
+use pack_db::postgres::catalog::{ConstraintType, Generation};
 use pack_db::postgres::Error;
 use pack_db::schema::{
     BigInt, Change, Column, ForeignKey, Kind, Table, Text as SqlText, Uuid as SqlUuid,
@@ -840,6 +841,30 @@ fn evolve_archive(db: &Postgres<'_>, changes: &mut Vec<Migration>) -> Result<(),
     Ok(())
 }
 
+fn inspect_catalog(db: &Postgres<'_>, changes: &[Migration]) {
+    let public = db.inspect_schema("public").unwrap();
+    assert!(public.table("pack_migrations").is_none());
+    let volumes = public.table("volumes").unwrap();
+    assert!(volumes.constraints.iter().any(|c| {
+        c.name == "volume_shelf" && c.kind == ConstraintType::ForeignKey && c.validated
+    }));
+
+    // The migration version is shared, even though these tables are not.
+    let archive = db.schema_snapshot("archive", changes).unwrap();
+    assert_eq!(archive.version(), 9);
+    assert!(archive.schema().table("editions").is_none());
+    let publications = archive.schema().table("publications").unwrap();
+    let time = publications
+        .columns
+        .iter()
+        .find(|c| c.name == "recorded_at")
+        .unwrap();
+    assert!(time.nullable);
+    assert!(matches!(&time.generation, Generation::Default(sql) if sql == "CURRENT_TIMESTAMP"));
+    assert!(!archive.as_str().contains("Archived book"));
+    println!("Live catalog found the composite shelf key and the archive timestamp default.");
+}
+
 fn reverse_indexes(db: &Postgres<'_>, changes: &mut Vec<Migration>) {
     changes.push(
         Migration::reversible_schema(
@@ -1019,4 +1044,5 @@ fn main() {
     evolve_archive(&db, &mut changes).unwrap();
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
     reverse_indexes(&db, &mut changes);
+    inspect_catalog(&db, &changes);
 }

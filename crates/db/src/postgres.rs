@@ -1,4 +1,5 @@
 //! PostgreSQL sessions, migration rendering and errors for local development.
+pub mod catalog;
 mod explain;
 pub use explain::{ExplainError, PlanKind, QueryPlan};
 mod locking;

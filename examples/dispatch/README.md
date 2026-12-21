@@ -21,6 +21,8 @@ The [third migration](src/migrations/003_public_id.sql) assigns a unique [UUID](
 
 Version 4 adds [an index](src/schema.rs) for project boards filtered by status and paged by ticket ID. The sandbox uses [`--revert-to 3`](../../docs/database.md#reverting-migrations) to remove this index and `--migrate` to restore it. The legacy ticket keeps its UUID and activity. Earlier versions have no reverse steps.
 
+The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
+
 ## Try an edit conflict
 
 The console starts with three tickets. An exclamation mark indicates high priority.

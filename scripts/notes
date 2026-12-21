@@ -41,6 +41,7 @@ notes_binary="$tmp/notes"
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc "SELECT public_id FROM notes ORDER BY id") == "$keys" ]]
   [[ $(sql -Atc "SELECT to_regclass('public.revisions_by_version') IS NOT NULL") == t ]]
+  docker exec "$client" /tmp/migrator --schema-snapshot | cmp - examples/notes/schema.jsonl
   echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install and index rollback.'
   if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
     docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
@@ -54,10 +55,16 @@ notes_binary="$tmp/notes"
         WHEN 2 THEN 'second note' ELSE 'Callback note' END") == t ]]
     echo 'Independent SQL confirmed both original histories and one committed note and revision after callback failure.'
   fi
+  # The ledger still matches after an out-of-band change. Only the missing
+  # index line should differ from the reviewed snapshot.
+  sql -q -c 'DROP INDEX public.revisions_by_version'
+  docker exec "$client" /tmp/migrator --schema-snapshot >"$tmp/drift"
+  grep -Fv '"index": "revisions_by_version"' examples/notes/schema.jsonl | cmp - "$tmp/drift"
+  echo 'Snapshot detected a missing index at the same schema version.'
 )
 
 start_database
-migrate_app "$tmp/notes"
+migrate_app "$tmp/notes" examples/notes/schema.jsonl
 # The native renderer must preserve the exact migration ledger, including newlines.
 sql -Atc 'SELECT body FROM public.pack_migrations WHERE version = 1' |
   cmp - <(cat examples/notes/src/migrations/001_notes.sql; echo)
