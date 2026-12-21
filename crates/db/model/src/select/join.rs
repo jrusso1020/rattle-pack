@@ -1,6 +1,6 @@
 //! Declared association joins, typed field projections and grouped reports.
 mod path;
-use super::super::{fetch_decoded, JoinKeys};
+use super::super::{association::JoinPart, fetch_decoded, JoinKeys};
 use super::{
     quoted, sealed, verified, BuildError, Column, Dialect, FetchError, FieldCode, Fields, GroupBy,
     Model, Order, Param, PhantomData, Predicate, Projection, RawRows, ReadQuery, Row, RowError,
@@ -32,8 +32,6 @@ pub struct JoinPath<P, R: Model, K> {
     previous: P,
     clause: JoinClause<R>,
     from_source: bool,
-    uuid: bool,
-    left_nullable: bool,
     orderings: Vec<(&'static str, Order)>,
     kind: PhantomData<K>,
 }
@@ -42,8 +40,7 @@ pub struct JoinPath<P, R: Model, K> {
 // and parameter order. Grouping changes only projection and the query tail.
 pub(crate) struct JoinClause<R: Model> {
     pub(crate) target: Table<R>,
-    left_key: usize,
-    right_key: usize,
+    parts: Vec<JoinPart>,
     conditions: Vec<Predicate<R>>,
 }
 
@@ -67,13 +64,7 @@ impl<R: Model> JoinClause<R> {
         sql: &mut Vec<u8>,
     ) -> (u8, Vec<Vec<u8>>) {
         let mut from = FromSql::new(source, dialect);
-        from.append(
-            self,
-            outer,
-            b"l.",
-            source.table.columns[self.left_key],
-            b"r.",
-        );
+        from.append(self, outer, b"l.", b"r.");
         from.finish(source);
         sql.extend_from_slice(&from.sql);
         (from.number, from.values)
@@ -106,7 +97,6 @@ impl FromSql {
         clause: &JoinClause<R>,
         outer: bool,
         parent: &[u8],
-        left_key: &str,
         prefix: &[u8],
     ) {
         let sql = &mut self.sql;
@@ -119,11 +109,16 @@ impl FromSql {
         sql.extend_from_slice(b" AS ");
         sql.extend_from_slice(&prefix[..prefix.len() - 1]);
         sql.extend_from_slice(b" ON ");
-        sql.extend_from_slice(parent);
-        quoted(sql, left_key);
-        sql.extend_from_slice(b" = ");
-        sql.extend_from_slice(prefix);
-        quoted(sql, clause.target.columns[clause.right_key]);
+        for (i, part) in clause.parts.iter().enumerate() {
+            if i > 0 {
+                sql.extend_from_slice(b" AND ");
+            }
+            sql.extend_from_slice(parent);
+            quoted(sql, part.left);
+            sql.extend_from_slice(b" = ");
+            sql.extend_from_slice(prefix);
+            quoted(sql, part.right);
+        }
         for condition in &clause.conditions {
             sql.extend_from_slice(b" AND ");
             condition.render_qualified(sql, self.sqlite, &mut self.number, prefix);

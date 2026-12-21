@@ -1,10 +1,75 @@
 //! Page the parent set before expanding each bounded child set.
-use super::super::super::super::{AssociationKey, CastValue, ForeignKey, HasMany};
+use super::super::super::super::{
+    AssociationKey, CastValue, CompositeHasMany, ForeignKey, HasMany,
+};
 use super::super::super::{batch::DecodeKey, CursorKey, PageLimit, WithChildren};
 use super::*;
 
-struct Pages<R: Model, I, K: CursorKey<R>> {
-    foreign: Column<R, I>,
+// Only declared has-many links can supply the matching columns and join keys.
+pub struct PageLink<L: Model, R: Model, I: PageParent<R>> {
+    keys: JoinKeys<L, R>,
+    foreign: I::Foreign,
+}
+
+pub trait PageParent<R: Model>: Copy + Eq {
+    type Foreign;
+    fn matches(self, foreign: &Self::Foreign) -> Result<Predicate<R>, BuildError>;
+    fn read(row: &Row<'_>, indexes: &[usize]) -> Result<Self, RowError>;
+}
+
+fn component<T: CastValue>(row: &Row<'_>, column: usize) -> Result<T, RowError> {
+    T::decode_bytes(row.required(column)?).map_err(|code| RowError::Invalid { column, code })
+}
+
+impl<R: Model, T: AssociationKey + CastValue> PageParent<R> for T {
+    type Foreign = Column<R, T>;
+    fn matches(self, foreign: &Self::Foreign) -> Result<Predicate<R>, BuildError> {
+        Ok(foreign.eq(&self))
+    }
+    fn read(row: &Row<'_>, indexes: &[usize]) -> Result<Self, RowError> {
+        component(row, indexes[0])
+    }
+}
+
+impl<R: Model, A: AssociationKey + CastValue, B: AssociationKey + CastValue> PageParent<R>
+    for (A, B)
+{
+    type Foreign = (Column<R, A>, Column<R, B>);
+    fn matches(self, foreign: &Self::Foreign) -> Result<Predicate<R>, BuildError> {
+        foreign.0.eq(&self.0).and(foreign.1.eq(&self.1))
+    }
+    fn read(row: &Row<'_>, indexes: &[usize]) -> Result<Self, RowError> {
+        Ok((component(row, indexes[0])?, component(row, indexes[1])?))
+    }
+}
+
+impl<L: Model, R: Model, F: ForeignKey> From<HasMany<L, R, F>> for PageLink<L, R, F::Key>
+where
+    F::Key: CastValue,
+{
+    fn from(relation: HasMany<L, R, F>) -> Self {
+        Self {
+            foreign: relation.foreign_column,
+            keys: relation.into(),
+        }
+    }
+}
+
+impl<L: Entity, R: Entity, A: AssociationKey + CastValue, B: ForeignKey>
+    From<CompositeHasMany<L, R, A, B>> for PageLink<L, R, (A, B::Key)>
+where
+    B::Key: CastValue,
+{
+    fn from(relation: CompositeHasMany<L, R, A, B>) -> Self {
+        Self {
+            foreign: relation.foreign.columns(),
+            keys: relation.into(),
+        }
+    }
+}
+
+struct Pages<R: Model, I: PageParent<R>, K: CursorKey<R>> {
+    foreign: I::Foreign,
     limit: PageLimit,
     key: K,
     direction: K::Direction,
@@ -13,14 +78,14 @@ struct Pages<R: Model, I, K: CursorKey<R>> {
 
 /// One PostgreSQL statement returning a page of parents with a page of children each.
 #[must_use]
-pub struct JoinedPage<L: Model, R: Model, I, K: CursorKey<R>> {
+pub struct JoinedPage<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>> {
     join: Join<L, R, Left>,
     pages: Pages<R, I, K>,
 }
 
 /// A joined page returning only the chosen parent and child fields.
 #[must_use]
-pub struct JoinedPageFields<L: Model, R: Model, I, K: CursorKey<R>, A, B> {
+pub struct JoinedPageFields<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>, A, B> {
     fields: JoinedFields<L, R, Left, A, B>,
     pages: Pages<R, I, K>,
     indexes: Vec<usize>,
@@ -30,13 +95,13 @@ impl<L: Model> Select<L> {
     /// Page a has-many relation with LEFT JOIN LATERAL. Supply an unordered
     /// child scope and a stable key unique within each parent. Both limits
     /// apply independently and their product must fit in 64 rows.
-    pub fn join_per_parent<R: Entity, F: ForeignKey, K: CursorKey<R>>(
+    pub fn join_per_parent<R: Entity, I: PageParent<R>, K: CursorKey<R>>(
         self,
-        relation: HasMany<L, R, F>,
+        relation: impl Into<PageLink<L, R, I>>,
         mut children: Select<R>,
         key: K,
         direction: K::Direction,
-    ) -> Result<JoinedPage<L, R, F::Key, K>, BuildError> {
+    ) -> Result<JoinedPage<L, R, I, K>, BuildError> {
         let parents = self.max_rows();
         let count = children.max_rows();
         if PageLimit::new(parents * count).is_none() {
@@ -45,8 +110,8 @@ impl<L: Model> Select<L> {
                 children: count,
             });
         }
-        let foreign = relation.foreign_column;
-        let mut join = self.left_join(relation)?;
+        let PageLink { keys, foreign } = relation.into();
+        let mut join = self.left_join(keys)?;
         let target = join.last();
         if (target.schema, target.name, target.columns)
             != (
@@ -57,7 +122,7 @@ impl<L: Model> Select<L> {
         {
             return Err(BuildError::JoinSource);
         }
-        if join.left_nullable {
+        if join.clause.parts.iter().any(|part| part.left_nullable) {
             return Err(BuildError::NullKey);
         }
         if !children.orderings.is_empty() {
@@ -67,21 +132,23 @@ impl<L: Model> Select<L> {
         if children
             .orderings
             .iter()
-            .any(|(name, _)| *name == foreign.name)
+            .any(|(name, _)| join.clause.parts.iter().any(|part| *name == part.right))
         {
             return Err(BuildError::PreloadOrder);
         }
-        let owner = join.previous.table.columns[join.clause.left_key];
-        if !join
-            .previous
-            .orderings
-            .iter()
-            .any(|(name, _)| *name == owner)
-        {
-            if join.previous.orderings.len() >= MAX_ORDERINGS {
-                return Err(BuildError::TooManyOrderings);
+        for part in &join.clause.parts {
+            let owner = part.left;
+            if !join
+                .previous
+                .orderings
+                .iter()
+                .any(|(name, _)| *name == owner)
+            {
+                if join.previous.orderings.len() >= MAX_ORDERINGS {
+                    return Err(BuildError::TooManyOrderings);
+                }
+                join.previous.orderings.push((owner, Order::Asc));
             }
-            join.previous.orderings.push((owner, Order::Asc));
         }
         join.previous.with_dialect(Dialect::Postgres);
         join.orderings = children.orderings;
@@ -103,14 +170,15 @@ impl<L: Model> Select<L> {
     }
 }
 
-impl<L: Model, R: Entity, I: AssociationKey, K: CursorKey<R>> JoinedPage<L, R, I, K> {
+impl<L: Model, R: Entity, I: PageParent<R>, K: CursorKey<R>> JoinedPage<L, R, I, K> {
     /// Resume only this parent, exclusively. Supply each parent at most once.
+    /// For a composite link, pass both owner values in declaration order.
     pub fn after(&mut self, parent: I, last: K::Position) -> Result<&mut Self, BuildError> {
         if self.pages.checkpoints.iter().any(|(id, _)| *id == parent) {
             return Err(BuildError::DuplicateCursor);
         }
         let seek = self.pages.key.seek(last, self.pages.direction, false)?;
-        let condition = self.pages.foreign.eq(&parent).negate().or(seek)?;
+        let condition = parent.matches(&self.pages.foreign)?.negate().or(seek)?;
         self.join
             .room(condition.terms, condition.bindings.len() + 1)?;
         self.join.on(condition)?;
@@ -149,10 +217,11 @@ impl<L: Model, R: Entity, I: AssociationKey, K: CursorKey<R>> JoinedPage<L, R, I
     }
 }
 
-impl<L: Model, R: Model, I, K: CursorKey<R>> sealed::Sealed for JoinedPage<L, R, I, K> {}
-impl<L: Model, R: Entity, I: AssociationKey + CastValue, K: DecodeKey<R>> ReadQuery
+impl<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>> sealed::Sealed
     for JoinedPage<L, R, I, K>
 {
+}
+impl<L: Model, R: Entity, I: PageParent<R>, K: DecodeKey<R>> ReadQuery for JoinedPage<L, R, I, K> {
     type Output = WithChildren<L, R>;
     fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
     where
@@ -166,14 +235,14 @@ impl<L: Model, R: Entity, I: AssociationKey + CastValue, K: DecodeKey<R>> ReadQu
     }
 }
 
-impl<L: Model, R: Model, I, K: CursorKey<R>, A, B> sealed::Sealed
+impl<L: Model, R: Model, I: PageParent<R>, K: CursorKey<R>, A, B> sealed::Sealed
     for JoinedPageFields<L, R, I, K, A, B>
 {
 }
 impl<
         L: Model,
         R: Entity,
-        I: AssociationKey + CastValue,
+        I: PageParent<R>,
         K: DecodeKey<R>,
         A: Projection<L, Fields>,
         B: Projection<R, Fields>,
@@ -190,6 +259,7 @@ impl<
         let join = &self.fields.path;
         let slots = &self.fields.slots;
         let child = &slots[1];
+        let owners: Vec<_> = child.keys.iter().map(|key| key.source).collect();
         let width = child.start + child.names.len();
         let root = join.previous.max_rows();
         let limit = self.pages.limit.get();
@@ -197,9 +267,7 @@ impl<
         let rows = fetch_decoded(&sql, values, root * limit, execute, |raw| {
             let row = Row::new(raw, width)?;
             let (record, right) = join.read(&self.fields.selection, slots, &row)?;
-            let column = child.parent_key;
-            let parent = I::decode_bytes(row.required(column)?)
-                .map_err(|code| RowError::Invalid { column, code })?;
+            let parent = I::read(&row, &owners)?;
             let matched = match right {
                 Some(value) => Some((self.pages.key.decode_key(&row, &self.indexes)?, value)),
                 None => None,
@@ -270,10 +338,16 @@ fn render<L: Model, R: Entity>(
     fields(&mut sql, b"r.", &right.names);
     sql.extend_from_slice(b" FROM ");
     table(&mut sql, join.last());
-    sql.extend_from_slice(b" AS r WHERE r.");
-    quoted(&mut sql, right.names[right.key]);
-    sql.extend_from_slice(b" = l.");
-    quoted(&mut sql, left.names[right.parent_key]);
+    sql.extend_from_slice(b" AS r WHERE ");
+    for (i, part) in join.clause.parts.iter().enumerate() {
+        if i > 0 {
+            sql.extend_from_slice(b" AND ");
+        }
+        sql.extend_from_slice(b"r.");
+        quoted(&mut sql, part.right);
+        sql.extend_from_slice(b" = l.");
+        quoted(&mut sql, part.left);
+    }
     for condition in &join.clause.conditions {
         sql.extend_from_slice(b" AND ");
         condition.render_qualified(&mut sql, false, &mut number, b"r.");

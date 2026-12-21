@@ -1,7 +1,8 @@
 //! Nonempty, model-specific expressions for SELECT.
+use super::super::association::JoinPart;
 use super::super::{
-    schema::RangeType, ArrayElement, Entity, FieldCode, JoinKeys, Jsonb, PgArray, PgRange,
-    RangeElement,
+    schema::RangeType, ArrayElement, AssociationKey, Entity, FieldCode, JoinKeys, Jsonb, PgArray,
+    PgRange, RangeElement,
 };
 use super::{
     quoted, verified, BindValue, BuildError, Column, LikePattern, Model, PhantomData, Text,
@@ -34,6 +35,7 @@ enum Operator {
 
 #[derive(Clone)]
 enum Expression {
+    Pairs([(&'static str, bool); 2]),
     Test {
         column: &'static str,
         op: Operator,
@@ -42,8 +44,7 @@ enum Expression {
     Exists {
         schema: &'static str,
         table: &'static str,
-        outer: &'static str,
-        inner: &'static str,
+        parts: Vec<JoinPart>,
         condition: Option<Box<Self>>,
     },
     And(Box<(Self, Self)>),
@@ -217,25 +218,46 @@ impl<M: Model, T: ArrayElement> Column<M, PgArray<T>> {
     }
 }
 
-impl<M: Model, K: super::super::AssociationKey> Column<M, K> {
-    // Both closed key types have canonical encodings with no array delimiters.
-    pub(crate) fn any_id(&self, ids: &[K]) -> Predicate<M> {
-        let mut array = vec![b'{'];
-        for (index, id) in ids.iter().enumerate() {
-            if index > 0 {
-                array.push(b',');
-            }
-            array.extend(id.to_bind_bytes());
+fn key_array<K: AssociationKey>(ids: impl Iterator<Item = K>) -> Vec<u8> {
+    let mut array = vec![b'{'];
+    for (index, id) in ids.enumerate() {
+        if index > 0 {
+            array.push(b',');
         }
-        array.push(b'}');
+        array.extend(id.to_bind_bytes());
+    }
+    array.push(b'}');
+    array
+}
+
+impl<M: Model, K: AssociationKey> Column<M, K> {
+    pub(crate) fn any_id(&self, ids: &[K]) -> Predicate<M> {
         self.test(
             if K::UUID {
                 Operator::AnyUuid
             } else {
                 Operator::AnyId
             },
-            vec![array],
+            vec![key_array(ids.iter().copied())],
         )
+    }
+}
+
+impl<M: Model> Predicate<M> {
+    pub(crate) fn any_pair<A: AssociationKey, B: AssociationKey>(
+        first: Column<M, A>,
+        second: Column<M, B>,
+        keys: &[(A, B)],
+    ) -> Self {
+        Self {
+            expr: Expression::Pairs([(first.name, A::UUID), (second.name, B::UUID)]),
+            terms: 1,
+            bindings: vec![
+                key_array(keys.iter().map(|pair| pair.0)),
+                key_array(keys.iter().map(|pair| pair.1)),
+            ],
+            model: PhantomData,
+        }
     }
 }
 
@@ -260,7 +282,11 @@ impl<M: Model> Predicate<M> {
         condition: Option<Predicate<R>>,
     ) -> Result<Self, BuildError> {
         let target = R::table()?;
-        if !target.columns.contains(&keys.right) {
+        if keys
+            .parts
+            .iter()
+            .any(|part| !target.columns.contains(&part.right))
+        {
             return Err(BuildError::UnknownColumn);
         }
         let (condition, terms, bindings) = match condition {
@@ -281,8 +307,7 @@ impl<M: Model> Predicate<M> {
             expr: Expression::Exists {
                 schema: target.schema,
                 table: target.name,
-                outer: keys.left,
-                inner: keys.right,
+                parts: keys.parts,
                 condition,
             },
             terms,
@@ -385,8 +410,9 @@ impl Scope<'_> {
 impl Expression {
     fn allowed(&self, columns: &[&str]) -> bool {
         match self {
+            Self::Pairs(parts) => parts.iter().all(|(name, _)| columns.contains(name)),
             Self::Test { column, .. } => columns.contains(column),
-            Self::Exists { outer, .. } => columns.contains(outer),
+            Self::Exists { parts, .. } => parts.iter().all(|part| columns.contains(&part.left)),
             Self::Not(expr) => expr.allowed(columns),
             Self::And(pair) | Self::Or(pair) => pair.0.allowed(columns) && pair.1.allowed(columns),
         }
@@ -397,8 +423,7 @@ impl Expression {
             Self::Exists {
                 schema,
                 table,
-                outer,
-                inner,
+                parts,
                 condition,
             } => {
                 let depth = match scope {
@@ -414,11 +439,16 @@ impl Expression {
                 sql.extend_from_slice(b" AS ");
                 sql.extend_from_slice(alias.as_bytes());
                 sql.extend_from_slice(b" WHERE ");
-                child.qualify(sql);
-                quoted(sql, inner);
-                sql.extend_from_slice(b" = ");
-                scope.qualify(sql);
-                quoted(sql, outer);
+                for (i, part) in parts.iter().enumerate() {
+                    if i > 0 {
+                        sql.extend_from_slice(b" AND ");
+                    }
+                    child.qualify(sql);
+                    quoted(sql, part.right);
+                    sql.extend_from_slice(b" = ");
+                    scope.qualify(sql);
+                    quoted(sql, part.left);
+                }
                 if let Some(condition) = condition {
                     sql.extend_from_slice(b" AND ");
                     condition.render(sql, sqlite, number, child);
@@ -440,6 +470,28 @@ impl Expression {
                 sql.extend_from_slice(b"NOT (");
                 expr.render(sql, sqlite, number, scope);
                 sql.push(b')');
+            }
+            Self::Pairs(columns) => {
+                sql.push(b'(');
+                for (index, (column, _)) in columns.iter().enumerate() {
+                    if index > 0 {
+                        sql.extend_from_slice(b", ");
+                    }
+                    if !matches!(scope, Scope::Table(_)) {
+                        scope.qualify(sql);
+                    }
+                    quoted(sql, column);
+                }
+                sql.extend_from_slice(b") IN (SELECT * FROM unnest(");
+                for (index, (_, uuid)) in columns.iter().enumerate() {
+                    if index > 0 {
+                        sql.extend_from_slice(b", ");
+                    }
+                    verified::append_placeholder(sql, sqlite, *number);
+                    *number += 1;
+                    sql.extend_from_slice(if *uuid { b"::uuid[]" } else { b"::bigint[]" });
+                }
+                sql.extend_from_slice(b"))");
             }
             Self::Test { column, op, slots } => {
                 if matches!(op, Operator::LowerEqual) {

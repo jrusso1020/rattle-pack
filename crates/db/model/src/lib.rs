@@ -18,11 +18,13 @@ mod declaration;
 pub use declaration::ReadField;
 mod enumeration;
 mod jsonb;
+mod key;
 pub use crate::declare_db_enum as db_enum;
 pub use crate::declare_model as model;
 #[doc(hidden)]
 pub use enumeration::label_width;
 pub use jsonb::Jsonb;
+pub use key::{CompositeBelongsTo, CompositeHasMany, KeyPair, RecordKey};
 pub mod database;
 pub mod migration;
 pub mod schema;
@@ -44,10 +46,10 @@ pub use write::{
 };
 
 pub use association::{
-    AssociationKey, BelongsTo, ChildChange, ForeignKey, HasMany, HasOne, JoinKeys, LinkChanges,
-    LinkSession, Loaded, LoadedParents, LoadedThrough, Nested, NestedCast, NestedChangeset,
-    NestedError, NestedResult, NestedWrite, NestedWriteError, PreloadError, ReplaceError,
-    ReplaceResult, Through,
+    AssociationKey, BelongsTo, ChildChange, CompositeNested, CompositeNestedChangeset, ForeignKey,
+    HasMany, HasOne, JoinKeys, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough,
+    Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope,
+    NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, BatchCursor, BindValue, BuildError, Column, CursorKey,

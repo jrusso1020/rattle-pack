@@ -72,8 +72,10 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
+| Scope reads and writes to a tenant | `model!` with `keys`, `associations!` | [Named and composite keys](../../docs/database.md#named-and-composite-keys) |
 | Generate UUID keys and link child records | `Uuid`, `schema::Uuid`, `associations!` | [Editions and copies](../../docs/database.md#uuid-keys-and-relationships) |
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
+| Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | Define references, indexes and composite keys | `schema::Table`, `schema::BigInt`, `schema::Change` | [Dispatch migrations](../../examples/dispatch/src/schema.rs) |
 | Store and query JSON documents | `Jsonb`, `Kind::Jsonb`, `path_eq` | [Shipment instructions](../../docs/database.md#jsonb-documents) |
@@ -94,6 +96,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Skip stale or repeated supplier quotes | `Conflict::if_newer` | [Versioned upserts](../../docs/database.md#accepting-only-newer-versions) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
+| Edit children under a two-column owner | `CompositeHasMany::nested`, `allow_unlink`, `save` | [Organization and set list](../../docs/database.md#nested-writes-with-composite-owners) |
 | Validate and save a parent and children together | `HasMany::nested`, `cast`, `save`, `apply` | [Nested changesets](../../docs/database.md#nested-changesets) |
 | Unlink or delete a loaded child during a save | `allow_unlink`, `allow_delete`, `ChildChange` | [Explicit removal](../../docs/database.md#removing-children-explicitly) |
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
@@ -104,9 +107,11 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
+| Read by a pair of owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |
 | Load a member’s card and loans together | `preload`, `WithRelations` | [Sibling associations](../../docs/database.md#loading-sibling-associations) |
+| Resume one collection in a page of parents | `join_per_parent`, `after` | [Resuming one shelf](../../docs/database.md#resuming-one-shelf) |
 | Keep the top matches for each parent | `preload_per_parent` | [Per-parent limits](../../docs/database.md#per-parent-limits) |
 | Filter parents without repeating them | `exists`, `exists_where`, `missing` | [Association filters](../../docs/database.md#association-filters) |
 | Read pairs in one statement | `inner_join`, `left_join`, `on` | [Association joins](../../docs/database.md#association-joins) |

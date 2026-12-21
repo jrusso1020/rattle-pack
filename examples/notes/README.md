@@ -29,7 +29,7 @@ Run `scripts/test-migrations` to exercise the [shared database API](../../docs/d
 
 The [custom field](../../docs/database.md#custom-fields) `NoteBody` gives notes and revisions one validation rule for external input, stored rows and projections.
 
-The [Note declaration](src/model.rs) generates its typed ID filter and row decoder. It reads the ID, body, version, [creation time](../../docs/database.md#utc-timestamps) and public UUID. PostgreSQL supplies the ID, time and UUID. The [field write rules](../../docs/database.md#generated-and-insert-only-fields) mark these values `#[generated]`. The application role cannot assign or change them. The revision's `note_id` is `#[insert_only]`, so a revision cannot move to another note through a typed update.
+The [Note declaration](src/model.rs) defines [named keys](../../docs/database.md#named-and-composite-keys) for the ID and public UUID. Each revision uses the pair of note ID and version. A note contains the ID, body, version, [creation time](../../docs/database.md#utc-timestamps) and public UUID. PostgreSQL supplies the ID, time and UUID. The [field write rules](../../docs/database.md#generated-and-insert-only-fields) mark these values `#[generated]`. The application role cannot assign or change them. The revision's `note_id` is `#[insert_only]`, so a revision cannot move to another note through a typed update.
 
 `GET /notes/2/created-at` projects just that instant. For example, the test fixture returns `2024-02-29T23:59:59.123456Z` even though its database session sees March 1 in Kathmandu. `HEAD` returns the same length with an empty body. Edits leave the value unchanged. A missing note returns 404.
 

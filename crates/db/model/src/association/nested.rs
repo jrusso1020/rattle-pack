@@ -7,12 +7,15 @@ use super::super::{
     WriteError, WriteSession,
 };
 use super::{HasMany, MAX_CHILDREN};
+mod link;
+use link::{Link, Pair};
 
 /// A failed association cast. Child indexes always refer to submitted rows.
 /// Snapshot indexes refer to the caller's preloaded collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NestedError {
     Parent(FieldError),
+    ParentMismatch,
     Child { index: usize, error: FieldError },
     TooMany { limit: u16 },
     InvalidSnapshot { index: usize },
@@ -42,45 +45,59 @@ impl<B, I: Copy> ChildChange<B, I> {
     }
 }
 
-/// One declared association, a child identity and a limit on submitted children.
-pub struct Nested<P: Model, C: Model, K: ForeignKey = Id, I: AssociationKey = Id> {
-    relation: HasMany<P, C, K>,
+/// One scalar association, a generated child key and a submission limit.
+pub type Nested<P, C, K = Id, I = Id> = NestedScope<P, C, HasMany<P, C, K>, I>;
+/// The cast result for a scalar relationship.
+pub type NestedChangeset<P, C, A, B, K = Id, I = Id> = NestedDraft<P, C, A, B, HasMany<P, C, K>, I>;
+/// A two-column owner and a generated child key.
+pub type CompositeNested<P, C, A, B, I = Id> = NestedScope<P, C, Pair<P, C, A, B>, I>;
+/// Parent and child inputs X and Y scoped by the two owner fields A and B.
+pub type CompositeNestedChangeset<P, C, X, Y, A, B, I = Id> =
+    NestedDraft<P, C, X, Y, Pair<P, C, A, B>, I>;
+
+/// An association ready to [cast](NestedScope::cast) parent and child inputs.
+pub struct NestedScope<P: Entity, C: Entity, L: Link<P, C>, I: AssociationKey> {
+    relation: L,
     key: Column<C, I>,
     limit: PageLimit,
     delete: bool,
     unlink: bool,
+    parent: std::marker::PhantomData<P>,
 }
 
 /// A fully cast parent and ordered child changes. An absent identity means insert.
 #[must_use]
-pub struct NestedChangeset<P: Model, C: Model, A, B, K: ForeignKey = Id, I: AssociationKey = Id> {
-    scope: Nested<P, C, K, I>,
-    owner: Option<K::Key>,
+pub struct NestedDraft<P: Entity, C: Entity, A, B, L: Link<P, C>, I: AssociationKey> {
+    scope: NestedScope<P, C, L, I>,
+    owner: Option<L::Owner>,
     parent: A,
     children: Vec<ChildChange<B, I>>,
 }
 
 impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
-    /// Use a non-null generated child identity, unique within the parent.
-    /// Choose a limit for the submitted rows. See [Nested::cast] for the input format.
+    /// Use a generated identity unique within the parent. See [NestedScope::cast].
     pub fn nested<I: AssociationKey>(
         self,
         key: Column<C, I>,
         limit: PageLimit,
     ) -> Result<Nested<P, C, K, I>, BuildError> {
-        if key.name == self.foreign_column.name
-            || key.field == self.foreign_column.field
-            || [
-                key.field,
-                key.name,
-                self.foreign_column.field,
-                self.foreign_column.name,
-            ]
-            .contains(&REMOVE)
+        if self.parent_column.nullable {
+            return Err(BuildError::NullKey);
+        }
+        NestedScope::new(self, key, limit)
+    }
+}
+
+impl<P: Entity, C: Entity, L: Link<P, C>, I: AssociationKey> NestedScope<P, C, L, I> {
+    fn new(relation: L, key: Column<C, I>, limit: PageLimit) -> Result<Self, BuildError> {
+        if [key.field, key.name, REMOVE]
+            .iter()
+            .any(|field| relation.reserved(field.as_bytes()))
+            || [key.field, key.name].contains(&REMOVE)
         {
             return Err(BuildError::ProtectedColumn);
         }
-        if key.nullable || self.parent_column.nullable {
+        if key.nullable {
             return Err(BuildError::NullKey);
         }
         if !C::table()?.columns.contains(&key.name) {
@@ -89,12 +106,13 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
         if key.reader.is_none() {
             return Err(BuildError::MissingReader);
         }
-        Ok(Nested {
-            relation: self,
+        Ok(Self {
+            relation,
             key,
             limit,
             delete: false,
             unlink: false,
+            parent: std::marker::PhantomData,
         })
     }
 }
@@ -109,7 +127,9 @@ fn field_errors(mut errors: Vec<FieldError>) -> Vec<FieldError> {
     errors
 }
 
-impl<P: Model, C: Model, O: AssociationKey, I: AssociationKey> Nested<P, C, Option<O>, I> {
+impl<P: Entity, C: Entity, O: AssociationKey, I: AssociationKey>
+    NestedScope<P, C, HasMany<P, C, Option<O>>, I>
+{
     /// Accept a loaded child ID and `_remove=unlink` to clear the foreign key.
     /// This permission does not enable deletion.
     #[must_use]
@@ -119,7 +139,7 @@ impl<P: Model, C: Model, O: AssociationKey, I: AssociationKey> Nested<P, C, Opti
     }
 }
 
-impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P, C, K, I> {
+impl<P: Entity, C: Entity, L: Link<P, C>, I: AssociationKey + CastValue> NestedScope<P, C, L, I> {
     /// Accept a loaded child ID and `_remove=delete` to delete that row.
     /// This permission does not enable unlinking.
     #[must_use]
@@ -131,14 +151,16 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
     fn snapshot(
         &self,
         current: Option<&WithChildren<P, C>>,
-    ) -> Result<(Option<K::Key>, Vec<I>), NestedError> {
+    ) -> Result<(Option<L::Owner>, Vec<I>), NestedError> {
         let Some(snapshot) = current else {
             return Ok((None, Vec::new()));
         };
-        let owner = (self.relation.parent_key)(&snapshot.record);
+        let owner = self
+            .relation
+            .owner(&snapshot.record)
+            .ok_or(NestedError::ParentMismatch)?;
         let mut allowed = Vec::new();
         for (index, row) in snapshot.children.iter().enumerate() {
-            let link: Option<K::Key> = (self.relation.child_key)(row).into();
             let id = self
                 .key
                 .original(row)
@@ -146,7 +168,10 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
                 .flatten()
                 .copied()
                 .ok_or(NestedError::InvalidSnapshot { index })?;
-            if index >= MAX_CHILDREN || link != Some(owner) || allowed.contains(&id) {
+            if index >= MAX_CHILDREN
+                || !self.relation.matches(row, owner, false)
+                || allowed.contains(&id)
+            {
                 return Err(NestedError::InvalidSnapshot { index });
             }
             allowed.push(id);
@@ -182,7 +207,7 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
         // Only the identity and action may be present. Repeated controls fail too.
         match (pairs, action) {
             (2, b"delete") if self.delete => Ok(ChildChange::Delete(id)),
-            (2, b"unlink") if self.unlink && self.relation.foreign_column.nullable => {
+            (2, b"unlink") if self.unlink && self.relation.can_unlink() => {
                 Ok(ChildChange::Unlink(id))
             }
             _ => Err(FieldError {
@@ -193,10 +218,7 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
     }
 
     fn reserved(&self, name: &[u8]) -> bool {
-        let foreign = self.relation.foreign_column;
-        name == foreign.field.as_bytes()
-            || name == foreign.name.as_bytes()
-            || name == self.key.name.as_bytes()
+        self.relation.reserved(name) || name == self.key.name.as_bytes()
     }
 
     /// Pass None for a new parent. For edits, preload the rows the caller may edit.
@@ -211,7 +233,7 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
         parent: Changeset<A>,
         rows: &[R],
         mut child: impl FnMut(&[(&[u8], &[u8])]) -> Changeset<B>,
-    ) -> NestedCast<NestedChangeset<P, C, A, B, K, I>>
+    ) -> NestedCast<NestedDraft<P, C, A, B, L, I>>
     where
         R: AsRef<[(N, V)]>,
         N: AsRef<[u8]>,
@@ -301,7 +323,7 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
             }
         }
         match parent {
-            Some(parent) if errors.is_empty() => Ok(NestedChangeset {
+            Some(parent) if errors.is_empty() => Ok(NestedDraft {
                 scope: self,
                 owner,
                 parent,
@@ -312,7 +334,7 @@ impl<P: Model, C: Model, K: ForeignKey, I: AssociationKey + CastValue> Nested<P,
     }
 }
 
-impl<P: Model, C: Model, A, B, K: ForeignKey, I: AssociationKey> NestedChangeset<P, C, A, B, K, I> {
+impl<P: Entity, C: Entity, A, B, L: Link<P, C>, I: AssociationKey> NestedDraft<P, C, A, B, L, I> {
     /// Number of submitted children, excluding omitted records.
     pub fn len(&self) -> usize {
         self.children.len()
@@ -417,9 +439,7 @@ impl<M: Entity> NestedWrite<M> {
     }
 }
 
-impl<P: Entity, C: Entity, A, B, K: ForeignKey, I: AssociationKey>
-    NestedChangeset<P, C, A, B, K, I>
-{
+impl<P: Entity, C: Entity, A, B, L: Link<P, C>, I: AssociationKey> NestedDraft<P, C, A, B, L, I> {
     /// Commit the parent and submitted children together. The result contains
     /// inserted and updated children in input order. Never retries a failed commit.
     pub fn save<D: Database>(
@@ -444,13 +464,16 @@ impl<P: Entity, C: Entity, A, B, K: ForeignKey, I: AssociationKey>
     ) -> Result<WithChildren<P, C>, NestedWriteError<S::Error>> {
         let relation = self.scope.relation;
         let key = self.scope.key;
-        let record = NestedWrite::new::<K::Key, K::Key>(relation.parent_column, self.owner, None)
+        let record = relation
+            .parent_write(self.owner)
             .and_then(|write| parent(write, self.parent))
             .map_err(WriteError::Build)
             .and_then(|write| write.execute(tx))
             .map_err(NestedWriteError::Parent)?
             .ok_or(NestedWriteError::ParentMismatch)?;
-        let owner = (relation.parent_key)(&record);
+        let owner = relation
+            .owner(&record)
+            .ok_or(NestedWriteError::ParentMismatch)?;
         if self.owner.is_some_and(|expected| expected != owner) {
             return Err(NestedWriteError::ParentMismatch);
         }
@@ -458,39 +481,30 @@ impl<P: Entity, C: Entity, A, B, K: ForeignKey, I: AssociationKey>
         let mut children = Vec::with_capacity(self.children.len());
         for (index, change) in self.children.into_iter().enumerate() {
             let id = change.id();
-            let foreign = relation.foreign_column;
             let keep = matches!(change, ChildChange::Insert(_) | ChildChange::Update(_, _));
-            // DELETE returns the old owner, unlinking returns the new NULL.
-            let expected_link = if matches!(change, ChildChange::Unlink(_)) {
-                None
-            } else {
-                Some(owner)
-            };
+            let unlinked = matches!(change, ChildChange::Unlink(_));
             let row = match change {
                 ChildChange::Delete(id) => relation
-                    .delete_by_key(owner, key, &id)
+                    .delete(owner, key, &id)
                     .map_err(WriteError::Build)
                     .and_then(|delete| tx.delete(delete)),
-                ChildChange::Unlink(id) => C::table()
-                    .and_then(|table| {
-                        Update::new(table, key, &id)?
-                            .filter(foreign, &owner)?
-                            .set_null(foreign)
-                    })
+                ChildChange::Unlink(id) => relation
+                    .unlink(owner, key, &id)
                     .map_err(WriteError::Build)
                     .and_then(|update| tx.update(update)),
-                ChildChange::Insert(value) | ChildChange::Update(_, value) => {
-                    NestedWrite::new(key, id, Some((foreign, owner)))
-                        .and_then(|write| child(write, value))
-                        .map_err(WriteError::Build)
-                        .and_then(|write| write.execute(tx))
-                }
+                ChildChange::Insert(value) | ChildChange::Update(_, value) => relation
+                    .child_write(owner, key, id)
+                    .and_then(|write| child(write, value))
+                    .map_err(WriteError::Build)
+                    .and_then(|write| write.execute(tx)),
             }
             .map_err(|error| NestedWriteError::Child { index, error })?
             .ok_or(NestedWriteError::ChildMismatch { index })?;
-            let link: Option<K::Key> = (relation.child_key)(&row).into();
             let returned = key.original(&row).ok().flatten().copied();
-            if link != expected_link || returned.is_none() || (id.is_some() && id != returned) {
+            if !relation.matches(&row, owner, unlinked)
+                || returned.is_none()
+                || (id.is_some() && id != returned)
+            {
                 return Err(NestedWriteError::ChildMismatch { index });
             }
             if keep {

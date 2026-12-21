@@ -1659,3 +1659,431 @@ fn projected_uuid_join_checks_the_hidden_nullable_owner() -> Result<(), BuildErr
     }
     Ok(())
 }
+
+mod composite {
+    use super::*;
+    use crate::{Dialect, FetchError, ReadQuery};
+
+    model! { struct Team("teams") { org: Id, code: Uuid, rank: Id } }
+    model! { struct Task("tasks") { tenant: Id, owner: Uuid => "team_code", number: Id } }
+    associations! { has_many Team::tasks(org, code: Uuid) => Task::team(tenant, owner); }
+
+    fn raw(n: i64) -> Option<Vec<u8>> {
+        Some(n.to_string().into_bytes())
+    }
+    fn uuid(n: u8) -> Option<Vec<u8>> {
+        Some(Uuid::from_bytes([n; 16]).to_string().into_bytes())
+    }
+
+    #[test]
+    fn joined_pages_resume_only_the_exact_hidden_pair() -> Result<(), BuildError> {
+        use crate::Order;
+        let code = Uuid::from_bytes([7; 16]);
+        let build = || {
+            let mut root = Team::select(PageLimit::new(3).unwrap())?;
+            root.order_by(&Team::code()?, Order::Desc)?;
+            let mut query = root.join_per_parent(
+                Team::tasks()?,
+                Task::select(one())?,
+                Task::number()?,
+                Order::Asc,
+            )?;
+            query.after((id(1), code), id(8))?;
+            query.select(Team::rank()?, Task::number()?)
+        };
+        let groups = build()?
+            .run(Dialect::Postgres, |sql, params, cap| {
+                assert_eq!(cap, 3);
+                assert!(
+                    sql.contains(r#"ORDER BY "code" DESC, "org" ASC LIMIT $1"#),
+                    "{sql}"
+                );
+                assert!(
+                    sql.contains(r#"WHERE r."tenant" = l."org" AND r."team_code" = l."code""#),
+                    "{sql}"
+                );
+                assert_eq!(
+                    params,
+                    [
+                        b"3".as_slice(),
+                        b"1",
+                        code.to_string().as_bytes(),
+                        b"8",
+                        b"1"
+                    ]
+                );
+                Ok::<_, ()>(vec![
+                    vec![raw(5), raw(1), uuid(7), raw(9), raw(1), uuid(7)],
+                    vec![raw(5), raw(1), uuid(6), raw(2), raw(1), uuid(6)],
+                    vec![raw(5), raw(2), uuid(6), None, None, None],
+                ])
+            })
+            .unwrap();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].children, [id(9)]);
+        assert_eq!(groups[1].children, [id(2)]);
+        assert!(groups[2].children.is_empty());
+        let stale = vec![raw(5), raw(1), uuid(7), raw(8), raw(1), uuid(7)];
+        assert!(matches!(
+            build()?.run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(
+                vec![stale.clone()]
+            )),
+            Err(FetchError::InvalidCursor { row: 0 })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn joined_pages_reserve_both_owner_bindings_before_mutation() -> Result<(), BuildError> {
+        use crate::Order;
+        assert!(matches!(
+            Team::select(one())?.join_per_parent(
+                Team::tasks()?,
+                Task::select(one())?,
+                Task::owner()?,
+                Order::Asc
+            ),
+            Err(BuildError::PreloadOrder)
+        ));
+        let mut query = Team::select(PageLimit::new(5).unwrap())?.join_per_parent(
+            Team::tasks()?,
+            Task::select(one())?,
+            Task::number()?,
+            Order::Asc,
+        )?;
+        let owner = |n| (id(1), Uuid::from_bytes([n; 16]));
+        for n in 1..=4 {
+            query.after(owner(n), id(8))?;
+        }
+        assert!(matches!(
+            query.after(owner(1), id(9)),
+            Err(BuildError::DuplicateCursor)
+        ));
+        assert!(matches!(
+            query.after(owner(5), id(9)),
+            Err(BuildError::TooManyBindings)
+        ));
+        query
+            .run(Dialect::Postgres, |_, params, _| {
+                assert_eq!(params.len(), 14);
+                Ok::<_, ()>(vec![])
+            })
+            .unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn projected_pairs_validate_every_hidden_key_and_outer_absence() -> Result<(), BuildError> {
+        let query = || {
+            Team::select(one())?
+                .left_join(Team::tasks()?)?
+                .select(Team::rank()?, Task::number()?)
+        };
+        for row in [
+            vec![raw(9), raw(2), uuid(7), raw(8), raw(2), uuid(6)],
+            vec![raw(9), raw(2), uuid(7), raw(8), raw(3), uuid(7)],
+            vec![raw(9), raw(2), uuid(7), raw(8), raw(2), None],
+            vec![raw(9), raw(2), None, None, None, None],
+        ] {
+            assert!(matches!(
+                query()?.run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(vec![row.clone()])),
+                Err(FetchError::Decode { row: 0, .. })
+            ));
+        }
+        let next = Team::select(one())?
+            .left_join(Team::tasks()?)?
+            .left_join(Task::team()?)?
+            .select((Team::rank()?, Task::number()?), Team::rank()?)?;
+        let rows = next
+            .run(Dialect::Postgres, |sql, _, _| {
+                assert!(sql.contains(r#"ON r."tenant" = j2."org" AND r."team_code" = j2."code""#));
+                Ok::<_, ()>(vec![vec![
+                    raw(9),
+                    raw(2),
+                    uuid(7),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ]])
+            })
+            .unwrap();
+        assert_eq!(rows, [((id(9), None), None)]);
+        Ok(())
+    }
+
+    fn team(org: i64, code: u8) -> Team {
+        Team {
+            org: id(org),
+            code: Uuid::from_bytes([code; 16]),
+            rank: id(9),
+        }
+    }
+    fn task(tenant: i64, code: u8) -> Task {
+        Task {
+            tenant: id(tenant),
+            owner: Uuid::from_bytes([code; 16]),
+            number: id(8),
+        }
+    }
+
+    #[test]
+    fn batches_bind_pairs_in_order_and_reject_unrequested_combinations() -> Result<(), BuildError> {
+        let tasks = Team::tasks()?;
+        let owners = [team(2, 7), team(1, 6)];
+        let mut query = Task::select(one())?;
+        query.gt(&Task::number()?, &id(3))?;
+        let result=tasks.preload_many(&owners,query,|sql,params,max|{
+            assert_eq!(max,1);
+            assert!(sql.contains(r#"WHERE "number" > $1 AND ("tenant", "team_code") IN (SELECT * FROM unnest($2::bigint[], $3::uuid[])) LIMIT $4"#),"{sql}");
+            let codes=format!("{{{},{}}}",owners[0].code,owners[1].code);
+            assert_eq!(params,[b"3".as_slice(),b"{2,1}",codes.as_bytes(),b"1"]);
+            Ok::<_,()>(vec![vec![raw(2),uuid(6),raw(8)]])
+        });
+        assert!(matches!(
+            result,
+            Err(PreloadError::UnexpectedChild { row: 0 })
+        ));
+        let owner = Task::team()?;
+        let children = [task(1, 6), task(2, 7), task(1, 6)];
+        let page = Team::select(PageLimit::new(2).unwrap())?;
+        let result = owner.preload_many(&children, page, |_, _, max| {
+            assert_eq!(max, 3);
+            Ok::<_, ()>(vec![vec![raw(2), uuid(6), raw(9)]])
+        });
+        assert!(matches!(
+            result,
+            Err(PreloadError::UnexpectedParent { row: 0 })
+        ));
+        let page = Team::select(PageLimit::new(2).unwrap())?;
+        let result = owner.preload_many(&children, page, |_, _, _| {
+            Ok::<_, ()>(vec![vec![raw(1), uuid(6), raw(9)]])
+        });
+        assert!(matches!(
+            result,
+            Err(PreloadError::MissingParent { child: 1 })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn batch_validation_precedes_io() -> Result<(), BuildError> {
+        let tasks = Team::tasks()?;
+        let page = || Task::select(one());
+        assert!(tasks.preload_many(&[], page()?, no_io).unwrap().is_empty());
+        assert!(matches!(
+            tasks.preload_many(&[team(1, 1), team(1, 1)], page()?, no_io),
+            Err(PreloadError::DuplicateRequestedParent { index: 1 })
+        ));
+        let mut other = page()?;
+        other.with_dialect(Dialect::Sqlite);
+        assert!(matches!(
+            tasks.preload_many(&[team(1, 1)], other, no_io),
+            Err(PreloadError::Build(BuildError::UnsupportedDialect))
+        ));
+        let owners = Task::team()?;
+        assert!(matches!(
+            owners.preload_many(&[task(1, 1), task(1, 2)], Team::select(one())?, no_io),
+            Err(PreloadError::ParentLimitTooSmall {
+                required: 2,
+                limit: 1
+            })
+        ));
+        let children: Vec<_> = (1..=65).map(|n| task(1, n)).collect();
+        assert!(matches!(
+            owners.preload_many(&children, Team::select(one())?, no_io),
+            Err(PreloadError::TooManyChildren { max: 64 })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_shares_rows_and_checks_full_page_duplicates() -> Result<(), BuildError> {
+        let owners = Task::team()?;
+        let children = [task(1, 6), task(2, 6), task(1, 6)];
+        let group = owners
+            .preload_many(
+                &children,
+                Team::select(PageLimit::new(2).unwrap())?,
+                |_, _, _| {
+                    Ok::<_, ()>(vec![
+                        vec![raw(2), uuid(6), raw(9)],
+                        vec![raw(1), uuid(6), raw(9)],
+                    ])
+                },
+            )
+            .unwrap();
+        assert_eq!(group.child_to_parent, [1, 0, 1]);
+        let full: Vec<_> = (1..=64).map(|n| task(1, n)).collect();
+        let result = owners.preload_many(
+            &full,
+            Team::select(PageLimit::new(64).unwrap())?,
+            |sql, _, max| {
+                assert_eq!(max, 64);
+                assert!(sql.contains(r#"PARTITION BY "org", "code") DESC, "org", "code""#));
+                Ok::<_, ()>(vec![vec![raw(1), uuid(1), raw(9)]; 2])
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(PreloadError::DuplicateReturnedParent { row: 1 })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn nested_pair_reads_share_one_parent_and_one_query_per_level() -> Result<(), BuildError> {
+        let two = PageLimit::new(2).unwrap();
+        let tasks = Task::select(two)?.preload(Task::team()?, Team::select(one())?);
+        let query = Team::select(two)?.preload(Team::tasks()?, tasks);
+        let mut calls = 0;
+        let rows = query
+            .run(Dialect::Postgres, |_, _, _| {
+                calls += 1;
+                Ok::<_, ()>(match calls {
+                    1 => vec![vec![raw(1), uuid(7), raw(5)], vec![raw(2), uuid(7), raw(9)]],
+                    2 => vec![vec![raw(2), uuid(7), raw(8)], vec![raw(2), uuid(7), raw(6)]],
+                    3 => vec![vec![raw(2), uuid(7), raw(9)]],
+                    _ => panic!("unexpected read"),
+                })
+            })
+            .unwrap();
+        assert_eq!(calls, 3);
+        assert!(rows[0].children.is_empty());
+        let tasks = &rows[1].children;
+        assert_eq!(
+            (tasks[0].record.number, tasks[1].record.number),
+            (id(8), id(6))
+        );
+        assert!(std::sync::Arc::ptr_eq(&tasks[0].parent, &tasks[1].parent));
+        Ok(())
+    }
+
+    #[test]
+    fn ranked_pair_reads_check_order_budget_and_group_size() -> Result<(), BuildError> {
+        use crate::Order;
+        let ranked = |page, key| {
+            Team::select(PageLimit::new(2).unwrap())?.preload_per_parent(
+                Team::tasks()?,
+                Task::select(page)?,
+                key,
+                Order::Desc,
+            )
+        };
+        assert!(matches!(
+            ranked(one(), Task::tenant()?),
+            Err(BuildError::PreloadOrder)
+        ));
+        let rows = || vec![vec![raw(1), uuid(7), raw(5)], vec![raw(1), uuid(8), raw(9)]];
+        let result = ranked(PageLimit::new(33).unwrap(), Task::number()?)?
+            .run(Dialect::Postgres, |_, _, _| Ok::<_, ()>(rows()));
+        assert!(
+            matches!(result,Err(FetchError::Preload{error,..}) if *error==PreloadError::TooManyParents{max:1})
+        );
+        let mut first = true;
+        let result = ranked(one(), Task::number()?)?.run(Dialect::Postgres, |_, _, max| {
+            assert_eq!(max, 2);
+            if first {
+                first = false;
+                return Ok::<_, ()>(rows());
+            }
+            Ok(vec![
+                vec![raw(1), uuid(7), raw(8)],
+                vec![raw(1), uuid(7), raw(6)],
+            ])
+        });
+        assert!(
+            matches!(result,Err(FetchError::Preload{error,..}) if *error==PreloadError::ChildLimitExceeded{parent:0,limit:1})
+        );
+        Ok(())
+    }
+}
+
+mod optional_pairs {
+    use super::*;
+    use crate::{Dialect, FetchError, ReadQuery};
+    model! { struct Shelf("shelves") { org: Id, code: Uuid } }
+    model! { struct Book("books") { id: Id, org: Id, shelf: Option<Uuid> } }
+    model! { struct Label("labels") { id: Id, org: Option<Id>, shelf: Option<Uuid> } }
+    associations! {
+        has_many Shelf::books(org, code: Uuid) => Book::location(org, shelf?);
+        has_many Shelf::labels(org, code: Uuid) => Label::location(org?, shelf?);
+    }
+
+    #[test]
+    fn optional_owner_keeps_positions_and_skips_absent_pairs() -> Result<(), BuildError> {
+        let empty = Book {
+            id: id(1),
+            org: id(4),
+            shelf: None,
+        };
+        let code = Uuid::from_bytes([7; 16]);
+        let linked = Book {
+            id: id(2),
+            org: id(4),
+            shelf: Some(code),
+        };
+        let owner = Book::location()?;
+        assert!(owner.select(&empty)?.is_none());
+        assert!(owner.select(&linked)?.is_some());
+        let missing = owner
+            .preload_many(std::slice::from_ref(&empty), Shelf::select(one())?, no_io)
+            .unwrap();
+        assert_eq!(missing.child_to_parent, [None]);
+        let links = owner
+            .preload_many(&[empty, linked], Shelf::select(one())?, |_, args, _| {
+                assert_eq!(args[0], b"{4}");
+                Ok::<_, ()>(vec![vec![
+                    Some(b"4".to_vec()),
+                    Some(code.to_string().into_bytes()),
+                ]])
+            })
+            .unwrap();
+        assert_eq!(links.child_to_parent, [None, Some(0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn full_match_rejects_partial_links_even_in_a_projection() -> Result<(), BuildError> {
+        let owner = Label::location()?;
+        let empty = Label {
+            id: id(1),
+            org: None,
+            shelf: None,
+        };
+        assert!(owner.select(&empty)?.is_none());
+        for label in [
+            Label {
+                id: id(1),
+                org: Some(id(2)),
+                shelf: None,
+            },
+            Label {
+                id: id(1),
+                org: None,
+                shelf: Some(Uuid::from_bytes([1; 16])),
+            },
+        ] {
+            assert!(matches!(
+                owner.preload_many(&[label], Shelf::select(one())?, no_io),
+                Err(PreloadError::Build(BuildError::PartialKey))
+            ));
+        }
+        let query = Label::select(one())?
+            .left_join(Label::location()?)?
+            .select(Label::id()?, Shelf::org()?)?;
+        let result = query.run(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![vec![
+                Some(b"1".to_vec()),
+                Some(b"4".to_vec()),
+                None,
+                None,
+                None,
+            ]])
+        });
+        assert!(matches!(result, Err(FetchError::Decode { row: 0, .. })));
+        Ok(())
+    }
+}

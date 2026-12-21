@@ -345,6 +345,370 @@ fn exercise_thumbnails(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// The archive intentionally reuses public table names and book IDs.
+model! {
+    pub struct ArchivedBook("archive", "books") {
+        pub id: Id,
+        pub title: Text(128),
+    }
+}
+model! {
+    pub struct ArchivedEdition("archive", "editions") {
+        #[generated]
+        pub id: Id,
+        pub book: Id => "book_id",
+        pub label: Text(64),
+    }
+}
+associations! {
+    pub has_many ArchivedBook::editions(id) => ArchivedEdition::owner(book);
+}
+
+fn archive() -> Migration {
+    let books = Table::new("books")
+        .add("id", BigInt::new().positive())
+        .add("title", SqlText::new().printable(128))
+        .primary_key(&["id"]);
+    let editions = Table::new("editions")
+        .add("id", Kind::Identity)
+        .add("book_id", BigInt::new().references("books", "id"));
+    Migration::schema(
+        6,
+        "archive",
+        PostgresSchema::in_schema("archive"),
+        &[
+            Change::Sql("CREATE SCHEMA archive;"),
+            Change::CreateTable(books),
+            Change::Index {
+                name: "books_by_title",
+                table: "books",
+                columns: &["title"],
+                unique: false,
+                predicate: None,
+            },
+            Change::CreateTable(editions),
+            Change::AddColumn(
+                "editions",
+                Column::new("label", SqlText::new().printable(64)),
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+fn exercise_archive(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let id = Id::new(1).unwrap();
+    let title = ArchivedBook::title()?.cast(b"Archived book").unwrap();
+    let book = ArchivedBook::insert()?
+        .set(ArchivedBook::id()?, &id)?
+        .set(ArchivedBook::title()?, &title)?;
+    let saved = db.insert(book).unwrap().unwrap();
+    let label = ArchivedEdition::label()?.cast(b"Draft").unwrap();
+    let edition = |owner| {
+        ArchivedBook::editions()?
+            .insert_by_key(owner)?
+            .set(ArchivedEdition::label()?, &label)
+    };
+    // ID 2 exists only in public.books.
+    assert!(db.insert(edition(Id::new(2).unwrap())?).unwrap().is_none());
+    let copy = db.insert(edition(id)?).unwrap().unwrap();
+    let published = ArchivedEdition::label()?.cast(b"Published").unwrap();
+    let update = ArchivedBook::editions()?
+        .update_by_key(id, ArchivedEdition::id()?, &copy.id)?
+        .set(ArchivedEdition::label()?, &published)?;
+    db.update(update).unwrap().unwrap();
+    let one = PageLimit::new(1).unwrap();
+    let editions = db
+        .children(
+            &ArchivedBook::editions()?,
+            &saved,
+            ArchivedEdition::select(one)?,
+        )
+        .unwrap();
+    assert_eq!(editions[0].label, published);
+    let joined = ArchivedEdition::select(one)?
+        .inner_join(ArchivedEdition::owner()?)?
+        .select(ArchivedEdition::label()?, ArchivedBook::title()?)?;
+    assert_eq!(db.all(joined).unwrap(), vec![(published, title)]);
+    println!("Archive associations stayed in their schema despite matching public names and IDs.");
+    Ok(())
+}
+
+model! {
+    pub struct Shelf("shelves") {
+        pub library: Id => "library_id",
+        pub number: Id,
+    }
+    keys { pub identity(library, number); }
+}
+
+model! {
+    pub struct Volume("volumes") {
+        pub library: Id => "library_id",
+        pub shelf: Id => "shelf_no",
+        pub number: Id,
+        pub title: Text(64),
+    }
+    keys { pub identity(library, number); }
+}
+
+associations! {
+    pub has_many Shelf::volumes(library, number) => Volume::location(library, shelf);
+}
+
+fn shelves() -> Migration {
+    let shelves = Table::new("shelves")
+        .add("library_id", BigInt::new().positive())
+        .add("number", BigInt::new().positive())
+        .primary_key(&["library_id", "number"]);
+    let volumes = Table::new("volumes")
+        .add("library_id", BigInt::new().positive())
+        .add("shelf_no", BigInt::new().positive())
+        .add("number", BigInt::new().positive())
+        .add("title", SqlText::new().printable(64))
+        .primary_key(&["library_id", "number"]);
+    Migration::schema(
+        7,
+        "shelves",
+        PostgresSchema,
+        &[
+            Change::CreateTable(shelves),
+            Change::CreateTable(volumes),
+            Change::Sql(
+                "ALTER TABLE public.volumes ADD FOREIGN KEY (library_id, shelf_no)
+                     REFERENCES public.shelves (library_id, number);",
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+fn exercise_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let two = Id::new(2).unwrap();
+    let seven = Id::new(7).unwrap();
+    let eight = Id::new(8).unwrap();
+    let volumes = Shelf::volumes()?;
+    let title = Text::parse(b"Original", 64).unwrap();
+    // Each component repeats. Only the pair identifies a shelf.
+    for (library, number, volume) in [(one, one, seven), (two, one, seven), (one, two, eight)] {
+        let insert = Shelf::insert()?
+            .set(Shelf::library()?, &library)?
+            .set(Shelf::number()?, &number)?;
+        let shelf = db.insert(insert).unwrap().unwrap();
+        let insert = volumes
+            .insert(&shelf)?
+            .set(Volume::number()?, &volume)?
+            .set(Volume::title()?, &title)?;
+        db.insert(insert).unwrap().unwrap();
+    }
+    let key = (one, one);
+    let shelf = db
+        .optional(Shelf::identity()?.select(key)?)
+        .unwrap()
+        .unwrap();
+    let volume = db
+        .optional(volumes.select(&shelf, PageLimit::new(3).unwrap())?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Volume::identity()?.value(&volume)?, (one, seven));
+
+    let edited = Text::parse(b"Revised", 64).unwrap();
+    let update = volumes
+        .update_by_key((two, one), Volume::number()?, &seven)?
+        .set(Volume::title()?, &edited)?;
+    let revised = db.update(update).unwrap().unwrap();
+    assert_eq!(revised.title, edited);
+    let owner = db
+        .optional(Volume::location()?.select(&revised)?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Shelf::identity()?.value(&owner)?, (two, one));
+
+    // Every shelf has one volume. Partitioning by either field alone drops one.
+    let limit = PageLimit::new(1).unwrap();
+    let books = Volume::select(limit)?.preload(Volume::location()?, Shelf::select(limit)?);
+    let tree = Shelf::select(PageLimit::new(3).unwrap())?.preload_per_parent(
+        Shelf::volumes()?,
+        books,
+        Volume::number()?,
+        Order::Desc,
+    )?;
+    let loaded = db.all(tree).unwrap();
+    assert_eq!(loaded.len(), 3);
+    for shelf in loaded {
+        assert_eq!(shelf.children.len(), 1);
+        let key = Shelf::identity()?;
+        assert_eq!(
+            key.value(&shelf.record)?,
+            key.value(&shelf.children[0].parent)?
+        );
+    }
+
+    let wrong_shelf = volumes.delete_by_key((one, one), Volume::number()?, &eight)?;
+    assert!(db.delete(wrong_shelf).unwrap().is_none());
+    let remove = volumes.delete_by_key((one, two), Volume::number()?, &eight)?;
+    assert!(db.delete(remove).unwrap().is_some());
+
+    // Each component exists separately. This pair does not.
+    let missing = Shelf {
+        library: two,
+        number: two,
+    };
+    let orphan = volumes
+        .insert(&missing)?
+        .set(Volume::number()?, &eight)?
+        .set(Volume::title()?, &title)?;
+    assert!(matches!(
+        db.insert(orphan),
+        Err(TransactionError::Operation(WriteError::Adapter(
+            Error::Constraint(_)
+        )))
+    ));
+    println!("Shared shelf and volume numbers stayed scoped to the library.");
+    Ok(())
+}
+
+fn read_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let two = Id::new(2).unwrap();
+    let seven = Id::new(7).unwrap();
+    let page = PageLimit::new(8).unwrap();
+    let shelves = [
+        Shelf {
+            library: two,
+            number: one,
+        },
+        Shelf {
+            library: one,
+            number: two,
+        },
+    ];
+    // The existing (1,1) volume must not appear in this off-diagonal batch.
+    let groups = db
+        .children_many(&Shelf::volumes()?, &shelves, Volume::select(page)?)
+        .unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].parent, (two, one));
+    assert_eq!(groups[0].rows.len(), 1);
+    assert_eq!(groups[0].rows[0].number, seven);
+    assert!(groups[1].rows.is_empty());
+
+    let mut copies = Volume::select(page)?;
+    copies.order_by(&Volume::library()?, Order::Desc)?;
+    let copies = db.all(copies).unwrap();
+    let mut owners = Shelf::select(page)?;
+    owners.order_by(&Shelf::library()?, Order::Asc)?;
+    let loaded = db.parents(&Volume::location()?, &copies, owners).unwrap();
+    assert_eq!(loaded.child_to_parent, [1, 0]);
+
+    let mut empty = Shelf::select(page)?;
+    empty.filter(Shelf::volumes()?.missing()?)?;
+    let unused = db.optional(empty).unwrap().unwrap();
+    assert_eq!(Shelf::identity()?.value(&unused)?, (one, two));
+
+    let mut filled = Shelf::select(page)?;
+    filled.filter(Shelf::volumes()?.exists_where(Volume::number()?.eq(&seven))?)?;
+    let mut joined = filled.inner_join(Shelf::volumes()?)?;
+    joined.on(Volume::library()?.eq(&two))?;
+    let titles = joined.select(Shelf::library()?, Volume::title()?)?;
+    let rows = db.all(titles).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, two);
+    assert_eq!(rows[0].1.as_bytes(), b"Revised");
+
+    let report = Shelf::select(page)?
+        .left_join(Shelf::volumes()?)?
+        .group_by((Shelf::library()?, Shelf::number()?))?;
+    let counts = db.grouped(report, Volume::number()?.count()).unwrap();
+    assert_eq!(counts, [((one, one), 1), ((one, two), 0), ((two, one), 1)]);
+    println!("Composite joins, ownership batches and empty shelf counts agree.");
+    Ok(())
+}
+
+// Version eight keeps the previous model usable and adds a sortable priority.
+model! {
+    pub struct RankedVolume("volumes") {
+        pub library: Id => "library_id",
+        pub shelf: Id => "shelf_no",
+        pub number: Id,
+        pub title: Text(64),
+        pub priority: i64,
+    }
+}
+associations! {
+    pub has_many Shelf::ranked(library, number) => RankedVolume::owner(library, shelf);
+}
+
+fn volume_priorities() -> Migration {
+    Migration::schema(
+        8,
+        "volume_priorities",
+        PostgresSchema,
+        &[Change::AddColumn(
+            "volumes",
+            Column::new("priority", BigInt::new().default_value(1)),
+        )],
+    )
+    .unwrap()
+}
+
+fn page_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let two = Id::new(2).unwrap();
+    let seven = Id::new(7).unwrap();
+    let eight = Id::new(8).unwrap();
+    let title = Text::parse(b"Next", 64).unwrap();
+    let ranked = Shelf::ranked()?;
+    // Number 6 sorts behind the tie on priority, despite its smaller number.
+    for library in [one, two] {
+        let shelf = Shelf {
+            library,
+            number: one,
+        };
+        for (number, priority) in [(eight, 1), (Id::new(6).unwrap(), 0)] {
+            let insert = ranked
+                .insert(&shelf)?
+                .set(RankedVolume::number()?, &number)?
+                .set(RankedVolume::title()?, &title)?
+                .set(RankedVolume::priority()?, &priority)?;
+            db.insert(insert).unwrap().unwrap();
+        }
+    }
+    let pages = || {
+        Shelf::select(PageLimit::new(3).unwrap())?.join_per_parent(
+            Shelf::ranked()?,
+            RankedVolume::select(PageLimit::new(1).unwrap())?,
+            (RankedVolume::priority()?, RankedVolume::number()?),
+            (Order::Desc, Order::Asc),
+        )
+    };
+    let first = db.all(pages()?).unwrap();
+    assert_eq!(first.len(), 3);
+    let last = &first[0].children[0];
+    assert_eq!((last.priority, last.number), (1, seven));
+    let mut next = pages()?;
+    next.after(
+        Shelf::identity()?.value(&first[0].record)?,
+        (last.priority, last.number),
+    )?;
+    let rows = db
+        .all(next.select(
+            (Shelf::library()?, Shelf::number()?),
+            RankedVolume::number()?,
+        )?)
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].record, (one, one));
+    assert_eq!(rows[0].children, [eight]);
+    assert_eq!(rows[1].record, (one, two));
+    assert!(rows[1].children.is_empty());
+    assert_eq!(rows[2].record, (two, one));
+    assert_eq!(rows[2].children, [seven]);
+    println!("Resumed one shelf across a tie. The other library and empty shelf stayed put.");
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let create = Migration::new(
@@ -459,5 +823,15 @@ fn main() {
     changes.push(thumbnails());
     assert_eq!(db.migrate(&changes).unwrap().current(), 5);
     exercise_thumbnails(&db).unwrap();
+    changes.push(archive());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 6);
+    exercise_archive(&db).unwrap();
+    changes.push(shelves());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 7);
+    exercise_shelves(&db).unwrap();
+    read_shelves(&db).unwrap();
+    changes.push(volume_priorities());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 8);
+    page_shelves(&db).unwrap();
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
 }

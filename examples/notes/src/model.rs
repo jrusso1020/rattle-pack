@@ -45,6 +45,10 @@ model! {
         #[generated]
         pub public_id: Uuid,
     }
+    keys {
+        pub identity(id);
+        pub public_key(public_id: Uuid);
+    }
 }
 
 model! {
@@ -54,6 +58,7 @@ model! {
         pub version: Id,
         pub body: NoteBody,
     }
+    keys { pub identity(note, version); }
 }
 
 associations! {
@@ -115,8 +120,7 @@ impl Note {
             .set(Revision::version()?, &self.version)?
             .set(Revision::body()?, &self.body)?;
         let revision = tx.insert(insert)?.ok_or(StorageError::Failure)?;
-        if revision.note != self.id
-            || revision.version != self.version
+        if Revision::identity()?.value(&revision)? != (self.id, self.version)
             || revision.body != self.body
         {
             return Err(StorageError::Failure);
@@ -142,7 +146,8 @@ impl Note {
         change: NewNote,
     ) -> Result<Self, StorageError> {
         write_note(db, "revise_note", |tx| {
-            let update = Self::update(Self::id()?, &id)?
+            let update = Self::identity()?
+                .update(id)?
                 .optimistic_lock(Self::version()?, expected)?
                 .set(Self::body()?, &change.0)?;
             let Some(note) = tx.update(update)? else {
@@ -166,9 +171,7 @@ impl Note {
     }
 
     fn by_id(id: Id) -> Result<Select<Self>, BuildError> {
-        let mut query = Self::select(PageLimit::new(1).unwrap())?;
-        query.filter(Self::id()?.eq(&id))?;
-        Ok(query)
+        Self::identity()?.select(id)
     }
 
     pub fn identifier(db: &Postgres<'_>, id: Id) -> Result<Option<Uuid>, StorageError> {
@@ -177,8 +180,7 @@ impl Note {
     }
 
     pub fn by_public_id(db: &Postgres<'_>, key: Uuid) -> Result<Option<NoteBody>, StorageError> {
-        let mut query = Self::select(PageLimit::new(1).unwrap())?;
-        query.eq(&Self::public_id()?, &key)?;
+        let query = Self::public_key()?.select(key)?;
         let row = db
             .pluck_one(query, (Self::public_id()?, Self::body()?))
             .map_err(|_| StorageError::Failure)?;
@@ -266,8 +268,7 @@ impl Note {
         from: Id,
         to: Id,
     ) -> Result<Option<[Option<NoteBody>; 2]>, StorageError> {
-        let mut source = Self::by_id(id)?;
-        source.with_limit(PageLimit::new(2).unwrap());
+        let source = Self::by_id(id)?;
         let mut before = source.left_join(Self::revisions()?)?;
         before.on(Revision::version()?.eq(&from))?;
         let mut both = before.left_join_from_source(Self::revisions()?)?;

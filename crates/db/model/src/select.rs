@@ -112,6 +112,7 @@ pub enum BuildError {
     JoinSource,
     UnsupportedDialect,
     NullKey,
+    PartialKey,
     ProtectedColumn,
     /// An assignment to a database-generated or insert-only field.
     ReadOnly {

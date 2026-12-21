@@ -12,13 +12,45 @@ use super::write::{
     Lookup, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
 };
 use super::{
-    Aggregates, AssociationKey, BatchCursor, BelongsTo, CursorKey, Dialect, FetchError, Fields,
-    ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, Loaded, LoadedParents, LoadedThrough, Model,
-    PageLimit, Pluck, PreloadError, Projection, Query, RawRows, ReadQuery, Select, Through,
+    Aggregates, AssociationKey, BatchCursor, BelongsTo, CompositeBelongsTo, CompositeHasMany,
+    CursorKey, Dialect, Entity, FetchError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany,
+    HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError,
+    Projection, Query, RawRows, ReadQuery, Select, Through,
 };
 
 /// One group per requested owner in input order, including empty groups.
 pub type ChildGroups<C, K> = Vec<Loaded<C, K>>;
+
+/// A typed batch traversal shared by single and composite associations.
+#[doc(hidden)]
+pub trait BatchLoad<S: Model, T: Model, O> {
+    fn load_batch<E, F>(
+        &self,
+        records: &[S],
+        query: Select<T>,
+        execute: F,
+    ) -> Result<O, PreloadError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>;
+}
+
+macro_rules! batch_load {
+    ($relation:ty, $output:ty, $model:ident, $($k:ident : $bound:ident),+) => {
+        impl<S: $model, T: $model, $($k: $bound),+> BatchLoad<S, T, $output> for $relation {
+            fn load_batch<E, F>(&self, records: &[S], query: Select<T>, execute: F)
+                -> Result<$output, PreloadError<E>>
+            where
+                F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+            {
+                self.preload_many(records, query, execute)
+            }
+        }
+    }
+}
+batch_load!(HasMany<S, T, K>, ChildGroups<T, K::Key>, Model, K: ForeignKey);
+batch_load!(BelongsTo<S, T, K>, LoadedParents<T, K::Link>, Model, K: ForeignKey);
+batch_load!(CompositeHasMany<S, T, A, B>, ChildGroups<T, (A, B::Key)>, Entity, A: AssociationKey, B: ForeignKey);
+batch_load!(CompositeBelongsTo<S, T, A, B>, LoadedParents<T, B::Link>, Entity, A: AssociationKey, B: ForeignKey);
 
 fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
     if rows.len() > 1 {
@@ -440,26 +472,26 @@ pub trait Database {
     }
 
     /// Fetch one shared page of children grouped in input parent order.
-    fn children_many<P: Model, C: Model, K: ForeignKey>(
+    fn children_many<P: Model, C: Model, K>(
         &self,
-        relationship: &HasMany<P, C, K>,
+        relationship: &impl BatchLoad<P, C, ChildGroups<C, K>>,
         parents: &[P],
         mut query: Select<C>,
-    ) -> Result<ChildGroups<C, K::Key>, PreloadError<Self::Error>> {
+    ) -> Result<ChildGroups<C, K>, PreloadError<Self::Error>> {
         query.with_dialect(self.dialect());
-        relationship.preload_many(parents, query, |sql, params, max| {
+        relationship.load_batch(parents, query, |sql, params, max| {
             self.select(sql, params, max)
         })
     }
 
-    fn parents<C: Model, P: Model, K: ForeignKey>(
+    fn parents<C: Model, P: Model, K>(
         &self,
-        relationship: &BelongsTo<C, P, K>,
+        relationship: &impl BatchLoad<C, P, LoadedParents<P, K>>,
         children: &[C],
         mut query: Select<P>,
-    ) -> Result<LoadedParents<P, K::Link>, PreloadError<Self::Error>> {
+    ) -> Result<LoadedParents<P, K>, PreloadError<Self::Error>> {
         query.with_dialect(self.dialect());
-        relationship.preload_many(children, query, |sql, params, max| {
+        relationship.load_batch(children, query, |sql, params, max| {
             self.select(sql, params, max)
         })
     }
