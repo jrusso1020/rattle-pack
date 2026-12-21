@@ -2,8 +2,8 @@
 //! A session must close or roll back an uncommitted transaction on drop.
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
 use super::write::{
-    run_batch, run_returning, BulkResult, BulkSession, Delete, Insert, ReturningResult,
-    ReturningSession, Update, WriteError, WriteResult, WriteSession,
+    run_batch, run_returning, BulkResult, BulkSession, Conflict, CreationResult, Delete, Insert,
+    Lookup, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
 };
 use super::{
     BelongsTo, Dialect, FetchError, ForeignKey, HasMany, HasOne, Loaded, LoadedParents,
@@ -78,6 +78,52 @@ pub trait Session: Sized {
     }
 }
 
+/// Optional locking reads on an open transaction. Drivers choose their supported lock modes.
+pub trait LockingSession: Session {
+    type Lock;
+
+    /// Lock and decode a page of matching rows. Hold locks through the protected writes.
+    fn lock<M: Model>(
+        &mut self,
+        query: Select<M>,
+        mode: Self::Lock,
+    ) -> Result<Vec<M>, FetchError<Self::Error>>;
+
+    /// Lock at most one row in explicit order. Include a unique tie breaker.
+    fn lock_first<M: Model>(
+        &mut self,
+        query: Select<M>,
+        mode: Self::Lock,
+    ) -> Result<Option<M>, FetchError<Self::Error>> {
+        Ok(self.lock(query.endpoint(false)?, mode)?.pop())
+    }
+}
+
+/// Only Operation confirms that both rollback to the mark and release succeeded.
+/// Propagate all other failures to the outer transaction.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SavepointError<E, D> {
+    Begin(D),
+    Operation(E),
+    Rollback {
+        operation: E,
+        rollback: Box<D>,
+    },
+    Release {
+        operation: Option<E>,
+        release: Box<D>,
+    },
+}
+
+/// Optional nested work on the current transaction. Release never commits.
+/// Return an error from the callback to undo all its changes, including
+/// successful nested scopes. Only the outer transaction owns the commit.
+pub trait SavepointSession: Session {
+    fn savepoint<T, E, F>(&mut self, op: F) -> Result<T, SavepointError<E, Self::Error>>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>;
+}
+
 /// A failed commit may have an unknown outcome. No operation is replayed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransactionError<E, D> {
@@ -102,6 +148,34 @@ pub trait Database {
         Self::Tx: WriteSession,
     {
         self.transaction(|tx| tx.insert(change))
+    }
+
+    /// Find by unique key or insert with the remaining fields as defaults.
+    fn find_or_create<M: Model>(
+        &self,
+        insert: Insert<M>,
+        key: Conflict<M>,
+    ) -> CreationResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        let lookup = Lookup::new(insert, key)
+            .map_err(|error| TransactionError::Operation(WriteError::Build(error)))?;
+        self.transaction(|tx| lookup.resolve(tx, true))
+    }
+
+    /// Prefer an insert, then look up the winner of a targeted conflict.
+    fn create_or_find<M: Model>(
+        &self,
+        insert: Insert<M>,
+        key: Conflict<M>,
+    ) -> CreationResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        let lookup = Lookup::new(insert, key)
+            .map_err(|error| TransactionError::Operation(WriteError::Build(error)))?;
+        self.transaction(|tx| lookup.resolve(tx, false))
     }
 
     /// Update a single scoped record. No match returns None.
@@ -317,20 +391,51 @@ pub trait Database {
     where
         F: FnOnce(&mut Self::Tx) -> Result<T, E>,
     {
-        let mut tx = self.begin().map_err(TransactionError::Begin)?;
-        match op(&mut tx) {
-            Ok(value) => {
-                tx.commit().map_err(TransactionError::Commit)?;
-                Ok(value)
-            }
-            Err(operation) => match tx.rollback() {
-                Ok(()) => Err(TransactionError::Operation(operation)),
-                Err(rollback) => Err(TransactionError::Rollback {
-                    operation,
-                    rollback,
-                }),
-            },
+        run_transaction(self.begin(), op)
+    }
+}
+
+/// Optional isolation support. Each driver defines the levels it can enforce.
+/// Choose a level once when opening the outer transaction.
+pub trait TransactionIsolation: Database {
+    type Level;
+
+    /// Start a dedicated transaction at the requested isolation level.
+    fn begin_at(&self, level: Self::Level) -> Result<Self::Tx, Self::Error>;
+
+    /// Run once at the requested isolation level. The caller owns any retry.
+    fn transaction_at<T, E, F>(
+        &self,
+        level: Self::Level,
+        op: F,
+    ) -> Result<T, TransactionError<E, Self::Error>>
+    where
+        F: FnOnce(&mut Self::Tx) -> Result<T, E>,
+    {
+        run_transaction(self.begin_at(level), op)
+    }
+}
+
+fn run_transaction<S: Session, T, E, F>(
+    session: Result<S, S::Error>,
+    op: F,
+) -> Result<T, TransactionError<E, S::Error>>
+where
+    F: FnOnce(&mut S) -> Result<T, E>,
+{
+    let mut tx = session.map_err(TransactionError::Begin)?;
+    match op(&mut tx) {
+        Ok(value) => {
+            tx.commit().map_err(TransactionError::Commit)?;
+            Ok(value)
         }
+        Err(operation) => match tx.rollback() {
+            Ok(()) => Err(TransactionError::Operation(operation)),
+            Err(rollback) => Err(TransactionError::Rollback {
+                operation,
+                rollback,
+            }),
+        },
     }
 }
 
@@ -429,6 +534,18 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+    }
+
+    impl LockingSession for Fake {
+        type Lock = &'static str;
+        fn lock<M: Model>(
+            &mut self,
+            query: Select<M>,
+            mode: Self::Lock,
+        ) -> Result<Vec<M>, FetchError<Self::Error>> {
+            assert_eq!(mode, "exclusive");
+            Session::all(self, query)
         }
     }
 
@@ -585,6 +702,22 @@ mod tests {
             select
         };
         assert_eq!(
+            Fake("").lock_first(query(), "exclusive").err(),
+            Some(FetchError::MissingOrder)
+        );
+        assert_eq!(
+            Fake("first")
+                .lock_first(ordered(), "exclusive")
+                .unwrap()
+                .unwrap()
+                .0,
+            4
+        );
+        assert!(Fake("empty")
+            .lock_first(ordered(), "exclusive")
+            .unwrap()
+            .is_none());
+        assert_eq!(
             Database::first(&Fake(""), query()).err(),
             Some(FetchError::MissingOrder)
         );
@@ -641,6 +774,40 @@ mod tests {
                 actual: 2
             })
         ));
+    }
+
+    impl TransactionIsolation for Fake {
+        type Level = &'static str;
+        fn begin_at(&self, level: Self::Level) -> Result<Fake, Self::Error> {
+            assert_eq!(level, "snapshot");
+            self.begin()
+        }
+    }
+
+    #[test]
+    fn isolation_uses_the_requested_level_and_never_replays_a_callback() {
+        for (mode, result, expected) in [
+            ("", Ok(7), Ok(7)),
+            ("begin", Ok(7), Err(TransactionError::Begin("offline"))),
+            ("commit", Ok(7), Err(TransactionError::Commit("unknown"))),
+            ("", Err(9), Err(TransactionError::Operation(9))),
+            (
+                "rollback",
+                Err(9),
+                Err(TransactionError::Rollback {
+                    operation: 9,
+                    rollback: "closed",
+                }),
+            ),
+        ] {
+            let mut calls = 0;
+            let outcome = Fake(mode).transaction_at("snapshot", |_| {
+                calls += 1;
+                result
+            });
+            assert_eq!(outcome, expected);
+            assert_eq!(calls, if mode == "begin" { 0 } else { 1 });
+        }
     }
 
     #[test]

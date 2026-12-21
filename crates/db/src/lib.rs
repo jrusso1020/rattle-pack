@@ -2,6 +2,36 @@
 //! read typed records with [Select] and run transactions through [Database].
 //! PostgreSQL is the first driver. See [postgres] for driver-specific types.
 //!
+//! Choose isolation for one transaction with [TransactionIsolation].
+//! Savepoints inside it use the same snapshot rules.
+//!
+//! ```no_run
+//! use pack_db::{model, Id, Isolation, PageLimit, Postgres, Session, TransactionIsolation};
+//! model! { pub struct Book("books") { pub id: Id } }
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let books = Book::select(PageLimit::new(10).unwrap()).unwrap();
+//! let page = db.transaction_at(Isolation::RepeatableRead, |tx| tx.all(books)).unwrap();
+//! ```
+//!
+//! The driver accepts a typed level, never raw transaction control text.
+//!
+//! ```compile_fail,E0308
+//! use pack_db::{Postgres, TransactionIsolation};
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let _ = db.begin_at("SERIALIZABLE");
+//! ```
+//!
+//! Acquire row locks on a transaction. A standalone read would release them
+//! before the protected work could begin.
+//!
+//! ```compile_fail,E0599
+//! use pack_db::{model, Id, LockingSession, PageLimit, Postgres, RowLock};
+//! model! { pub struct Job("jobs") { pub id: Id } }
+//! let db = Postgres::new(5432, "pack", "pack_app").unwrap();
+//! let jobs = Job::select(PageLimit::new(1).unwrap()).unwrap();
+//! let _ = db.lock(jobs, RowLock::for_update());
+//! ```
+//!
 //! The [model!] declaration ties a filter to both its model and its value type.
 //! A title cannot be bound to an ID column.
 //!
@@ -106,17 +136,21 @@
 //! ```
 pub mod postgres;
 
-pub use pack_model::database::{Database, Session, TransactionError};
+mod savepoint;
+pub use pack_model::database::{
+    Database, LockingSession, SavepointError, SavepointSession, Session, TransactionError,
+    TransactionIsolation,
+};
 pub use pack_model::{
     associations, cast, migration, model, schema, validate, BelongsTo, BindValue, BuildError,
     BulkResult, BulkSession, BulkStatement, CastValue, Changeset, Column, Conflict, ConstraintKind,
-    Delete, Dialect, Edit, FetchError, FieldCode, FieldError, ForeignKey, HasMany, HasOne, Id,
-    Insert, LikePattern, Loaded, LoadedParents, LoadedThrough, Migration, Model, Order, PageLimit,
-    Param, Params, Predicate, PreloadError, Query, RawRow, RawRows, ReturningResult,
-    ReturningSession, Row, RowError, Select, Table, Text, Through, Update, WriteError, WriteResult,
-    WriteSession, WriteStatement,
+    Creation, CreationResult, Delete, Dialect, Edit, FetchError, FieldCode, FieldError, ForeignKey,
+    HasMany, HasOne, Id, Insert, LikePattern, Loaded, LoadedParents, LoadedThrough, Migration,
+    Model, Order, PageLimit, Param, Params, Predicate, PreloadError, Query, RawRow, RawRows,
+    ReturningResult, ReturningSession, Row, RowError, Select, Table, Text, Through, Update,
+    WriteError, WriteResult, WriteSession, WriteStatement,
 };
-pub use postgres::{Postgres, PostgresSchema};
+pub use postgres::{Isolation, Postgres, PostgresSchema, RowLock};
 
 #[cfg(test)]
 mod association_tests;
@@ -124,3 +158,6 @@ mod association_tests;
 mod model_tests;
 #[cfg(test)]
 mod write_tests;
+
+#[cfg(test)]
+mod creation_tests;

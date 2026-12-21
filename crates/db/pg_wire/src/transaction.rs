@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use super::{exchange, prepare, query_request, synchronized, terminate, Cycle, Error, Row};
 
@@ -13,6 +14,28 @@ const QUERY: Cycle = Cycle {
     failure: b'E',
     command: None,
 };
+// PostgreSQL shadows a previous mark with the same name until RELEASE.
+// All three controls finish inside the enclosing transaction.
+const SAVEPOINT: Cycle = Cycle {
+    command: Some(b"SAVEPOINT\0"),
+    ..QUERY
+};
+const ROLLBACK_TO: Cycle = Cycle {
+    command: Some(b"ROLLBACK\0"),
+    ..QUERY
+};
+const RELEASE: Cycle = Cycle {
+    command: Some(b"RELEASE\0"),
+    ..QUERY
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Active,
+    Rejected,
+    RollbackOnly,
+}
+
 const COMMIT: Cycle = Cycle {
     success: b'I',
     failure: b'I',
@@ -24,13 +47,32 @@ const ROLLBACK: Cycle = Cycle {
     command: Some(b"ROLLBACK\0"),
 };
 
+/// PostgreSQL's three distinct transaction isolation levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Isolation {
+    ReadCommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+impl Isolation {
+    fn begin_sql(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            Self::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+}
+
 /// An explicit transaction on a dedicated connection.
 ///
 /// Dropping this value closes the connection. PostgreSQL then rolls back an
 /// open transaction. An attempted commit consumes the value.
 pub struct Transaction {
     stream: Option<TcpStream>,
-    failed: bool,
+    state: State,
+    depth: u16,
 }
 
 pub(super) fn select(
@@ -46,12 +88,27 @@ pub(super) fn select(
 }
 
 impl Transaction {
-    pub(super) fn begin(mut stream: TcpStream) -> Result<Self, Error> {
-        control(&mut stream, "BEGIN", BEGIN)?;
+    pub(super) fn begin(mut stream: TcpStream, level: Option<Isolation>) -> Result<Self, Error> {
+        control(
+            &mut stream,
+            level.map_or("BEGIN", Isolation::begin_sql),
+            BEGIN,
+        )?;
         Ok(Self {
             stream: Some(stream),
-            failed: false,
+            state: State::Active,
+            depth: 0,
         })
+    }
+
+    /// Limit each lock wait for the rest of this transaction. Require a
+    /// positive whole number of milliseconds below the socket timeout.
+    pub fn set_lock_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        let request = prepare(&lock_timeout_sql(timeout)?, &[])?;
+        self.run_with(&request, 0, |reply| check_set(&reply.tag))
     }
 
     /// Send one statement and return at most one row.
@@ -71,7 +128,7 @@ impl Transaction {
         params: &[&[u8]],
         max_rows: usize,
     ) -> Result<Vec<Row>, Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         if !is_data_statement(sql) {
@@ -85,7 +142,7 @@ impl Transaction {
     /// PostgreSQL's extended protocol rejects multiple statements at Parse.
     /// Kept separate from application queries and transaction control.
     pub fn create(&mut self, sql: &'static str) -> Result<(), Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         if !sql.starts_with("CREATE ") {
@@ -104,7 +161,7 @@ impl Transaction {
         params: &[&[u8]],
         max_rows: usize,
     ) -> Result<Vec<Row>, Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         let request = super::select_request(sql, params, max_rows)?;
@@ -130,7 +187,7 @@ impl Transaction {
         params: &[Option<&[u8]>],
         remaining: usize,
     ) -> Result<Vec<Row>, Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         if remaining > super::MAX_ROWS {
@@ -145,7 +202,7 @@ impl Transaction {
     /// Execute a trusted generated write without RETURNING. Only report the
     /// server's count after the transaction state has been confirmed.
     pub fn write_count(&mut self, sql: &str, params: &[Option<&[u8]>]) -> Result<u64, Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         let prefix = write_command(sql, false)?;
@@ -161,7 +218,7 @@ impl Transaction {
         params: &[Option<&[u8]>],
         max_rows: usize,
     ) -> Result<Vec<Row>, Error> {
-        if self.failed {
+        if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         if !is_data_statement(sql) || max_rows > super::MAX_ROWS {
@@ -183,27 +240,80 @@ impl Transaction {
         let stream = self.stream.as_mut().ok_or(Error::TransactionAborted)?;
         match exchange(stream, request, QUERY, max_rows).and_then(decode) {
             Ok(value) => Ok(value),
-            Err(
-                error @ (Error::Rejected
-                | Error::Constraint(_)
-                | Error::SerializationFailure
-                | Error::Deadlock),
-            ) => {
-                self.failed = true;
+            Err(error @ (Error::Rejected | Error::Constraint(_) | Error::LockNotAvailable)) => {
+                self.state = State::Rejected;
+                Err(error)
+            }
+            Err(error @ (Error::SerializationFailure | Error::Deadlock)) => {
+                self.require_rollback();
                 Err(error)
             }
             Err(error) => {
                 self.stream = None;
-                self.failed = true;
+                self.require_rollback();
                 Err(error)
             }
         }
     }
 
+    /// Prevent commit after an abandoned callback. Still allow full rollback.
+    pub fn require_rollback(&mut self) {
+        self.state = State::RollbackOnly;
+    }
+
+    /// Begin a nested scope. Only the newest mark can be used.
+    pub fn begin_savepoint(&mut self) -> Result<(), Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        let depth = self.depth.checked_add(1).ok_or(Error::InvalidInput)?;
+        self.mark_control("SAVEPOINT pack_scope", SAVEPOINT)?;
+        self.depth = depth;
+        Ok(())
+    }
+
+    /// Recover an ordinary statement rejection or undo successful commands.
+    /// The mark remains active until release.
+    pub fn rollback_to_savepoint(&mut self) -> Result<(), Error> {
+        if self.state == State::RollbackOnly {
+            return Err(Error::TransactionAborted);
+        }
+        if self.depth == 0 {
+            return Err(Error::InvalidInput);
+        }
+        self.mark_control("ROLLBACK TO SAVEPOINT pack_scope", ROLLBACK_TO)
+    }
+
+    /// Retain pending changes and expose the next older mark.
+    pub fn release_savepoint(&mut self) -> Result<(), Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        if self.depth == 0 {
+            return Err(Error::InvalidInput);
+        }
+        self.mark_control("RELEASE SAVEPOINT pack_scope", RELEASE)?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn mark_control(&mut self, sql: &'static str, cycle: Cycle) -> Result<(), Error> {
+        // A control failure leaves the stack uncertain. Never resume a parent.
+        self.require_rollback();
+        let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let result = control(&mut stream, sql, cycle);
+        if synchronized(&result) {
+            self.stream = Some(stream);
+        }
+        result?;
+        self.state = State::Active;
+        Ok(())
+    }
+
     /// Commit once. If the reply cannot confirm the outcome, return
     /// [Error::UnknownOutcome]. The transaction cannot be reused.
     pub fn commit(mut self) -> Result<(), Error> {
-        if self.failed {
+        if self.state != State::Active || self.depth != 0 {
             return Err(Error::TransactionAborted);
         }
         let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
@@ -266,6 +376,26 @@ fn affected(tag: &[u8], prefix: &[u8]) -> Result<u64, Error> {
     })
 }
 
+fn lock_timeout_sql(timeout: Duration) -> Result<String, Error> {
+    if timeout.is_zero() || timeout >= super::io_timeout() {
+        return Err(Error::InvalidInput);
+    }
+    let ms = timeout.as_millis() as u64;
+    if Duration::from_millis(ms) != timeout {
+        return Err(Error::InvalidInput);
+    }
+    // SET LOCAL accepts a literal here. Only this bounded integer enters SQL.
+    Ok(format!("SET LOCAL lock_timeout = {ms}"))
+}
+
+fn check_set(tag: &[u8]) -> Result<(), Error> {
+    if tag == b"SET\0" {
+        Ok(())
+    } else {
+        Err(Error::Protocol)
+    }
+}
+
 fn is_data_statement(sql: &str) -> bool {
     let sql = sql.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
     let end = sql
@@ -295,7 +425,8 @@ fn commit_once<S: Read + Write>(stream: &mut S) -> Result<(), Error> {
             error @ (Error::Rejected
             | Error::Constraint(_)
             | Error::SerializationFailure
-            | Error::Deadlock),
+            | Error::Deadlock
+            | Error::LockNotAvailable),
         ) => Err(error),
         Err(Error::TransactionAborted) => Err(Error::TransactionAborted),
         Err(_) => Err(Error::UnknownOutcome),
@@ -365,6 +496,82 @@ mod tests {
     }
 
     #[test]
+    fn isolation_levels_are_single_begin_commands_requiring_active_status() {
+        let active = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0aBEGIN\0Z\0\0\0\x05T";
+        let idle = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0aBEGIN\0Z\0\0\0\x05I";
+        for (level, expected) in [
+            (
+                Isolation::ReadCommitted,
+                "BEGIN ISOLATION LEVEL READ COMMITTED",
+            ),
+            (
+                Isolation::RepeatableRead,
+                "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            ),
+            (
+                Isolation::Serializable,
+                "BEGIN ISOLATION LEVEL SERIALIZABLE",
+            ),
+        ] {
+            let mut wire = Wire {
+                reply: active,
+                sent: Vec::new(),
+                fail_write: false,
+            };
+            assert_eq!(control(&mut wire, level.begin_sql(), BEGIN), Ok(()));
+            assert_eq!(wire.sent, prepare(expected, &[]).unwrap());
+            wire.reply = idle;
+            assert_eq!(
+                control(&mut wire, level.begin_sql(), BEGIN),
+                Err(Error::Protocol)
+            );
+        }
+    }
+
+    #[test]
+    fn lock_errors_require_a_synchronized_reply_and_hide_server_text() {
+        let rejected = b"E\0\0\0\x15Mprivate\0C55P03\0\0Z\0\0\0\x05E";
+        let result = super::super::receive(&mut rejected.as_slice(), QUERY, 1);
+        assert!(matches!(result, Err(Error::LockNotAvailable)));
+        assert!(synchronized(&result));
+        let idle = b"E\0\0\0\x0cC55P03\0\0Z\0\0\0\x05I";
+        assert!(matches!(
+            super::super::receive(&mut idle.as_slice(), QUERY, 1),
+            Err(Error::Protocol)
+        ));
+        assert_eq!(
+            attempted_commit(idle, false).0,
+            Err(Error::LockNotAvailable)
+        );
+        assert_eq!(
+            attempted_commit(&idle[..idle.len() - 6], false).0,
+            Err(Error::UnknownOutcome)
+        );
+    }
+
+    #[test]
+    fn lock_budget_never_rounds_to_zero_or_exceeds_the_socket_budget() {
+        for ms in [1, 2000, 2999] {
+            assert_eq!(
+                lock_timeout_sql(Duration::from_millis(ms)).unwrap(),
+                format!("SET LOCAL lock_timeout = {ms}")
+            );
+        }
+        for invalid in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_micros(1500),
+            Duration::from_secs(3),
+            Duration::MAX,
+        ] {
+            assert_eq!(lock_timeout_sql(invalid), Err(Error::InvalidInput));
+        }
+        assert!(check_set(b"SET\0").is_ok());
+        assert_eq!(check_set(b"SELECT 1\0"), Err(Error::Protocol));
+        assert_eq!(check_set(b"SET"), Err(Error::Protocol));
+    }
+
+    #[test]
     fn controls_require_their_expected_tag_and_transaction_status() {
         let begin = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0aBEGIN\0Z\0\0\0\x05T";
         let mut wire = Wire {
@@ -390,10 +597,79 @@ mod tests {
     }
 
     #[test]
+    fn savepoint_controls_validate_each_tag_and_require_an_active_session() {
+        let saved = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0eSAVEPOINT\0Z\0\0\0\x05T";
+        let rewound = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0dROLLBACK\0Z\0\0\0\x05T";
+        let released = b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x0cRELEASE\0Z\0\0\0\x05T";
+        for (cmd, tag, response, wrong) in [
+            (
+                "SAVEPOINT pack_scope",
+                SAVEPOINT,
+                saved.as_slice(),
+                released.as_slice(),
+            ),
+            (
+                "ROLLBACK TO SAVEPOINT pack_scope",
+                ROLLBACK_TO,
+                rewound,
+                saved,
+            ),
+            ("RELEASE SAVEPOINT pack_scope", RELEASE, released, rewound),
+        ] {
+            let mut wire = Wire {
+                reply: response,
+                sent: vec![],
+                fail_write: false,
+            };
+            assert_eq!(control(&mut wire, cmd, tag), Ok(()));
+            assert_eq!(wire.sent, prepare(cmd, &[]).unwrap());
+            wire.reply = wrong;
+            assert_eq!(control(&mut wire, cmd, tag), Err(Error::Protocol));
+            for status in *b"IE" {
+                let mut invalid = response.to_vec();
+                *invalid.last_mut().unwrap() = status;
+                let mut bad = Wire {
+                    reply: &invalid,
+                    sent: vec![],
+                    fail_write: false,
+                };
+                assert_eq!(control(&mut bad, cmd, tag), Err(Error::Protocol));
+            }
+            wire.reply = b"E\0\0\0\x0cC42601\0\0Z\0\0\0\x05E";
+            assert_eq!(control(&mut wire, cmd, tag), Err(Error::Rejected));
+            wire.fail_write = true;
+            assert_eq!(control(&mut wire, cmd, tag), Err(Error::Unavailable));
+            assert!(!is_data_statement(cmd));
+        }
+    }
+
+    #[test]
+    fn savepoint_errors_never_reactivate_a_lost_or_rollback_only_session() {
+        let mut tx = Transaction {
+            stream: None,
+            state: State::Active,
+            depth: 0,
+        };
+        assert_eq!(tx.release_savepoint(), Err(Error::InvalidInput));
+        assert_eq!(tx.rollback_to_savepoint(), Err(Error::InvalidInput));
+        tx.depth = u16::MAX;
+        assert_eq!(tx.begin_savepoint(), Err(Error::InvalidInput));
+        assert_eq!(tx.state, State::Active);
+        tx.state = State::Rejected;
+        assert_eq!(tx.begin_savepoint(), Err(Error::TransactionAborted));
+        assert_eq!(tx.release_savepoint(), Err(Error::TransactionAborted));
+        assert_eq!(tx.rollback_to_savepoint(), Err(Error::TransactionAborted));
+        assert_eq!(tx.state, State::RollbackOnly);
+        assert_eq!(tx.rollback_to_savepoint(), Err(Error::TransactionAborted));
+        assert_eq!(tx.commit(), Err(Error::TransactionAborted));
+    }
+
+    #[test]
     fn generated_deletes_require_scope_and_returning_before_io() {
         let mut tx = Transaction {
             stream: None,
-            failed: false,
+            state: State::Active,
+            depth: 0,
         };
         for sql in [
             "DELETE FROM items RETURNING id",
@@ -402,7 +678,7 @@ mod tests {
         ] {
             assert_eq!(tx.write_returning(sql, &[]), Err(Error::InvalidInput));
         }
-        assert!(!tx.failed);
+        assert_eq!(tx.state, State::Active);
     }
 
     #[test]
@@ -427,7 +703,8 @@ mod tests {
         }
         let mut tx = Transaction {
             stream: None,
-            failed: false,
+            state: State::Active,
+            depth: 0,
         };
         let sql = "DELETE FROM items WHERE id = $1 RETURNING id";
         assert_eq!(
@@ -438,7 +715,7 @@ mod tests {
             tx.write_returning_many("DELETE FROM items RETURNING id", &[], 1),
             Err(Error::InvalidInput)
         );
-        assert!(!tx.failed);
+        assert_eq!(tx.state, State::Active);
     }
 
     #[test]

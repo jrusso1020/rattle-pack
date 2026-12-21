@@ -18,13 +18,15 @@ One repository keeps public APIs, examples and proof checks together. Leaf crate
 
 Notes and Dispatch use one database dependency for typed models, [associations and writes](database.md#typed-writes-and-associations), [schema definitions and versioned migrations](database.md#schema-migrations).
 
-The [supplier catalog](../crates/db/examples/upserts.rs) replaces selected fields using a partial unique index. The [inventory example](../crates/db/examples/bulk.rs) imports typed batches and checks PostgreSQL affected counts across multiple statements. The [loan form](../crates/db/examples/models.rs) demonstrates [field rules](database.md#field-rules) and translation. The [lending example](../crates/db/examples/lending.rs) covers one-to-one, nullable and many-to-many associations and scoped deletion. The [booking example](../crates/db/examples/constraints.rs) maps four kinds of named database constraint errors to model fields. The [database checklist](database-roadmap.md) tracks the PostgreSQL milestones and release gates. SQLite follows the PostgreSQL release, then MySQL.
+Use the [example index](../README.md#building-a-database-backed-service) to run a single scenario, from a [loan form](../crates/db/examples/models.rs) with reusable [field rules](database.md#field-rules) to [concurrent schedule changes](../crates/db/examples/isolation.rs) under three [isolation levels](database.md#transaction-isolation).
+
+The [database checklist](database-roadmap.md) tracks PostgreSQL capabilities and release gates. SQLite follows the PostgreSQL release, then MySQL.
 
 ## Next investigations
 
 | Priority | Work | Exit check |
 | --- | --- | --- |
-| P1 | Extend [the data layer](database.md) | Recover from a rejected statement with a savepoint and verify the outer transaction can still commit or roll back. |
+| P1 | Extend [the data layer](database.md) | Read bounded batches by a stable key and resume without losing query filters or repeating records. |
 | P2 | Compose encoding with decoding | Prove that decoding a sequence of valid encoded payloads returns those payloads in order. |
 | P2 | Explore authenticated database access | Evaluate a supported adapter, TLS, resource limits and cancellation before expanding past isolated examples. |
 

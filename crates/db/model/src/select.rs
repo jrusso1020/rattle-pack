@@ -35,6 +35,11 @@ pub enum BuildError {
         row: usize,
     },
     BatchSource,
+    LookupSource,
+    LookupReplacement,
+    OutsidePredicate {
+        column: &'static str,
+    },
     InvalidBinding,
     InvalidValue {
         column: &'static str,

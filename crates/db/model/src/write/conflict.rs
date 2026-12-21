@@ -14,9 +14,9 @@ pub struct Conflict<M: Model> {
 
 #[derive(PartialEq, Eq)]
 pub(super) struct ConflictSpec {
-    keys: Vec<Name>,
-    predicate: Option<IndexPredicate>,
-    replacements: Vec<Name>,
+    pub(super) keys: Vec<Name>,
+    pub(super) predicate: Option<IndexPredicate>,
+    pub(super) replacements: Vec<Name>,
 }
 
 impl<M: Model> Conflict<M> {

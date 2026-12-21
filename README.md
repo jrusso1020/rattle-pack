@@ -49,17 +49,22 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 
 ### Building a database-backed service
 
-Run `scripts/showcase upserts` to [refresh a supplier catalog](crates/db/examples/upserts.rs) while preserving price history.
+Add [pack_db](crates/db) as the only database dependency. Declare [a typed model](crates/db/examples/models.rs), start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects.
 
-Run `scripts/showcase bulk` to [import inventory](crates/db/examples/bulk.rs), skip duplicate SKUs and change every matching row in one depot.
+| Database task | Run from the repository root |
+| --- | --- |
+| [Validate a loan form](crates/db/examples/models.rs) offline | `cargo run --offline --example models` |
+| [Upgrade a schema](docs/database.md#schema-migrations) and recover from failed DDL | `scripts/showcase migrations` |
+| [Load related records](crates/db/examples/lending.rs) and reject a stale deletion | `scripts/showcase lending` |
+| [Import inventory](crates/db/examples/bulk.rs) and change every matching row in a depot | `scripts/showcase bulk` |
+| [Update prices or find an existing quote](crates/db/examples/upserts.rs) under contention | `scripts/showcase upserts` |
+| [Recover from a booking conflict](crates/db/examples/constraints.rs) with a savepoint | `scripts/showcase constraints` |
+| [Claim jobs from competing workers](crates/db/examples/locks.rs) with row locks and timeouts | `scripts/showcase locks` |
+| [Keep a responder on call](crates/db/examples/isolation.rs) when two people try to sign off at once | `scripts/showcase isolation` |
+| [Edit a note](examples/notes/src/model.rs) and save its revision together | `scripts/showcase notes` |
+| [Track tickets](examples/dispatch/src/store.rs) across projects and handle conflicting edits | `scripts/showcase dispatch` |
 
-Run `scripts/showcase lending` to [load members, cards and reading lists](crates/db/examples/lending.rs), remove one membership and reject a stale book deletion.
-
-Run `scripts/showcase constraints` to see [named constraint errors](crates/db/examples/constraints.rs) and check booking conflicts on PostgreSQL.
-
-Run `scripts/showcase migrations` to [inspect and apply migrations](docs/database.md#schema-migrations), preserve existing records during an upgrade and recover from failed DDL. [Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same public API.
-
-Add [pack_db](crates/db) as the only database dependency. Declare [a typed model](crates/db/examples/models.rs), start with [a transaction](crates/db/examples/transaction.rs) or follow [Dispatch’s store](examples/dispatch/src/store.rs) from a typed filter to a page of tickets and their projects. See the [PostgreSQL feature checklist](docs/database-roadmap.md) for supported operations and gaps. [How to add another driver](docs/database.md#adding-a-driver).
+[Notes](examples/notes/src/schema.rs) and [Dispatch](examples/dispatch/src/schema.rs) use the same migration API. See the [PostgreSQL feature checklist](docs/database-roadmap.md) for supported operations and gaps, or learn [how to add another driver](docs/database.md#adding-a-driver).
 
 ## Write a property
 

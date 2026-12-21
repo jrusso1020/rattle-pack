@@ -1,8 +1,9 @@
 //! Run with scripts/showcase constraints on an empty, disposable PostgreSQL.
-use pack_db::postgres::Error;
+use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     model, BuildError, ConstraintKind, Database, FieldCode, FieldError, Id, Insert, Migration,
-    Postgres, Text, TransactionError, WriteError, WriteResult, WriteSession,
+    Postgres, SavepointError, SavepointSession, Text, TransactionError, WriteError, WriteResult,
+    WriteSession,
 };
 
 model! {
@@ -49,6 +50,76 @@ fn expect_field(result: WriteResult<Booking, Error>, field: &'static str, kind: 
             field,
             code: FieldCode::Constraint(kind)
         }
+    );
+}
+
+type BookingFailure = SavepointError<WriteError<Error>, Error>;
+
+// Keep setup, but take the backup slot if either preferred slot is occupied.
+// Only a confirmed rollback of the expected constraint permits a fallback.
+fn reserve(tx: &mut PgTransaction) -> Result<Option<Booking>, BookingFailure> {
+    tx.savepoint(|group| group.insert(booking("setup", 1, 2)?))?;
+    let preferred = tx.savepoint(|group| {
+        group.insert(booking("preferred", 1, 3)?)?;
+        group.insert(booking("preferred-extra", 1, 1)?)
+    });
+    match preferred {
+        Err(SavepointError::Operation(WriteError::Field(FieldError {
+            field: "slot",
+            code: FieldCode::Constraint(ConstraintKind::Exclusion),
+        }))) => tx.savepoint(|group| group.insert(booking("backup", 1, 4)?)),
+        other => other,
+    }
+}
+
+fn exercise_scopes(db: &Postgres<'_>) {
+    // Even after a successful recovery and release, the owner can roll it all back.
+    let cancelled = db.transaction(|tx| {
+        assert_eq!(reserve(tx).unwrap().unwrap().slot, 4);
+        Err::<(), _>("cancelled")
+    });
+    assert_eq!(cancelled, Err(TransactionError::Operation("cancelled")));
+
+    let confirmed = db.transaction(reserve).unwrap().unwrap();
+    assert_eq!(confirmed.reference.as_bytes(), b"backup");
+    println!("Kept setup and booked the backup after the preferred pair was rejected.");
+
+    let nested = db.transaction(|tx| {
+        let scope = tx.savepoint(|parent| {
+            parent.insert(booking("parent", 1, 5).unwrap()).unwrap();
+            parent
+                .savepoint(|child| child.insert(booking("child", 1, 6)?))
+                .unwrap();
+            Err::<(), _>("declined")
+        });
+        assert_eq!(scope, Err(SavepointError::Operation("declined")));
+        // Reusing slot 6 shows a released child was undone by its parent.
+        tx.insert(booking("confirmed", 1, 6)?)
+    });
+    assert_eq!(nested.unwrap().unwrap().slot, 6);
+
+    // Swallowing a statement error cannot turn a failed group into a commit.
+    let ignored = db.transaction(|tx| {
+        tx.insert(booking("discarded", 1, 7)?)?;
+        let result = tx.savepoint(|group| {
+            assert!(group.insert(booking("original", 1, 8).unwrap()).is_err());
+            Ok::<_, ()>(())
+        });
+        assert_eq!(
+            result,
+            Err(SavepointError::Release {
+                operation: None,
+                release: Box::new(Error::TransactionAborted),
+            })
+        );
+        Ok::<_, WriteError<Error>>(())
+    });
+    assert_eq!(
+        ignored,
+        Err(TransactionError::Commit(Error::TransactionAborted))
+    );
+    println!(
+        "Parent cancellation undid a released child. Ignoring a rejected write prevented commit."
     );
 }
 
@@ -124,6 +195,7 @@ fn main() {
         tx.insert(booking("second", 1, 2)?)
     });
     expect_field(pair, "slot", ConstraintKind::Exclusion);
+    exercise_scopes(&db);
     println!(
         "Unique, reference, check and exclusion errors mapped. Unmatched failures stayed private."
     );

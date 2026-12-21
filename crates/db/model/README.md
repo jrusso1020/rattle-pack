@@ -19,6 +19,7 @@ The library uses only the Rattle or Rust standard library.
   Use a write type that contains just the fields the caller can set.
 - [Conflict policies](src/write/conflict.rs) choose a unique target and which
   proposed values to copy on conflict. See [upserts](../../../docs/database.md#upserts).
+- [Find or create](../../../docs/database.md#find-or-create) derives the lookup from a typed insert and its unique key. Both strategies return the stored record.
 - [Bulk statements](src/write/bulk.rs) reuse those builders for count-only writes.
   [Returning operations](src/write/returning.rs) decode full models within a shared limit.
   Preview inserts with `Insert::batch` and scoped updates or deletes with `bulk_statement` before using [the database API](../../../docs/database.md#bulk-writes).
