@@ -3,6 +3,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 rattle_library(
     name = "pack_model",
     crate_edition = "2021",
+    large = True,
     deps = ["@rattle//library/std"],
 )
 
