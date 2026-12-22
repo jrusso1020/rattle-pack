@@ -135,7 +135,10 @@ See [how the API compares with Ecto and Active Record](database-compatibility.md
 
 ## Release and subsequent drivers
 
-1. [ ] Review the [capability and compatibility tables](database-compatibility.md) against the release candidate. Close gaps, verify all documented examples, concurrency, errors and upgrade paths on each supported PostgreSQL version, and publish the verified tables.
-2. [ ] Run full Cargo, Rattle, Bazel and external consumer gates, complete the open-source release review and confirm publication authority before pushing or publishing.
-3. [ ] After PostgreSQL release, implement SQLite with the common behavioral suite and document SQLite-specific differences.
-4. [ ] Repeat for MySQL with real server tests for generated keys, locking, upserts, transaction boundaries and type behavior.
+1. [x] Check the [Cargo examples and application workflows](database-compatibility.md#postgresql-versions) on PostgreSQL 16.4 and 17.6, including concurrent writes, rollback, upgrades and structure restore.
+2. [x] Run [`scripts/check`](../scripts/check) for the Cargo workspace and build both database guides in an external project with only `pack_db`.
+3. [ ] Run [`scripts/showcase ci`](../scripts/showcase) for native Rattle proofs and live examples on PostgreSQL 16. Verify concurrency, errors and upgrade paths on each supported version.
+4. [ ] Run [`scripts/bazel-check`](../scripts/bazel-check) for the separate packages and external consumers.
+5. [ ] Review the final candidate against the [compatibility table](database-compatibility.md), close remaining release gaps and verify all documented examples. Confirm all gates on the release commit, complete the open-source review and confirm publication authority before pushing or publishing the release and verified tables.
+6. [ ] After PostgreSQL release, implement SQLite with the common behavioral suite and document SQLite-specific differences.
+7. [ ] Repeat for MySQL with real server tests for generated keys, locking, upserts, transaction boundaries and type behavior.

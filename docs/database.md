@@ -3771,6 +3771,6 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 
 ## Further work
 
-Prepared statement reuse across transactions remains open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
+See the [compatibility guide](database-compatibility.md) for current limits and tested PostgreSQL versions, and the [checklist](database-roadmap.md) for release work.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.

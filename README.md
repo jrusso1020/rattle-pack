@@ -4,7 +4,7 @@
 
 Open source libraries for [Anthropic’s Rattle](https://github.com/anthropics/rattle). Build an HTTP service with [pack_http](crates/http) and [pack_db](crates/db), test it with seeded inputs and scripted I/O, or follow a request through [Dispatch](examples/dispatch). All libraries build from this repository and the standard library.
 
-Independent research preview. Use disposable environments and synthetic data. The HTTP subset and trust-only PostgreSQL client are unsuitable for production.
+Independent research preview. Use disposable environments and synthetic data. The HTTP subset and PostgreSQL client are unsuitable for production. Check the [database guide](docs/database-compatibility.md) for connection options and tested PostgreSQL versions.
 
 Local documentation pilot: [build and open the HTTP package guide](docs/packages/README.md), including native installation, a runnable app and generated Rust-compat reference.
 
