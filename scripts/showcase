@@ -21,6 +21,10 @@ case "$mode" in
   ci-writes) set -- "${writes[@]}" ;;
   ci-sessions) set -- "${sessions[@]}" ;;
   ci-core|ci-models|ci-typed_query|ci-associations) set -- ;;
+  ci-server|ci-transaction)
+    output=${2:?Provide a fresh output directory}
+    mkdir -- "$output"
+    set -- ;;
   all|both|lab|notes|dispatch|console|ci-proofs|ci-apps|ci-notes) set -- ;;
   *)
     set --
@@ -61,7 +65,7 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       ci|ci-proofs) scripts/rattle ;;
       ci-core|ci-models|ci-typed_query|ci-associations) scripts/rattle "$1" ;;
     esac
-    if [[ $1 == ci || $1 == ci-apps || $1 == ci-notes ]]; then
+    if [[ $1 == ci || $1 == ci-apps || $1 == ci-notes || $1 == ci-server ]]; then
       scripts/stage /tmp/parameter-example crates/db/pg_wire/examples/parameter.rs pg_wire
       rattle-run --proved --threads 3 --build-only -o /tmp/parameter /tmp/parameter-example >/dev/null
     elif [[ $1 == lab || $1 == both || $1 == all ]]; then
@@ -73,14 +77,17 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       rattle-run --proved --threads 3 --build-only -o "/tmp/$example" "/tmp/$example-example" >/dev/null
     done
     case "$1" in
-      notes|both|all|ci|ci-apps|ci-notes)
+      notes|both|all|ci|ci-apps|ci-notes|ci-server)
         # ci-core already runs server_dispatch with the same inputs.
-        if [[ $1 != ci-notes ]]; then
+        if [[ $1 != ci-notes && $1 != ci-server ]]; then
           scripts/stage /tmp/server-dispatch crates/http_server/examples/server_dispatch.rs http http_server
           rattle-run --proved --threads 3 /tmp/server-dispatch
         fi
         echo "Building Notes"
-        scripts/rattle server /tmp/notes
+        scripts/rattle server /tmp/notes ;;
+    esac
+    case "$1" in
+      notes|both|all|ci|ci-apps|ci-notes|ci-transaction)
         echo "Building transaction"
         scripts/stage /tmp/tx-example crates/db/examples/transaction.rs db
         rattle-run --proved --threads 3 --build-only -o /tmp/transaction /tmp/tx-example >/dev/null ;;
@@ -90,7 +97,16 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
     esac
   ' bash "$mode" "$@")
 docker start -a "$builder"
-[[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]]
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]] || exit 1
+case "$mode" in
+  ci-server)
+    docker cp "$builder:/tmp/notes" "$output/notes"
+    docker cp "$builder:/tmp/parameter" "$output/parameter"
+    exit 0 ;;
+  ci-transaction)
+    docker cp "$builder:/tmp/transaction" "$output/transaction"
+    exit 0 ;;
+esac
 for example in "$@"; do
   docker cp "$builder:/tmp/$example" "$tmp/$example"
   "scripts/test-$example" "$tmp/$example"
