@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 root=$(cd "$RATTLE" && pwd)
 bazel=${BAZEL:-bazel}
 flags=("--override_module=rattle=$root" --jobs=2 --sandbox_default_allow_network=false)
+if [[ -n ${BAZEL_DISK_CACHE:-} ]]; then
+  # Reuse only proof computations. Always take the pinned library afresh,
+  # and run typing, linking, verdicts and tests on this machine.
+  flags+=("--disk_cache=$BAZEL_DISK_CACHE" --nocache_test_results
+          '--modify_execution_info=^(?!Rattle(Theorem|Contracts)$).*=+no-cache')
+fi
 case "${CHECKED:-off}" in
   take) flags+=(--define checked=take) ;;
   off) ;;

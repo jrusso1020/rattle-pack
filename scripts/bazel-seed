@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Optional CI acceleration. Trust only a digest from a successful main push,
+# never a branch cache or another PR's artifact with the same name.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cache=${RUNNER_TEMP:?}/bazel-cache
+case "${BAZEL_SCOPE:?}" in packages|consumers) ;; *) exit 2 ;; esac
+key=$(
+  {
+    echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_ARCH:?}"
+    sha256sum .github/workflows/check.yml scripts/bazel-check scripts/bazel-seed \
+      MODULE.bazel examples/http-server/consumer.MODULE.bazel
+  } | sha256sum | cut -d' ' -f1
+)
+name="$BAZEL_SCOPE-$key.tar.zst"
+case "$1" in
+  pack)
+    [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]] || exit 2
+    tar -C "$cache" -cf - . | zstd -T2 -3 -o "$RUNNER_TEMP/$name"
+    echo "path=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
+    ;;
+  restore)
+    [[ $GITHUB_EVENT_NAME != push && ! -e $cache ]] || exit 2
+    api="repos/${GITHUB_REPOSITORY:?}/actions"
+    run=$(gh api "$api/workflows/check.yml/runs?event=push&branch=main&status=success&per_page=1" |
+      jq -er --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[0] |
+        select(.head_repository.full_name == $repo and .head_branch == "main" and
+               .event == "push" and .conclusion == "success") | .id')
+    metadata=$(gh api "$api/runs/$run/artifacts?name=$name" |
+      jq -er --arg name "$name" '.artifacts[] |
+        select(.name == $name and .expired == false) | [.id, .digest] | @tsv')
+    read -r id digest <<< "$metadata"
+    [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+    tmp=$(mktemp -d "$RUNNER_TEMP/seed.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    gh api "$api/artifacts/$id/zip" > "$tmp/archive"
+    echo "${digest#sha256:}  $tmp/archive" | sha256sum -c -
+    mkdir "$tmp/cache"
+    zstd -dc "$tmp/archive" | tar -C "$tmp/cache" -xf -
+    mv "$tmp/cache" "$cache"
+    echo "Restored $BAZEL_SCOPE action cache from main run $run"
+    ;;
+  *) exit 2 ;;
+esac
