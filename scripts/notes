@@ -27,6 +27,12 @@ notes_binary="$tmp/notes"
   docker cp "$client:/tmp/drafts" "$tmp/"
   grep -Fq 'Index::new("notes_by_created", "notes")' "$tmp"/drafts/v*.rs
   docker exec "$client" /tmp/migrator --migration-sql 1 | cmp - examples/notes/src/migrations/001_notes.sql
+  code=0
+  docker exec "$client" /tmp/migrator --migrate --from 0 --step 0 2>"$tmp/usage" || code=$?
+  [[ $code == 2 ]]
+  code=0
+  docker exec "$client" /tmp/migrator --check-migrations || code=$?
+  [[ $code == 4 && $(sql -Atc "SELECT to_regclass('public.pack_migrations') IS NULL") == t ]]
   docker exec "$client" /tmp/migrator --migrate-to 1
   sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
   docker exec "$client" /tmp/migrator --migrate-to 2
@@ -34,6 +40,12 @@ notes_binary="$tmp/notes"
   state=$(sql -Atc "SELECT id, body, created_at IS NOT NULL FROM public.notes ORDER BY id")
   [[ $state == $'1|original note|t\n2|second note|t' ]]
   [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2}' ]]
+  # Replaying this scheduled job must not consume the next version.
+  docker exec "$client" /tmp/migrator --migrate --from 2 --step 1
+  code=0
+  docker exec "$client" /tmp/migrator --migrate --from 2 --step 1 >"$tmp/stale" 2>&1 || code=$?
+  [[ $code == 1 && $(sql -Atc 'SELECT max(version) FROM public.pack_migrations') == 3 ]]
+  grep -Fq 'Expected schema version 2, found 3.' "$tmp/stale"
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
     ON n.id = r.note_id AND n.body = r.body AND n.version = r.version

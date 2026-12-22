@@ -7,7 +7,7 @@ mod plan;
 pub use plan::{PlanError, PlanResult, PlanSteps, TransactionPlan};
 
 use super::key::TupleKey;
-use super::migration::{self, Migration, MigrationResult, MigrationSession};
+use super::migration::{self, Migration, MigrationResult, MigrationSession, Target};
 use super::write::{
     run_batch, run_returning, BulkResult, BulkSession, CheckedWriteResult, Conflict,
     CreationResult, Delete, Insert, Lookup, ReturningResult, ReturningSession, Update, WriteError,
@@ -478,7 +478,7 @@ pub trait Database {
     where
         Self::Tx: MigrationSession,
     {
-        migration::run(self, changes, None)
+        migration::run(self, changes, Target::Status)
     }
 
     /// Apply all pending migrations in one transaction, with no automatic retry.
@@ -494,7 +494,23 @@ pub trait Database {
     where
         Self::Tx: MigrationSession,
     {
-        migration::run(self, changes, Some(target))
+        migration::run(self, changes, Target::Version(target))
+    }
+
+    /// Apply up to `count` pending versions atomically, starting only if the
+    /// verified history still ends at `from`. Use zero for an empty database.
+    /// A different starting version returns `MigrationError::UnexpectedVersion`
+    /// before any change is installed.
+    fn migrate_steps(
+        &self,
+        changes: &[Migration],
+        from: usize,
+        count: std::num::NonZeroUsize,
+    ) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: MigrationSession,
+    {
+        migration::run(self, changes, Target::Steps { from, count })
     }
 
     /// Undo installed versions newer than the inclusive target, newest first.
@@ -1219,6 +1235,42 @@ mod tests {
             Migration::new(2, "two", "SELECT 1"),
             Migration::new(3, "three", "SELECT 1"),
         ]
+    }
+
+    #[test]
+    fn migration_steps_guard_history_before_preparing_a_batch() {
+        use std::num::NonZeroUsize;
+        let mut steps = Vec::from(changes());
+        steps.push(Migration::new(4, "four", "SELECT 1"));
+        let one = NonZeroUsize::new(1).unwrap();
+        let report = Fake("").migrate_steps(&steps, 2, one).unwrap();
+        assert_eq!(report.current(), 3);
+        assert_eq!(report.applied(), &report.installed()[2..3]);
+        assert_eq!(report.pending()[0].version, 4);
+        for expected in [1, 3] {
+            assert_eq!(
+                Fake("inspect").migrate_steps(&steps, expected, one),
+                Err(TransactionError::Operation(
+                    MigrationError::UnexpectedVersion {
+                        expected,
+                        current: 2
+                    }
+                ))
+            );
+        }
+        assert_eq!(
+            Fake("gap").migrate_steps(&steps, 1, one),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 1
+            }))
+        );
+        // The limit can exceed the backlog without wrapping the target.
+        let report = Fake("")
+            .migrate_steps(&steps[..3], 2, NonZeroUsize::MAX)
+            .unwrap();
+        assert_eq!(report.current(), 3);
+        let report = Fake("inspect").migrate_steps(&steps[..2], 2, one).unwrap();
+        assert!(report.applied().is_empty() && report.pending().is_empty());
     }
 
     #[test]

@@ -189,6 +189,7 @@ pub enum MigrationError<E> {
     UnknownTarget { target: usize, latest: usize },
     Backward { current: usize, target: usize },
     Diverged { version: usize },
+    UnexpectedVersion { expected: usize, current: usize },
     Lock(E),
     History(E),
     Prepare(E),
@@ -258,10 +259,19 @@ fn lock_and_check<S: MigrationSession>(
     }
 }
 
+pub(super) enum Target {
+    Status,
+    Version(usize),
+    Steps {
+        from: usize,
+        count: std::num::NonZeroUsize,
+    },
+}
+
 pub(super) fn run<D: Database + ?Sized>(
     db: &D,
     changes: &[Migration],
-    target: Option<usize>,
+    target: Target,
 ) -> MigrationResult<D::Error>
 where
     D::Tx: MigrationSession,
@@ -298,7 +308,8 @@ pub(super) fn revert<D: Database + ?Sized>(
 where
     D::Tx: ReversibleMigrationSession,
 {
-    with_history(db, changes, Some(target), |session, previous, current| {
+    let target = Target::Version(target);
+    with_history(db, changes, target, |session, previous, current| {
         // The same interval as an upgrade, walked in reverse.
         let count = verified::migration_count(current, previous, changes.len()).ok_or(
             MigrationError::Forward {
@@ -335,7 +346,7 @@ where
 fn with_history<D: Database + ?Sized>(
     db: &D,
     changes: &[Migration],
-    target: Option<usize>,
+    target: Target,
     execute: impl FnOnce(&mut D::Tx, usize, usize) -> Result<(), MigrationError<D::Error>>,
 ) -> MigrationResult<D::Error>
 where
@@ -343,7 +354,7 @@ where
 {
     validate(changes).map_err(TransactionError::Operation)?;
     let latest = changes.len();
-    if let Some(target) = target {
+    if let Target::Version(target) = target {
         if target > latest {
             return Err(TransactionError::Operation(MigrationError::UnknownTarget {
                 target,
@@ -353,7 +364,21 @@ where
     }
     db.transaction(|session| {
         let previous = lock_and_check(session, changes)?;
-        let current = target.unwrap_or(previous);
+        let current = match target {
+            Target::Status => previous,
+            Target::Version(version) => version,
+            Target::Steps { from, count } => {
+                // A second worker must not consume the next batch after waiting
+                // for the first worker to commit and release the lock.
+                if from != previous {
+                    return Err(MigrationError::UnexpectedVersion {
+                        expected: from,
+                        current: previous,
+                    });
+                }
+                previous.saturating_add(count.get()).min(latest)
+            }
+        };
         execute(session, previous, current)?;
         let mut entries = Vec::with_capacity(latest);
         for change in changes {

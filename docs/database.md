@@ -3173,6 +3173,39 @@ Run `scripts/showcase migrations` for the [complete consumer](../crates/db/examp
 
 Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype requires tracked schemas and trusted local connections. Reversal requires an explicit script in the compiled manifest.
 
+### Scheduling migration batches
+
+Let your job runner choose when to start a batch. Pin the reviewed application binary, starting version and step count for that job. The count works like [Ecto's step option](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Migrate.html). The required starting version prevents two workers with the same instructions from consuming consecutive batches.
+
+For example, in the disposable Notes sandbox, with version 2 installed and five versions compiled, run `pack-notes --migrate --from 2 --step 1`. This installs version 3, leaving versions 4 and 5 pending. A second worker expecting version 2 stops. The next reviewed job can run `pack-notes --migrate --from 3 --step 2`. Dispatch accepts the same flags.
+
+```rust
+pub fn apply_batch<D: pack_db::Database>(
+    db: &D,
+    manifest: &[pack_db::Migration],
+    from: usize,
+    count: std::num::NonZeroUsize,
+) -> pack_db::migration::MigrationResult<D::Error>
+where
+    D::Tx: pack_db::migration::MigrationSession,
+{
+    db.migrate_steps(manifest, from, count)
+}
+```
+
+- Use `--from 0` for an empty history. The runner checks every installed version under the transaction lock, then compares the current version with `from`. A mismatch returns `MigrationError::UnexpectedVersion` before installing anything. Include this variant in exhaustive error matches.
+- A positive step count caps the number of versions in one transaction. It can exceed the remaining count. An already current manifest with the expected starting version succeeds with zero applications. The step count does not bound runtime or guarantee that an intermediate schema can serve traffic.
+- Like [Active Record's pending check](https://api.rubyonrails.org/classes/ActiveRecord/Migration.html#method-c-check_all_pending-21), `--check-migrations` lets a separate job require a current manifest. It never creates the ledger. Check the exit code before starting the service.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The requested batch succeeded, or the check found no pending migrations. A successful batch can leave work pending. |
+| 1 | The start version changed, history diverged or the operation failed. Inspect `--migration-status` and the error before scheduling another job. |
+| 2 | Invalid arguments, including zero steps or a missing starting version. |
+| 4 | `--check-migrations` found pending versions in a valid manifest. |
+
+`--migration-status` still succeeds when work is pending. Use [schema checks](#inspecting-a-live-schema) separately to detect changes outside the ledger. After an uncertain commit or a deliberate reversal, review the installed state and the job inputs. Never advance `--from` automatically on error.
+
 ### Authoring a migration
 
 Use the application's own binary to draft a change. Generation and SQL preview work offline. Like [Ecto's generator](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Gen.Migration.html) and [Rails migrations](https://guides.rubyonrails.org/active_record_migrations.html), the workflow starts with a named source file. Here the next version follows the compiled manifest so it fits the existing consecutive history check.

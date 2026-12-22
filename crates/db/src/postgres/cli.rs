@@ -2,7 +2,7 @@
 //! Drafts and SQL previews use the compiled manifest without database IO.
 use super::catalog::{SchemaSnapshot, MAX_BYTES};
 use super::Postgres;
-use pack_model::database::Database;
+use pack_model::database::{Database, TransactionError};
 use pack_model::migration::{validate_manifest, MigrationError};
 use pack_model::schema::is_identifier;
 use pack_model::Migration;
@@ -164,7 +164,8 @@ pub fn preview(changes: &[Migration], version: usize, down: bool) -> Result<&str
 const USAGE: &str = "Migration commands
   --generate-migration DIR NAME [--index TABLE KEY... | --add-column TABLE COLUMN TYPE]
   --migration-sql VERSION [--down]
-  --migration-status
+  --migration-status | --check-migrations    Check exits 4 when versions are pending.
+  --migrate --from VERSION --step COUNT    Require the exact start and a positive count.
   --migrate | --migrate-to VERSION | --revert-to VERSION
   --schema-snapshot | --schema-export
   --schema-check FILE    Use - for stdin. Exit 3 indicates schema drift.
@@ -283,7 +284,8 @@ fn check_schema(db: &Postgres<'_>, changes: &[Migration], path: &str) -> u8 {
 }
 
 /// Dispatch a trusted application's administrative arguments, excluding `argv[0]`.
-/// Returns 0 on success, 1 on operational errors, 2 on invalid usage and 3 on drift.
+/// Returns 0 on success, 1 on operational errors, 2 on invalid usage, 3 on
+/// schema drift and 4 for pending versions with `--check-migrations`.
 /// Snapshot output covers the public schema. Export uses the pack-db pipe protocol.
 pub fn run(db: &Postgres<'_>, changes: &[Migration], args: &[String]) -> u8 {
     let flags: Vec<_> = args.iter().map(String::as_str).collect();
@@ -310,7 +312,14 @@ pub fn run(db: &Postgres<'_>, changes: &[Migration], args: &[String]) -> u8 {
                 }
             };
         }
-        ["--migration-status"] => db.migration_status(changes),
+        ["--migration-status"] | ["--check-migrations"] => db.migration_status(changes),
+        ["--migrate", "--from", from, "--step", count]
+        | ["--migrate", "--step", count, "--from", from] => {
+            let (Ok(from), Ok(count)) = (from.parse(), count.parse()) else {
+                return usage();
+            };
+            db.migrate_steps(changes, from, count)
+        }
         ["--migrate"] => db.migrate(changes),
         [command @ ("--migrate-to" | "--revert-to"), target] => {
             let Ok(version) = target.parse() else {
@@ -360,7 +369,19 @@ pub fn run(db: &Postgres<'_>, changes: &[Migration], args: &[String]) -> u8 {
             for entry in report.pending() {
                 println!("Pending {} {}", entry.version, entry.name);
             }
+            if flags == ["--check-migrations"] && !report.pending().is_empty() {
+                return 4;
+            }
             0
+        }
+        Err(TransactionError::Operation(MigrationError::UnexpectedVersion {
+            expected,
+            current,
+        })) => {
+            eprintln!(
+                "Expected schema version {expected}, found {current}. No migrations applied."
+            );
+            1
         }
         Err(error) => {
             println!("Migration failed: {:?}", error);

@@ -16,7 +16,7 @@ Unavailable database returned a framed 500 response.
 
 Run `cargo run --locked --offline -p pack-notes -- --migration-sql 5` to see the index SQL without a database. Add `--down` to inspect its reverse. Follow the [authoring guide](../../docs/database.md#authoring-a-migration) to generate a new version and add it to the [registry](src/migrations.rs).
 
-The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target.
+The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. For a [scheduled batch](../../docs/database.md#scheduling-migration-batches), `--migrate --from 2 --step 1` installs only version 3 and refuses a stale start. Run `--check-migrations` before serving. Exit 4 means versions are still pending.
 
 The showcase checks the first four [typed schema changes](../../docs/database.md#typed-schema-changes) against the original SQL files.
 
