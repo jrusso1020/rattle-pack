@@ -33,6 +33,13 @@ impl<'a> Postgres<'a> {
         Ok(Self(LocalRepo::new(port, database, user)?))
     }
 
+    /// Reuse up to 64 generated statements on each transaction connection.
+    /// Capacity zero (the default) keeps unnamed statements. The returned
+    /// client preserves the query log and leaves the original client unchanged.
+    pub fn with_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        Ok(Self(self.0.with_statement_cache(capacity)?))
+    }
+
     /// Return a client that records bounded diagnostics for new calls and
     /// transactions. The original client keeps its current settings.
     pub fn with_query_log(&self, log: &QueryLog) -> Self {
@@ -200,6 +207,15 @@ mod tests {
         assert!(Postgres::new(5432, "pack", "").is_err());
         let db = Postgres::new(5432, "pack", "pack_app").unwrap();
         assert!(db.dialect() == Dialect::Postgres);
+        assert!(db
+            .with_statement_cache(64)
+            .unwrap()
+            .with_statement_cache(0)
+            .is_ok());
+        assert!(matches!(
+            db.with_statement_cache(65),
+            Err(Error::InvalidInput)
+        ));
         assert!(db.select("DELETE FROM notes", &[], 1) == Err(Error::InvalidInput));
     }
 }

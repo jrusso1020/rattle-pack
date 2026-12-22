@@ -1130,6 +1130,30 @@ Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each 
 - Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
 - Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
 
+## Reusing prepared statements
+
+If an import runs the same generated SQL many times in one transaction, enable a small statement cache on its client. The original client keeps its settings. A capacity of zero, the default, uses unnamed statements. Values from 1 through 64 set the maximum number of named statements on each transaction connection.
+
+```rust
+pub fn import_many<M: pack_db::Model>(
+    db: &pack_db::Postgres<'_>,
+    rows: Vec<pack_db::Insert<M>>,
+) -> pack_db::BulkResult<pack_db::postgres::Error> {
+    use pack_db::Database;
+    let imports = db.with_statement_cache(2).unwrap();
+    imports.insert_all(rows)
+}
+```
+
+Run `scripts/showcase bulk` for the [inventory import](../crates/db/examples/bulk.rs). Each stock item needs three bindings. The 16-binding limit gives 14 batches of five items and one final row. PostgreSQL's [session counters](https://www.postgresql.org/docs/16/view-pg-prepared-statements.html) confirm 15 executions across **two prepared INSERTs**. Reading the counts for two depots reuses one SELECT with different depot IDs. The second transaction starts with an empty cache.
+
+- Generated transactional reads, inserts, updates and deletes use exact SQL text as the key. Every execution binds fresh parameters, including SQL NULL. Returning records, affected counts and result limits are checked on every call. The cache holds SQL and internal statement names only. Keep data in bindings.
+- A hit skips Parse. On eviction, the driver closes the least recently used statement before parsing the new SQL in the same [protocol exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY). Every execution still makes a round trip. The [query log](#counting-and-timing-queries) records one event per operation. Prefer a single set-based query when possible.
+- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads start fresh connections. Commit, rollback and disconnect discard the session. Short transactions that use each statement once gain no reuse. Keep the default for those paths.
+- Keep the schema, role and search path stable during a cached transaction. A rejected statement invalidates its cache entry. A [savepoint](#savepoints) can recover an ordinary rejection. The driver closes the uncertain statement name before reusing its slot. It never retries a rejected write automatically.
+
+[Ecto's PostgreSQL adapter](https://hexdocs.pm/ecto_sql/Ecto.Adapters.Postgres.html) offers named and unnamed preparation. [Active Record](https://guides.rubyonrails.org/configuring.html#configuring-a-postgresql-database) limits the number of prepared statements per connection. Choose a capacity that fits the recurring SQL in one transaction and measure your workload before enabling it broadly.
+
 ## Counting and timing queries
 
 Use `Postgres::with_query_log` to find extra round trips without logging SQL. It returns a client with the same connection settings. Only calls made through that client and the transactions it opens contribute events. A fresh log per test or request keeps unrelated traffic out of your counts.

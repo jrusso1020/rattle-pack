@@ -117,7 +117,8 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [ ] Supported authenticated transport, verified TLS, pooling, cancellation, backpressure, timeouts and connection recovery.
 - [x] [Rollback-only tests](database.md#testing-with-rollback) with a dedicated session, optional isolation level, named plans and deferred constraint checks. [Notes](../crates/db/examples/transaction.rs) returns results after rollback. [Booking tests](../crates/db/examples/constraints.rs) detect an overlap before cleanup.
 - [x] [Bounded query events](database.md#counting-and-timing-queries) with per-operation timing, counts and transaction grouping. Events omit SQL, values and diagnostic text. [Edition preloads](../crates/db/examples/migrations.rs) check round trips and [Notes](../crates/db/examples/transaction.rs) identifies a failed insert and rollback.
-- [ ] Prepared statement reuse and performance baselines.
+- [x] [Prepared statement reuse](database.md#reusing-prepared-statements) for generated reads and writes within a transaction. The [inventory import](../crates/db/examples/bulk.rs) checks server execution counts, eviction and recovery after a rejected insert.
+- [ ] Reuse across pooled transactions and repeatable performance baselines.
 
 ## Release and subsequent drivers
 

@@ -78,6 +78,7 @@ pub struct Transaction {
     state: State,
     depth: u16,
     trace: Trace,
+    statements: super::statement::Cache,
 }
 
 pub(super) fn read_only<T>(
@@ -104,6 +105,7 @@ impl Transaction {
         mut stream: TcpStream,
         level: Option<Isolation>,
         trace: Trace,
+        statement_capacity: usize,
     ) -> Result<Self, Error> {
         control(
             &mut stream,
@@ -115,6 +117,7 @@ impl Transaction {
             state: State::Active,
             depth: 0,
             trace,
+            statements: super::statement::Cache::new(statement_capacity),
         })
     }
 
@@ -187,10 +190,13 @@ impl Transaction {
         if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
-        let request = super::select_request(sql, params, max_rows)?;
+        if !super::valid_selection(sql, max_rows) {
+            return Err(Error::InvalidInput);
+        }
+        let request = self.statements.request(sql, &super::text_fields(params)?)?;
         self.trace
             .start(QueryKind::Select)
-            .rows(self.run(&request, max_rows))
+            .rows(self.run_rendered(request, max_rows, |reply| Ok(reply.rows)))
     }
 
     /// PostgreSQL 16+ generic plan for a trusted generated SELECT. Only
@@ -258,9 +264,9 @@ impl Transaction {
             return Err(Error::InvalidInput);
         }
         let (kind, prefix) = write_command(sql, true)?;
-        let request = super::prepare_nullable(sql, params)?;
+        let request = self.statements.request(sql, params)?;
         let timer = self.trace.start(kind);
-        timer.rows(self.run_with(&request, remaining, |reply| returned(reply, prefix)))
+        timer.rows(self.run_rendered(request, remaining, |reply| returned(reply, prefix)))
     }
 
     /// Execute a trusted generated write without RETURNING. Only report the
@@ -270,9 +276,9 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let (kind, prefix) = write_command(sql, false)?;
-        let request = super::prepare_nullable(sql, params)?;
+        let request = self.statements.request(sql, params)?;
         let timer = self.trace.start(kind);
-        let result = self.run_with(&request, 0, |reply| affected(&reply.tag, prefix));
+        let result = self.run_rendered(request, 0, |reply| affected(&reply.tag, prefix));
         timer.finish(result, |count| Some(*count))
     }
 
@@ -293,6 +299,22 @@ impl Transaction {
         self.trace
             .start(QueryKind::Statement)
             .rows(self.run(&request, max_rows))
+    }
+
+    fn run_rendered<T>(
+        &mut self,
+        request: super::statement::Request,
+        max_rows: usize,
+        decode: impl FnOnce(super::Reply) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let result = self.on_connection(|stream| {
+            super::exchange_from(stream, &request.bytes, QUERY, max_rows, request.phase)
+                .and_then(decode)
+        });
+        if result.is_err() {
+            self.statements.invalidate_last();
+        }
+        result
     }
 
     fn run(&mut self, request: &[u8], max_rows: usize) -> Result<Vec<Row>, Error> {
@@ -872,6 +894,7 @@ mod tests {
             state: State::Active,
             depth: 0,
             trace: Trace::default(),
+            statements: super::super::statement::Cache::new(0),
         };
         assert_eq!(tx.release_savepoint(), Err(Error::InvalidInput));
         assert_eq!(tx.rollback_to_savepoint(), Err(Error::InvalidInput));
@@ -894,6 +917,7 @@ mod tests {
             state: State::Active,
             depth: 0,
             trace: Trace::default(),
+            statements: super::super::statement::Cache::new(0),
         };
         for sql in [
             "DELETE FROM items RETURNING id",
@@ -930,6 +954,7 @@ mod tests {
             state: State::Active,
             depth: 0,
             trace: Trace::default(),
+            statements: super::super::statement::Cache::new(0),
         };
         let sql = "DELETE FROM items WHERE id = $1 RETURNING id";
         assert_eq!(

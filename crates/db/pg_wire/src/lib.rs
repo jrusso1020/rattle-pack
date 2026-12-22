@@ -7,6 +7,8 @@ mod verified;
 mod query_log;
 pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
 
+mod statement;
+use statement::unnamed as prepare_nullable;
 mod transaction;
 
 pub use transaction::{Isolation, Transaction};
@@ -91,6 +93,7 @@ pub struct LocalRepo<'a> {
     database: &'a str,
     user: &'a str,
     trace: query_log::Trace,
+    statement_capacity: usize,
 }
 
 impl<'a> LocalRepo<'a> {
@@ -103,6 +106,7 @@ impl<'a> LocalRepo<'a> {
             database,
             user,
             trace: query_log::Trace::default(),
+            statement_capacity: 0,
         })
     }
 
@@ -112,6 +116,19 @@ impl<'a> LocalRepo<'a> {
             trace: query_log::Trace::new(log),
             ..*self
         }
+    }
+
+    /// Return a client with a cache for generated reads and writes on each
+    /// transaction connection. Zero disables reuse. The maximum is 64.
+    pub fn with_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        if capacity > statement::MAX_CAPACITY {
+            return Err(Error::InvalidInput);
+        }
+        Ok(Self {
+            statement_capacity: capacity,
+            trace: self.trace.clone(),
+            ..*self
+        })
     }
 
     /// Use a fixed SQL statement with $1, $2, ... placeholders. Parameters
@@ -197,7 +214,7 @@ impl<'a> LocalRepo<'a> {
         let timer = trace.start(QueryKind::Begin);
         let result = self
             .connect()
-            .and_then(|stream| Transaction::begin(stream, level, trace));
+            .and_then(|stream| Transaction::begin(stream, level, trace, self.statement_capacity));
         timer.finish(result, |_| None)
     }
 
@@ -305,42 +322,14 @@ fn message(packet: &mut Vec<u8>, body: &[u8]) {
 }
 
 fn prepare(sql: &str, params: &[&[u8]]) -> Result<Vec<u8>, Error> {
+    prepare_nullable(sql, &text_fields(params)?)
+}
+
+fn text_fields<'a>(params: &[&'a [u8]]) -> Result<Vec<Option<&'a [u8]>>, Error> {
     if params.len() > 16 {
         return Err(Error::InvalidInput);
     }
-    let mut fields = Vec::with_capacity(params.len());
-    for &value in params {
-        fields.push(Some(value));
-    }
-    prepare_nullable(sql, &fields)
-}
-
-fn prepare_nullable(sql: &str, params: &[Option<&[u8]>]) -> Result<Vec<u8>, Error> {
-    if sql.is_empty() || sql.len() > 8192 || sql.as_bytes().contains(&0) || params.len() > 16 {
-        return Err(Error::InvalidInput);
-    }
-    let mut parse = vec![0];
-    parse.extend_from_slice(sql.as_bytes());
-    parse.extend_from_slice(&[0, 0, 0]);
-    let mut bind = vec![0, 0, 0, 0];
-    bind.extend_from_slice(&(params.len() as u16).to_be_bytes());
-    for &value in params {
-        let Some(value) = value else {
-            verified::bind_null(&mut bind);
-            continue;
-        };
-        if value.len() > 8192 || value.contains(&0) || !verified::bind_text(&mut bind, value) {
-            return Err(Error::InvalidInput);
-        }
-    }
-    bind.extend_from_slice(&[0, 0]);
-    let mut packet = vec![b'P'];
-    message(&mut packet, &parse);
-    packet.push(b'B');
-    message(&mut packet, &bind);
-    // Execute the unnamed portal, then Sync. No simple query interpolation.
-    packet.extend_from_slice(b"E\0\0\0\x09\0\0\0\0\0S\0\0\0\x04");
-    Ok(packet)
+    Ok(params.iter().copied().map(Some).collect())
 }
 
 fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
@@ -429,6 +418,7 @@ struct Reply {
 
 enum Phase {
     DescribePlan,
+    Close,
     Parse,
     Bind,
     Execute,
@@ -442,10 +432,21 @@ fn exchange<S: Read + Write>(
     cycle: Cycle,
     max_rows: usize,
 ) -> Result<Reply, Error> {
-    stream.write_all(request).map_err(|_| Error::Unavailable)?;
-    receive(stream, cycle, max_rows)
+    exchange_from(stream, request, cycle, max_rows, Phase::Parse)
 }
 
+fn exchange_from<S: Read + Write>(
+    stream: &mut S,
+    request: &[u8],
+    cycle: Cycle,
+    max_rows: usize,
+    phase: Phase,
+) -> Result<Reply, Error> {
+    stream.write_all(request).map_err(|_| Error::Unavailable)?;
+    receive_from(stream, cycle, max_rows, phase)
+}
+
+#[cfg(test)]
 fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Reply, Error> {
     receive_from(stream, cycle, max_rows, Phase::Parse)
 }
@@ -481,6 +482,7 @@ fn receive_from<R: Read>(
             {
                 Phase::Execute
             }
+            (Phase::Close, b'3') if body.is_empty() => Phase::Parse,
             (Phase::Parse, b'1') if body.is_empty() => Phase::Bind,
             (Phase::Bind, b'2') if body.is_empty() => Phase::Execute,
             (Phase::Execute, b'D') => {
@@ -491,9 +493,10 @@ fn receive_from<R: Read>(
                 Phase::Execute
             }
             (Phase::Execute, b'C') => completion(cycle, body)?,
-            (Phase::DescribePlan | Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
-                Phase::Rejected(server_error(body.as_slice())?)
-            }
+            (
+                Phase::DescribePlan | Phase::Close | Phase::Parse | Phase::Bind | Phase::Execute,
+                b'E',
+            ) => Phase::Rejected(server_error(body.as_slice())?),
             (Phase::Complete(_), b'E') if cycle.command.is_none() && cycle.success == b'I' => {
                 // Sync can reject an implicit commit after CommandComplete.
                 Phase::Rejected(server_error(body.as_slice())?)

@@ -4,8 +4,9 @@ use pack_db::validate::inclusion;
 use pack_db::{
     model, BatchCursor, BuildError, BulkSession, Conflict, ConstraintKind, Database, FieldCode,
     FieldError, Id, Insert, Isolation, Migration, Order, PageLimit, Postgres, PostgresSchema,
-    ReadQuery, ReturningSession, RowError, Select, Session, StreamingSession, Text, Timestamp,
-    TransactionError, TransactionIsolation, Uuid, WriteError, WriteSession,
+    ReadQuery, ReturningSession, RowError, SavepointError, SavepointSession, Select, Session,
+    StreamingSession, Text, Timestamp, TransactionError, TransactionIsolation, Uuid, WriteError,
+    WriteSession,
 };
 
 model! {
@@ -586,6 +587,73 @@ fn depot_runs(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// A raw query stays unnamed, so observing the session cannot evict a statement.
+fn prepared_counts(tx: &mut pack_db::postgres::PgTransaction) -> (u64, u64) {
+    let rows = tx
+        .query(
+            "SELECT count(*), coalesce(sum(generic_plans + custom_plans), 0)
+         FROM pg_catalog.pg_prepared_statements WHERE NOT from_sql",
+            &[],
+            1,
+        )
+        .unwrap();
+    let number = |index: usize| {
+        std::str::from_utf8(rows[0][index].as_deref().unwrap())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    (number(0), number(1))
+}
+
+fn import_stock(
+    db: &Postgres<'_>,
+    rows: Vec<Insert<Stock>>,
+    north: Id,
+    south: Id,
+) -> Result<(), BuildError> {
+    let cached = db.with_statement_cache(2).unwrap();
+    let mut tx = cached.begin_at(Isolation::ReadCommitted).unwrap();
+    assert_eq!(tx.insert_all(rows).unwrap(), 71);
+    // Three bindings per row fit five records per full statement. Fourteen
+    // batches share a shape and the last record needs its own statement.
+    assert_eq!(prepared_counts(&mut tx), (2, 15));
+    assert_eq!(tx.count_all(inventory(north)?).unwrap(), 70);
+    assert_eq!(tx.count_all(inventory(south)?).unwrap(), 1);
+    // The SELECT displaced the oldest INSERT and was bound to both depots.
+    assert_eq!(prepared_counts(&mut tx), (2, 3));
+    tx.commit().unwrap();
+    println!(
+        "PostgreSQL executed 15 batches using two prepared INSERTs and reused the depot count."
+    );
+
+    cached
+        .sandbox(|tx| {
+            assert_eq!(prepared_counts(tx), (0, 0));
+            let duplicate = tx.savepoint(|scope| scope.insert(item("south", south, None)?));
+            assert!(matches!(
+                duplicate,
+                Err(SavepointError::Operation(WriteError::Field(FieldError {
+                    field: "sku",
+                    code: FieldCode::Constraint(ConstraintKind::Unique),
+                })))
+            ));
+            // The failed INSERT had already parsed. Reuse its slot after rollback.
+            for (sku, aisle) in [("sample-a", Some("A")), ("sample-b", None)] {
+                let row = tx.insert(item(sku, south, aisle)?)?.unwrap();
+                assert_eq!(row.sku.as_bytes(), sku.as_bytes());
+                assert_eq!(
+                    row.aisle.as_ref().map(Text::as_bytes),
+                    aisle.map(str::as_bytes)
+                );
+            }
+            assert_eq!(prepared_counts(tx), (1, 2));
+            Ok::<_, WriteError<pack_db::postgres::Error>>(())
+        })
+        .unwrap();
+    Ok(())
+}
+
 fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let north = Id::new(1).unwrap();
     let south = Id::new(2).unwrap();
@@ -636,7 +704,7 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
         rows.push(item(&format!("part-{n}"), north, None)?);
     }
     rows.push(item("south", south, Some("B"))?);
-    assert_eq!(db.insert_all(rows).unwrap(), 71);
+    import_stock(db, rows, north, south)?;
     rejected_return(db, south)?;
     returned_stock(db)?;
     let skip = |sku: &str| item(sku, north, Some("A"))?.on_conflict_do_nothing(Stock::sku()?);

@@ -17,6 +17,10 @@ For PostgreSQL 16+ generic plans, `LocalRepo::explain` and `Transaction::explain
 
 Use `LocalRepo::with_query_log(&log)` to [record driver operations](../../../docs/database.md#counting-and-timing-queries). The returned client and its transactions share the supplied bounded `QueryLog`. The original client is unchanged. Static statements produce one `Statement` event with the returned row count, even when the SQL changes data. Generated writes use `Insert`, `Update` or `Delete`.
 
+## Prepared statements
+
+`LocalRepo::with_statement_cache(capacity)` accepts 0 through 64 entries per transaction connection. The default is zero. The [cache](src/statement.rs) covers generated `select`, `write_count`, `write_returning` and `write_returning_many` calls. A hit sends Bind, Execute and Sync. Replacing a statement adds Close and Parse ahead of Bind. The response reader requires the matching acknowledgements and final transaction state. See the [application guide](../../../docs/database.md#reusing-prepared-statements) for lifetime, error recovery and a measured example.
+
 ## Transactions
 
 Use `LocalRepo::begin` to obtain a dedicated `Transaction` with the server default or `LocalRepo::begin_at` to set [transaction isolation](../../../docs/database.md#transaction-isolation) in the opening statement. Its `query_one` and `query_many` methods accept static statements starting with SELECT, INSERT, UPDATE, DELETE or WITH, following optional ASCII whitespace. The same session processes each statement in order. To end the transaction, consume it with `commit` or `rollback`.
