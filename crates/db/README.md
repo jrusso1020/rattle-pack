@@ -171,7 +171,7 @@ Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgr
 
 | Operation | Semantics |
 | --- | --- |
-| `db.all(select)` | A bounded page on a new read-only connection |
+| `db.all(select)` | A bounded page in a read-only transaction |
 | `db.next_batch(&mut scan)`, `tx.next_batch(&mut scan)` | Fetch one page and advance its [cursor](../../docs/database.md#keyset-pages-and-batch-reads) after successful decoding |
 | `db.pluck(select, fields)`, `db.pick(select, fields)` | [Select specific fields](../../docs/database.md#projections-and-aggregates) for a page or its first ordered row |
 | `db.pluck_one(select, fields)` | Read an optional projection and reject duplicates |
@@ -202,7 +202,7 @@ Custom session implementations provide `dialect` and `select` for generated read
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 
-Use only trusted generated SQL and static statements. No passwords, TLS, remote connections or pooling are supported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
+Use only trusted generated SQL and static statements. For local workers, [share a bounded pool](../../docs/database.md#connection-pooling) with `db.with_pool(4, wait)?`. Passwords, TLS and remote connections remain unsupported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
 
 See [typed writes and associations](../../docs/database.md#typed-writes-and-associations) for scope and rollback behavior. The [PostgreSQL checklist](../../docs/database-roadmap.md) tracks coverage and outstanding work.
 

@@ -33,6 +33,7 @@ pub enum QueryOutcome {
     Success,
     InvalidInput,
     Unavailable,
+    PoolTimeout,
     UnsupportedAuthentication,
     Rejected,
     Constraint(Constraint),
@@ -50,6 +51,7 @@ impl From<&Error> for QueryOutcome {
         match error {
             Error::InvalidInput => Self::InvalidInput,
             Error::Unavailable => Self::Unavailable,
+            Error::PoolTimeout => Self::PoolTimeout,
             Error::UnsupportedAuthentication => Self::UnsupportedAuthentication,
             Error::Rejected => Self::Rejected,
             Error::Constraint(v) => Self::Constraint(v.kind),
@@ -71,7 +73,7 @@ pub struct QueryEvent {
     pub outcome: QueryOutcome,
     /// Local to this log. Standalone calls have no explicit transaction.
     pub transaction: Option<u64>,
-    /// Includes opening a fresh connection and time spent visiting stream rows.
+    /// Includes checkout, connection setup, cleanup and time spent visiting stream rows.
     pub elapsed: Duration,
     /// Returned, visited or affected rows on success. Absent for controls and errors.
     pub rows: Option<u64>,

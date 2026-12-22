@@ -92,7 +92,38 @@ fn compatibility(db: &Postgres<'_>, queue: Id) {
     println!("All 16 pairs of row lock strengths matched PostgreSQL's conflict matrix.");
 }
 
-fn competing_workers(db: &Postgres<'_>, queue: Id) {
+// Reusing a backend must not carry session settings, locks or cached SQL
+// from the previous worker into the next checkout.
+fn reuse_worker(db: &Postgres<'_>, queue: Id) {
+    let mut first = db.begin().unwrap();
+    let identity = "SELECT pg_backend_pid(), current_setting('search_path')";
+    let initial = first.query(identity, &[], 1).unwrap();
+    first
+        .lock(pending(queue).unwrap(), RowLock::for_share())
+        .unwrap();
+    first
+        .query(
+            "SELECT set_config('search_path', 'pg_catalog', false), pg_advisory_lock(42)",
+            &[],
+            1,
+        )
+        .unwrap();
+    first.commit().unwrap();
+    assert_eq!(db.pool_stats().unwrap().idle, 1);
+    assert_eq!(db.select(identity, &[], 1).unwrap(), initial);
+
+    let mut next = db.begin().unwrap();
+    assert_eq!(next.query(identity, &[], 1).unwrap(), initial);
+    let clean = next.query(
+        "SELECT NOT EXISTS (SELECT FROM pg_prepared_statements) AND NOT EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory')",
+        &[], 1,
+    ).unwrap();
+    assert_eq!(clean, [vec![Some(b"t".to_vec())]]);
+    next.rollback().unwrap();
+    println!("Reused the same backend with its original search path, no advisory lock and no prepared statements.");
+}
+
+fn competing_workers(db: &Postgres<'static>, queue: Id) {
     let mut owner = db.begin().unwrap();
     let held = owner
         .lock_first(pending(queue).unwrap(), RowLock::for_update())
@@ -101,6 +132,8 @@ fn competing_workers(db: &Postgres<'_>, queue: Id) {
     assert_eq!(held.id.get(), 2);
 
     let mut second = db.begin().unwrap();
+    assert!(matches!(db.begin(), Err(Error::PoolTimeout)));
+    assert_eq!(db.pool_stats().unwrap().timeouts, 1);
     assert_eq!(
         second.set_lock_timeout(Duration::ZERO),
         Err(Error::InvalidInput)
@@ -137,9 +170,9 @@ fn competing_workers(db: &Postgres<'_>, queue: Id) {
     assert_eq!(db.count_all(pending(queue).unwrap()).unwrap(), 1);
     println!("Recovered from a timeout and claimed job 3 while job 2 was locked.");
 
+    let peer = db.clone();
     let waiting = std::thread::spawn(move || {
-        let db = Postgres::new(5432, "pack", "postgres").unwrap();
-        let mut tx = db.begin().unwrap();
+        let mut tx = peer.begin().unwrap();
         let job = tx
             .lock_first(pending(queue).unwrap(), RowLock::for_update())
             .unwrap()
@@ -174,6 +207,12 @@ fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db).unwrap();
     let queue = Id::new(1).unwrap();
+    let db = db
+        .with_pool(2, Duration::ZERO)
+        .unwrap()
+        .with_statement_cache(4)
+        .unwrap();
+    reuse_worker(&db, queue);
     compatibility(&db, queue);
     competing_workers(&db, queue);
 }

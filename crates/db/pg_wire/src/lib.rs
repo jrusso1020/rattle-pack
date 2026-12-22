@@ -4,6 +4,9 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod pool;
+pub use pool::PoolStats;
+use pool::{Connection, Pool};
 mod query_log;
 pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
 
@@ -62,6 +65,8 @@ impl std::fmt::Debug for Violation {
 pub enum Error {
     InvalidInput,
     Unavailable,
+    /// No pool slot became available within the checkout wait budget.
+    PoolTimeout,
     UnsupportedAuthentication,
     Rejected,
     Constraint(Violation),
@@ -87,13 +92,15 @@ fn io_timeout() -> Duration {
     Duration::from_secs(3)
 }
 
-/// Connection settings. Standalone queries and transactions start fresh sessions.
+/// Connection settings. Calls start fresh sessions unless pooling is enabled.
+#[derive(Clone)]
 pub struct LocalRepo<'a> {
     port: u16,
     database: &'a str,
     user: &'a str,
     trace: query_log::Trace,
     statement_capacity: usize,
+    pool: Option<std::sync::Arc<Pool>>,
 }
 
 impl<'a> LocalRepo<'a> {
@@ -107,14 +114,29 @@ impl<'a> LocalRepo<'a> {
             user,
             trace: query_log::Trace::default(),
             statement_capacity: 0,
+            pool: None,
         })
+    }
+
+    /// Create a new lazy pool of 1 to 64 connections. Clones share it.
+    /// A zero wait fails immediately when all slots are occupied.
+    pub fn with_pool(&self, capacity: usize, wait: Duration) -> Result<Self, Error> {
+        Ok(Self {
+            pool: Some(Pool::new(capacity, wait)?),
+            ..self.clone()
+        })
+    }
+
+    /// Snapshot of this client's pool, if enabled.
+    pub fn pool_stats(&self) -> Option<PoolStats> {
+        self.pool.as_ref().map(|pool| pool.stats())
     }
 
     /// Return a new client with the same settings, recording to this log.
     pub fn with_query_log(&self, log: &QueryLog) -> Self {
         Self {
             trace: query_log::Trace::new(log),
-            ..*self
+            ..self.clone()
         }
     }
 
@@ -126,8 +148,7 @@ impl<'a> LocalRepo<'a> {
         }
         Ok(Self {
             statement_capacity: capacity,
-            trace: self.trace.clone(),
-            ..*self
+            ..self.clone()
         })
     }
 
@@ -189,12 +210,10 @@ impl<'a> LocalRepo<'a> {
 
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
         let timer = self.trace.start(QueryKind::Statement);
-        timer.rows(self.connect().and_then(|mut stream| {
+        timer.rows(self.connect().and_then(|mut conn| {
             let result =
-                exchange(&mut stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
-            if synchronized(&result) {
-                terminate(&mut stream);
-            }
+                exchange(&mut conn.stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
+            conn.finish(&result);
             result
         }))
     }
@@ -218,7 +237,11 @@ impl<'a> LocalRepo<'a> {
         timer.finish(result, |_| None)
     }
 
-    fn connect(&self) -> Result<TcpStream, Error> {
+    fn connect(&self) -> Result<Connection, Error> {
+        Connection::open(self.pool.as_ref(), || self.open_socket())
+    }
+
+    fn open_socket(&self) -> Result<TcpStream, Error> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
         let timeout = io_timeout();
         let mut stream =

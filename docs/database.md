@@ -10,7 +10,7 @@ The first vertical slice is a notes application. A new note accepts only a body.
 
 1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
 2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
-3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. A fresh connection keeps a bad session from affecting later requests.
+3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. The default opens a fresh connection. An opt-in [connection pool](#connection-pooling) resets the backend between uses.
 4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
 
 ## Typed models
@@ -1130,6 +1130,27 @@ Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each 
 - Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
 - Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
 
+## Connection pooling
+
+Create one client at service startup. Like [Ecto repositories](https://hexdocs.pm/ecto/Ecto.Repo.html), each configured pool has its own connection limit. [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/ConnectionPool.html) also exposes a checkout timeout and pool statistics. In `pack_db`, a transaction owns one slot until commit, rollback or drop. Use the transaction for all work inside it. Calling the repository again needs another slot.
+
+```rust
+pub fn worker_db() -> Result<pack_db::Postgres<'static>, pack_db::postgres::Error> {
+    use std::time::Duration;
+    pack_db::Postgres::new(5432, "pack", "pack_app")?
+        .with_pool(4, Duration::from_millis(100))
+}
+```
+
+- `with_pool(capacity, wait)` creates a new empty pool for the same address, database and role. Choose a capacity from 1 to 64. Connections open on demand. Clone this client to share its capacity across threads. Adding a query log or statement cache preserves the pool.
+- A full pool waits up to the chosen duration for capacity. `Duration::ZERO` fails immediately. `Error::PoolTimeout` means no application statement ran on that call. Include `PoolTimeout` in exhaustive matches on both the driver error and `QueryOutcome`. The wait budget excludes network time. Socket operations still have their own three-second timeout.
+- `db.pool_stats()` returns `None` by default. A pooled client reports capacity, busy slots (including setup and cleanup), idle sockets, waiting callers and cumulative checkout timeouts. The [query log](#counting-and-timing-queries) includes checkout and cleanup time in the operation that incurred it.
+- Before returning a socket, the driver requires an idle reply and a successful [DISCARD ALL](https://www.postgresql.org/docs/16/sql-discard.html). This clears settings, prepared statements, temporary tables and session advisory locks. A failed reset closes the socket and preserves the confirmed operation result. Dropping an open transaction closes the connection.
+- On reuse the driver sends [Sync](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) and checks the idle state. It replaces a dead connection before sending application SQL. It never replays a query or commit. The two extra round trips for reset and checkout are a tradeoff. Measure before enabling pooling.
+- Use one pool per trusted role in a disposable local database. Session reset does not isolate untrusted tenants or clear arbitrary extension state. Idle sockets stay open until reuse or pool drop. Limit worker concurrency separately.
+
+[Notes](../examples/notes/src/main.rs) and [Dispatch](../examples/dispatch/src/main.rs) each handle one request at a time and reuse a single connection. Their migration commands use separate clients. Run `scripts/showcase locks` for [two competing workers](../crates/db/examples/locks.rs) sharing a pool. It checks backend identity, session cleanup and what happens when a third caller requests a connection.
+
 ## Reusing prepared statements
 
 If an import runs the same generated SQL many times in one transaction, enable a small statement cache on its client. The original client keeps its settings. A capacity of zero, the default, uses unnamed statements. Values from 1 through 64 set the maximum number of named statements on each transaction connection.
@@ -1149,7 +1170,7 @@ Run `scripts/showcase bulk` for the [inventory import](../crates/db/examples/bul
 
 - Generated transactional reads, inserts, updates and deletes use exact SQL text as the key. Every execution binds fresh parameters, including SQL NULL. Returning records, affected counts and result limits are checked on every call. The cache holds SQL and internal statement names only. Keep data in bindings.
 - A hit skips Parse. On eviction, the driver closes the least recently used statement before parsing the new SQL in the same [protocol exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY). Every execution still makes a round trip. The [query log](#counting-and-timing-queries) records one event per operation. Prefer a single set-based query when possible.
-- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads start fresh connections. Commit, rollback and disconnect discard the session. Short transactions that use each statement once gain no reuse. Keep the default for those paths.
+- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads use unnamed statements. Commit, rollback and disconnect discard the cache, even with pooling. Short transactions that use each statement once gain no reuse. Keep the default for those paths.
 - Keep the schema, role and search path stable during a cached transaction. A rejected statement invalidates its cache entry. A [savepoint](#savepoints) can recover an ordinary rejection. The driver closes the uncertain statement name before reusing its slot. It never retries a rejected write automatically.
 
 [Ecto's PostgreSQL adapter](https://hexdocs.pm/ecto_sql/Ecto.Adapters.Postgres.html) offers named and unnamed preparation. [Active Record](https://guides.rubyonrails.org/configuring.html#configuring-a-postgresql-database) limits the number of prepared statements per connection. Choose a capacity that fits the recurring SQL in one transaction and measure your workload before enabling it broadly.

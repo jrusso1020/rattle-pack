@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use super::{
-    exchange, prepare, query_log::Trace, query_request, synchronized, terminate, Cycle, Error,
+    exchange, prepare, query_log::Trace, query_request, synchronized, Connection, Cycle, Error,
     QueryKind, Row,
 };
 
@@ -74,7 +74,7 @@ impl Isolation {
 /// Dropping this value closes the connection. PostgreSQL then rolls back an
 /// open transaction. An attempted commit consumes the value.
 pub struct Transaction {
-    stream: Option<TcpStream>,
+    connection: Option<Connection>,
     state: State,
     depth: u16,
     trace: Trace,
@@ -82,14 +82,14 @@ pub struct Transaction {
 }
 
 pub(super) fn read_only<T>(
-    mut stream: TcpStream,
+    mut conn: Connection,
     read: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    control(&mut stream, "BEGIN READ ONLY", BEGIN)?;
-    let result = read(&mut stream)?;
-    control(&mut stream, "ROLLBACK", ROLLBACK)?;
-    terminate(&mut stream);
-    Ok(result)
+    control(&mut conn.stream, "BEGIN READ ONLY", BEGIN)?;
+    let result = read(&mut conn.stream)?;
+    let rollback = control(&mut conn.stream, "ROLLBACK", ROLLBACK);
+    conn.finish(&rollback);
+    rollback.map(|_| result)
 }
 
 pub(super) fn select(
@@ -102,18 +102,18 @@ pub(super) fn select(
 
 impl Transaction {
     pub(super) fn begin(
-        mut stream: TcpStream,
+        mut conn: Connection,
         level: Option<Isolation>,
         trace: Trace,
         statement_capacity: usize,
     ) -> Result<Self, Error> {
         control(
-            &mut stream,
+            &mut conn.stream,
             level.map_or("BEGIN", Isolation::begin_sql),
             BEGIN,
         )?;
         Ok(Self {
-            stream: Some(stream),
+            connection: Some(conn),
             state: State::Active,
             depth: 0,
             trace,
@@ -337,8 +337,8 @@ impl Transaction {
         // If a row visitor unwinds, the cursor may still be open. Only a
         // confirmed completion can make this transaction committable again.
         self.require_rollback();
-        let stream = self.stream.as_mut().ok_or(Error::TransactionAborted)?;
-        match operation(stream) {
+        let conn = self.connection.as_mut().ok_or(Error::TransactionAborted)?;
+        match operation(&mut conn.stream) {
             Ok(value) => {
                 self.state = State::Active;
                 Ok(value)
@@ -349,7 +349,7 @@ impl Transaction {
             }
             Err(error @ (Error::SerializationFailure | Error::Deadlock)) => Err(error),
             Err(error) => {
-                self.stream = None;
+                self.connection = None;
                 Err(error)
             }
         }
@@ -408,11 +408,11 @@ impl Transaction {
     ) -> Result<(), Error> {
         // A control failure leaves the stack uncertain. Never resume a parent.
         self.require_rollback();
-        let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(kind);
-        let result = timer.finish(control(&mut stream, sql, cycle), |_| None);
+        let result = timer.finish(control(&mut conn.stream, sql, cycle), |_| None);
         if synchronized(&result) {
-            self.stream = Some(stream);
+            self.connection = Some(conn);
         }
         result?;
         self.state = State::Active;
@@ -441,23 +441,19 @@ impl Transaction {
         if self.state != State::Active || self.depth != 0 {
             return Err(Error::TransactionAborted);
         }
-        let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Commit);
-        let result = commit_once(&mut stream);
-        if synchronized(&result) {
-            terminate(&mut stream);
-        }
+        let result = commit_once(&mut conn.stream);
+        conn.finish(&result);
         timer.finish(result, |_| None)
     }
 
-    /// Roll back the open transaction and close its connection.
+    /// Roll back the open transaction and release its connection.
     pub fn rollback(mut self) -> Result<(), Error> {
-        let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Rollback);
-        let result = control(&mut stream, "ROLLBACK", ROLLBACK);
-        if synchronized(&result) {
-            terminate(&mut stream);
-        }
+        let result = control(&mut conn.stream, "ROLLBACK", ROLLBACK);
+        conn.finish(&result);
         timer.finish(result, |_| None)
     }
 }
@@ -890,7 +886,7 @@ mod tests {
     #[test]
     fn savepoint_errors_never_reactivate_a_lost_or_rollback_only_session() {
         let mut tx = Transaction {
-            stream: None,
+            connection: None,
             state: State::Active,
             depth: 0,
             trace: Trace::default(),
@@ -913,7 +909,7 @@ mod tests {
     #[test]
     fn generated_deletes_require_scope_and_returning_before_io() {
         let mut tx = Transaction {
-            stream: None,
+            connection: None,
             state: State::Active,
             depth: 0,
             trace: Trace::default(),
@@ -950,7 +946,7 @@ mod tests {
             assert_eq!(returned(reply(tag), b"UPDATE "), Err(Error::Protocol));
         }
         let mut tx = Transaction {
-            stream: None,
+            connection: None,
             state: State::Active,
             depth: 0,
             trace: Trace::default(),

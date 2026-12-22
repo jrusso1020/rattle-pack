@@ -20,17 +20,30 @@ use pack_model::{
     ReturningSession, WriteSession, WriteStatement,
 };
 pub use pack_pg_wire::{
-    Constraint, Error, Isolation, QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome,
-    Violation,
+    Constraint, Error, Isolation, PoolStats, QueryBatch, QueryEvent, QueryKind, QueryLog,
+    QueryOutcome, Violation,
 };
 use pack_pg_wire::{LocalRepo, Transaction};
 
-/// Private IPv4 loopback, trust authentication only. No connections are pooled.
+/// Private IPv4 loopback, trust authentication only. Clones share any configured pool.
+#[derive(Clone)]
 pub struct Postgres<'a>(LocalRepo<'a>);
 
 impl<'a> Postgres<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
         Ok(Self(LocalRepo::new(port, database, user)?))
+    }
+
+    /// Create a client with its own lazy pool of 1 to 64 connections.
+    /// The wait budget covers capacity only. Zero fails fast when busy.
+    /// Clones and clients derived with logging or caching share this pool.
+    pub fn with_pool(&self, capacity: usize, wait: std::time::Duration) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pool(capacity, wait)?))
+    }
+
+    /// Snapshot of this client's pool, or None for a client without pooling.
+    pub fn pool_stats(&self) -> Option<PoolStats> {
+        self.0.pool_stats()
     }
 
     /// Reuse up to 64 generated statements on each transaction connection.

@@ -309,7 +309,10 @@ fn run() -> u8 {
 }
 
 fn serve_local() {
-    let repo = Postgres::new(5432, "pack", "pack_app").unwrap();
+    let repo = Postgres::new(5432, "pack", "pack_app")
+        .unwrap()
+        .with_pool(1, Duration::ZERO)
+        .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     println!("Ready on 127.0.0.1:8080");

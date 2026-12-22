@@ -273,7 +273,10 @@ fn run() -> u8 {
 }
 
 fn serve_local(request_timeout: Option<Duration>) {
-    let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
+    let repo = Postgres::new(5432, "pack", "dispatch_app")
+        .unwrap()
+        .with_pool(1, Duration::ZERO)
+        .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     let mut log = AccessLog::new(std::io::stderr());
