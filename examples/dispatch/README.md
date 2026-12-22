@@ -23,6 +23,8 @@ Version 4 adds [an index](src/schema.rs) for project boards filtered by status a
 
 The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
 
+The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 3 in an empty cluster with the `dispatch_app` role. The example checks that projects, tickets and activity are empty, upgrades to version 4 and creates a project as `dispatch_app`.
+
 ## Try an edit conflict
 
 The console starts with three tickets. An exclamation mark indicates high priority.

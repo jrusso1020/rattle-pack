@@ -218,7 +218,9 @@ LEFT JOIN LATERAL (
             WHEN 'p' THEN 'primary_key' WHEN 'f' THEN 'foreign_key' WHEN 'u' THEN 'unique'
             WHEN 'c' THEN 'check' WHEN 'x' THEN 'exclusion' WHEN 't' THEN 'trigger' END,
         'validated', c.convalidated, 'deferrable', c.condeferrable,
-        'initially_deferred', c.condeferred, 'definition', pg_get_constraintdef(c.oid))
+        'initially_deferred', c.condeferred, 'definition',
+        -- Re-parsing pg_dump SQL can flatten nested AND terms in CHECKs.
+        pg_get_constraintdef(c.oid, c.contype = 'c'))
     FROM pg_catalog.pg_constraint c WHERE c.conrelid = t.oid
     UNION ALL
     SELECT 3, 0, i.relname::text, jsonb_build_object(

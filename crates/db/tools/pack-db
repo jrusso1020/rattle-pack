@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Run PostgreSQL 16 client tools for a trusted local pack_db application."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+HEADER = b"-- pack_db structure v1\n"
+# A short read on docker exec's stdin can look like clean EOF to psql.
+# Require the last statement to have executed before committing the transaction.
+FOOTER = b"\nCREATE TEMP TABLE pack_db_complete () ON COMMIT DROP;\n-- pack_db structure complete\n"
+# Keep this check in the restore transaction. Never clean an existing schema.
+EMPTY = """DO $guard$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_namespace
+             WHERE nspname NOT IN ('public', 'information_schema') AND nspname !~ '^pg_')
+     OR EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace)
+     OR EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace = 'public'::regnamespace)
+     OR EXISTS (SELECT FROM pg_catalog.pg_type WHERE typnamespace = 'public'::regnamespace)
+     OR EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')
+  THEN RAISE EXCEPTION 'structure load requires an empty database' USING ERRCODE = 'PDB01';
+  END IF;
+END $guard$"""
+
+
+def name(value):
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,63}", value):
+        raise ValueError("invalid local database or user name")
+    return value
+
+
+def port(value):
+    if not value.isdecimal() or not 1 <= int(value) <= 65535:
+        raise ValueError("invalid loopback port")
+    return value
+
+
+def command(container, program, *args):
+    # Never pass through libpq environment overrides or invoke a shell.
+    env = ["PGCONNECT_TIMEOUT=5", "PGPASSFILE=/nonexistent/pgpass", "PGSSLMODE=disable"]
+    if container:
+        return ["docker", "exec", "-i", "--user", "1000:1000", container,
+                "env", "-i", "PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin", *env, program, *args]
+    return ["env", "-i", "PATH=" + os.environ["PATH"], *env, program, *args]
+
+
+def connection(database, user, number):
+    return ["--host=127.0.0.1", "--no-password", "--port=" + port(number),
+            "--username=" + name(user), "--dbname=" + name(database)]
+
+
+def run(argv, label, **streams):
+    try:
+        result = subprocess.run(argv, timeout=120, stderr=subprocess.PIPE, **streams)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{label} timed out") from None
+    if result.returncode:
+        # Surface only SQLSTATE. Server diagnostics can contain schema literals.
+        error = re.search(rb"ERROR:\s+([0-9A-Z]{5})\s*$", result.stderr, re.MULTILINE)
+        if error:
+            code = error[1].decode("ascii")
+            hint = {"PDB01": "use a new, empty database",
+                    "42704": "check required roles and extensions"}.get(code)
+            reason = f"SQLSTATE {code}" + (f", {hint}" if hint else "")
+        else:
+            reason = f"exit {result.returncode}"
+        raise ValueError(f"{label} failed ({reason})")
+
+
+def handshake(stream):
+    deadline = time.monotonic() + 15
+    data = bytearray()
+    while len(data) < 320:
+        if not select.select([stream], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise ValueError("application timed out starting export")
+        chunk = os.read(stream.fileno(), 320 - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+        if b"\n" in data:
+            break
+    if data.endswith(b"\n") and data.count(b"\n") == 1 and data.isascii():
+        fields = data[:-1].decode("ascii").split("\t")
+        if len(fields) == 6 and fields[0] == "pack-db-v1":
+            return fields[1:]
+    raise ValueError("application did not provide a checked export")
+
+
+def write_structure(container, stream, out):
+    number, database, user, version, snapshot = handshake(stream)
+    if not version.isdecimal() or not re.fullmatch(r"[0-9a-fA-F-]{1,128}", snapshot):
+        raise ValueError("invalid application snapshot")
+    argv = command(container, "pg_dump", *connection(database, user, number),
+                   "--snapshot=" + snapshot, "--format=plain", "--encoding=UTF8",
+                   "--no-owner", "--no-tablespaces", "--no-subscriptions",
+                   "--no-publications", "--lock-wait-timeout=5s")
+    out.write(HEADER)
+    out.flush()
+    run([*argv, "--schema-only"], "schema export", stdout=out, stdin=subprocess.DEVNULL)
+    if int(version):
+        run([*argv, "--data-only", "--table=public.pack_migrations",
+             "--strict-names", "--column-inserts"], "migration export",
+            stdout=out, stdin=subprocess.DEVNULL)
+    return version
+
+
+def dump(args):
+    target = args.output
+    if target.exists():
+        raise ValueError("output exists, choose a new path")
+    app = args.app if args.container else str(Path(args.app).resolve(strict=True))
+    if not app.startswith("/"):
+        raise ValueError("supply an absolute application path in the container")
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staged = Path(directory) / "structure.sql"
+        with staged.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            with subprocess.Popen(command(args.container, app, "--schema-export"),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                try:
+                    version = write_structure(args.container, child.stdout, out)
+                    child.stdin.write(b"OK\n")
+                    child.stdin.close()
+                    if child.wait(timeout=10):
+                        raise ValueError("application did not confirm export")
+                except subprocess.TimeoutExpired:
+                    raise ValueError("application timed out confirming export") from None
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            out.write(FOOTER)
+        # Publish only the finished file and never replace another writer's output.
+        os.link(staged, target)
+    print(f"Exported schema version {version} to {target}")
+
+
+def load(args):
+    # Markers detect interrupted files. Only use trusted SQL from a trusted source.
+    with args.input.open("rb") as source:
+        if source.readline(len(HEADER)) != HEADER:
+            raise ValueError("expected a pack_db structure file")
+        source.seek(-len(FOOTER), os.SEEK_END)
+        if source.read() != FOOTER:
+            raise ValueError("incomplete structure file")
+        source.seek(0)
+        argv = command(args.container, "psql", *connection(args.database, args.user, args.port),
+                       "-X", "--single-transaction", "--set=ON_ERROR_STOP=1",
+                       "--set=VERBOSITY=sqlstate",
+                       "--command=" + EMPTY, "--file=-",
+                       "--command=DROP TABLE pg_temp.pack_db_complete")
+        run(argv, "restore", stdin=source, stdout=subprocess.DEVNULL)
+    print(f"Loaded structure into {args.database}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--container", help="run inside an isolated local showcase container")
+    actions = parser.add_subparsers(required=True)
+    export = actions.add_parser("dump", help="export structure and verified migration history")
+    export.add_argument("--app", required=True, help="trusted binary implementing --schema-export")
+    export.add_argument("--output", type=Path, required=True, help="new SQL file")
+    export.set_defaults(action=dump)
+    restore = actions.add_parser("load", help="execute trusted structure SQL in an empty database")
+    restore.add_argument("--input", type=Path, required=True)
+    restore.add_argument("--database", type=name, required=True)
+    restore.add_argument("--user", type=name, required=True)
+    restore.add_argument("--port", type=port, default="5432")
+    restore.set_defaults(action=load)
+    args = parser.parse_args()
+    if args.container is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", args.container):
+        parser.error("invalid container name")
+    try:
+        args.action(args)
+    except (OSError, ValueError) as error:
+        sys.exit(f"pack-db: {error}")
+
+
+if __name__ == "__main__":
+    main()

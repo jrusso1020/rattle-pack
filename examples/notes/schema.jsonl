@@ -3,10 +3,10 @@
 {"column": "note_id", "expression": null, "generation": "plain", "nullable": false, "table": "note_revisions", "type": "bigint"}
 {"column": "version", "expression": null, "generation": "plain", "nullable": false, "table": "note_revisions", "type": "bigint"}
 {"column": "body", "expression": null, "generation": "plain", "nullable": false, "table": "note_revisions", "type": "text"}
-{"constraint": "note_revisions_body_check", "deferrable": false, "definition": "CHECK ((((octet_length(body) >= 1) AND (octet_length(body) <= 256)) AND ((body COLLATE \"C\") !~ '[^ -~]'::text) AND (btrim(body) <> ''::text)))", "initially_deferred": false, "kind": "check", "table": "note_revisions", "validated": true}
+{"constraint": "note_revisions_body_check", "deferrable": false, "definition": "CHECK (octet_length(body) >= 1 AND octet_length(body) <= 256 AND (body COLLATE \"C\") !~ '[^ -~]'::text AND btrim(body) <> ''::text)", "initially_deferred": false, "kind": "check", "table": "note_revisions", "validated": true}
 {"constraint": "note_revisions_note_id_fkey", "deferrable": false, "definition": "FOREIGN KEY (note_id) REFERENCES public.notes(id)", "initially_deferred": false, "kind": "foreign_key", "table": "note_revisions", "validated": true}
 {"constraint": "note_revisions_pkey", "deferrable": false, "definition": "PRIMARY KEY (note_id, version)", "initially_deferred": false, "kind": "primary_key", "table": "note_revisions", "validated": true}
-{"constraint": "note_revisions_version_check", "deferrable": false, "definition": "CHECK ((version > 0))", "initially_deferred": false, "kind": "check", "table": "note_revisions", "validated": true}
+{"constraint": "note_revisions_version_check", "deferrable": false, "definition": "CHECK (version > 0)", "initially_deferred": false, "kind": "check", "table": "note_revisions", "validated": true}
 {"definition": "CREATE UNIQUE INDEX note_revisions_pkey ON public.note_revisions USING btree (note_id, version)", "index": "note_revisions_pkey", "primary": true, "table": "note_revisions", "unique": true, "valid": true}
 {"definition": "CREATE INDEX revisions_by_version ON public.note_revisions USING btree (version, note_id)", "index": "revisions_by_version", "primary": false, "table": "note_revisions", "unique": false, "valid": true}
 {"partitioned": false, "table": "notes"}
@@ -15,10 +15,10 @@
 {"column": "created_at", "expression": "CURRENT_TIMESTAMP", "generation": "default", "nullable": false, "table": "notes", "type": "timestamp with time zone"}
 {"column": "version", "expression": "1", "generation": "default", "nullable": false, "table": "notes", "type": "bigint"}
 {"column": "public_id", "expression": "gen_random_uuid()", "generation": "default", "nullable": false, "table": "notes", "type": "uuid"}
-{"constraint": "notes_body_check", "deferrable": false, "definition": "CHECK ((((octet_length(body) >= 1) AND (octet_length(body) <= 256)) AND ((body COLLATE \"C\") !~ '[^ -~]'::text) AND (btrim(body) <> ''::text)))", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
-{"constraint": "notes_id_check", "deferrable": false, "definition": "CHECK ((id > 0))", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
+{"constraint": "notes_body_check", "deferrable": false, "definition": "CHECK (octet_length(body) >= 1 AND octet_length(body) <= 256 AND (body COLLATE \"C\") !~ '[^ -~]'::text AND btrim(body) <> ''::text)", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
+{"constraint": "notes_id_check", "deferrable": false, "definition": "CHECK (id > 0)", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
 {"constraint": "notes_pkey", "deferrable": false, "definition": "PRIMARY KEY (id)", "initially_deferred": false, "kind": "primary_key", "table": "notes", "validated": true}
 {"constraint": "notes_public_id_key", "deferrable": false, "definition": "UNIQUE (public_id)", "initially_deferred": false, "kind": "unique", "table": "notes", "validated": true}
-{"constraint": "notes_version_check", "deferrable": false, "definition": "CHECK ((version > 0))", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
+{"constraint": "notes_version_check", "deferrable": false, "definition": "CHECK (version > 0)", "initially_deferred": false, "kind": "check", "table": "notes", "validated": true}
 {"definition": "CREATE UNIQUE INDEX notes_pkey ON public.notes USING btree (id)", "index": "notes_pkey", "primary": true, "table": "notes", "unique": true, "valid": true}
 {"definition": "CREATE UNIQUE INDEX notes_public_id_key ON public.notes USING btree (public_id)", "index": "notes_public_id_key", "primary": false, "table": "notes", "unique": true, "valid": true}

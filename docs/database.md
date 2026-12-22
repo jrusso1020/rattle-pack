@@ -2870,7 +2870,30 @@ Run `scripts/showcase notes` or `scripts/showcase dispatch`. Each app exposes `-
 
 - **Format 1** uses JSON Lines. The header records the namespace and installed migration version. Tables sort by name, columns follow physical order, and constraints and indexes sort by name within each table. No application rows, object IDs or migration bodies are included. **Review expressions before sharing.** A default, constraint or index can contain sensitive literals.
 - The [catalog API](../crates/db/src/postgres/catalog.rs) covers ordinary and partitioned tables and excludes the reserved `public.pack_migrations` table. It requires schema usage and table-level SELECT on every included table. An empty schema has no tables. A missing schema returns `MissingSchema`. One cursor reads up to 8,192 objects in pages of 64. Each JSON record is limited to 8,192 bytes and the full snapshot to 1 MiB. Failure returns no partial snapshot.
-- Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL dump, [Ecto](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Dump.html) and [Rails](https://guides.rubyonrails.org/active_record_migrations.html#schema-dumping-and-you) use `pg_dump`.
+- Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
+
+### Restoring a PostgreSQL structure
+
+Run `scripts/showcase notes` or `scripts/showcase dispatch` to try this in disposable PostgreSQL 16 containers. The [shared test](../scripts/isolated-db) exports an older, populated database and restores it in a second cluster. It compares the versioned schemas, checks the application tables are empty, applies the next migration and writes as the service role.
+
+The [pack_db API](../crates/db/src/postgres/dump.rs) keeps the migration lock while it checks the installed history and [exports a snapshot](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION). Add a dedicated `--schema-export` branch to your administrative binary that calls `db.export_schema(&changes)` and exits successfully only on `Ok(())`. Reserve stdin and stdout for the [pack-db tool](../crates/db/tools/pack-db). The command waits for the tool to acknowledge the export. See [Notes](../examples/notes/src/schema.rs). For your own host integration, use `db.with_schema_dump(&changes, |source| ...)` and import `source.snapshot` before returning from the callback.
+
+Like [Ecto](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Dump.html) and [Active Record](https://guides.rubyonrails.org/active_record_migrations.html#schema-dumping-and-you), the tool uses [pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html). The pinned Rattle compiler lacks `std::process::Command`, so a Python 3.8+ standard-library client starts the programs. Use Linux or macOS. In the showcases, the binaries and PostgreSQL utilities run inside the specified database container. File paths for SQL are on the host.
+
+```sh
+# The source container has the trusted app binary at /tmp/exporter.
+tool=crates/db/tools/pack-db
+"$tool" --container "$source_db" dump --app /tmp/exporter --output structure.sql
+
+# Use a separate fresh cluster with an empty pack database and the service role.
+"$tool" --container "$target_db" load --database pack --user postgres --input structure.sql
+```
+
+Without `--container`, provide a local binary and PostgreSQL 16 `pg_dump` and `psql` on PATH in a private sandbox. The app supplies the source port, user and database. Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
+
+- **Scope.** Two reads share one snapshot. The first captures the database structure across schemas. The second includes only the verified `public.pack_migrations` rows when versions are installed. Application rows and current sequence values stay behind. Object grants are included. Provision roles, role settings, database permissions and required extension software separately. Original ownership, tablespace assignments, publications and subscriptions are omitted.
+- **Safety.** Only use a trusted application, source database and file. A [dump can execute arbitrary code](https://www.postgresql.org/docs/16/backup-dump.html) and contain sensitive literals, including exact migration bodies. Keep it private. Use a dedicated empty target with no other writers. Load checks for existing user schemas, common public objects and additional extensions. It never cleans a database.
+- **Failure.** Dump creates a new owner-only file only after the app confirms success. [psql](https://www.postgresql.org/docs/16/app-psql.html) loads the structure in one transaction and stops on SQL errors. If the connection fails around commit, inspect the target before retrying. Verify `--schema-snapshot` against a reviewed baseline, then run `--migrate` for later versions. The lock coordinates pack_db migrations. Coordinate other DDL separately.
 
 ### Reverting migrations
 
