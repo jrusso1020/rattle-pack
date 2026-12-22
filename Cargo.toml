@@ -6,6 +6,7 @@ members = [
     "crates/db/model",
     "crates/db/pg_wire",
     "crates/frame",
+    "crates/log",
     "crates/http",
     "crates/http_server",
     "crates/iotest",
