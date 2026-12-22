@@ -110,6 +110,7 @@ case "${1:-all}" in
     run_example shrink crates/check/examples/shrink.rs check
     run_example short_io crates/iotest/examples/short_io.rs iotest
     run_example fragments crates/frame/examples/fragments.rs frame
+    run_example structured crates/log/examples/structured.rs log
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example server_dispatch crates/http_server/examples/server_dispatch.rs http http_server
     run_example models crates/db/examples/models.rs db

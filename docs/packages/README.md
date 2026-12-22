@@ -41,3 +41,9 @@ synthetic loopback without publishing host ports. It installs no tooling.
 and complete main at build time. Edit those originals for app changes; do not create a
 second snippet. The builder refuses package/example drift from its pinned source SHA;
 review and update the pin when adopting a newer source revision.
+
+## Structured logging
+
+Run `python3 scripts/package-docs.py log` and open
+`target/package-docs/log/index.html` for the quickstart, runnable source and
+linked API. This standalone page follows the current checkout.

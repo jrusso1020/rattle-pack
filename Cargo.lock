@@ -73,6 +73,10 @@ name = "pack_iotest"
 version = "0.5.0"
 
 [[package]]
+name = "pack_log"
+version = "0.5.0"
+
+[[package]]
 name = "pack_model"
 version = "0.5.0"
 
