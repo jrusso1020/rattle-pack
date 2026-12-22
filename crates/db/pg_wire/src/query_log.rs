@@ -23,6 +23,7 @@ pub enum QueryKind {
     RollbackTo,
     Release,
     SetLockTimeout,
+    SetStatementTimeout,
     CheckConstraints,
 }
 
@@ -40,6 +41,7 @@ pub enum QueryOutcome {
     SerializationFailure,
     Deadlock,
     LockNotAvailable,
+    QueryCanceled,
     Protocol,
     TooManyRows,
     TransactionAborted,
@@ -58,6 +60,7 @@ impl From<&Error> for QueryOutcome {
             Error::SerializationFailure => Self::SerializationFailure,
             Error::Deadlock => Self::Deadlock,
             Error::LockNotAvailable => Self::LockNotAvailable,
+            Error::QueryCanceled => Self::QueryCanceled,
             Error::Protocol => Self::Protocol,
             Error::TooManyRows => Self::TooManyRows,
             Error::TransactionAborted => Self::TransactionAborted,

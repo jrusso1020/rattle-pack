@@ -74,6 +74,8 @@ pub enum Error {
     Deadlock,
     /// SQLSTATE 55P03, including NOWAIT conflicts and lock timeouts.
     LockNotAvailable,
+    /// SQLSTATE 57014, including statement deadlines and external cancellation.
+    QueryCanceled,
     Protocol,
     TooManyRows,
     /// The transaction cannot continue. A failed session can only be rolled back or dropped.
@@ -325,6 +327,7 @@ fn synchronized<T>(result: &Result<T, Error>) -> bool {
                 | Error::Constraint(_)
                 | Error::SerializationFailure
                 | Error::LockNotAvailable
+                | Error::QueryCanceled
                 | Error::Deadlock
                 | Error::TransactionAborted)
     )
@@ -609,6 +612,7 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
                 b"40001" => Error::SerializationFailure,
                 b"40P01" => Error::Deadlock,
                 b"55P03" => Error::LockNotAvailable,
+                b"57014" => Error::QueryCanceled,
                 _ => Error::Rejected,
             });
         }

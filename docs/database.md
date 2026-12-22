@@ -2709,6 +2709,20 @@ Use `tx.set_lock_timeout(Duration::from_millis(100))` to bound each lock acquisi
 
 [PostgreSQL](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS) can reject either a timed-out lock or a NOWAIT request with SQLSTATE 55P03. Match `FetchError::Adapter(postgres::Error::LockNotAvailable)` for a locked read or `WriteError::Adapter(postgres::Error::LockNotAvailable)` for a write. Exhaustive matches on the driver error need the new variant. Propagate it for a full rollback or wrap an expected conflict in a [savepoint](#savepoints) before trying another job. A deadlock requires rolling back the whole transaction.
 
+### Statement timeouts
+
+Use `tx.set_statement_timeout(Duration::from_millis(500))?` to give **each subsequent statement** in the transaction a PostgreSQL execution budget. Acceptable values are whole milliseconds from 1 through 2999. A [statement timeout](https://www.postgresql.org/docs/16/runtime-config-client.html#GUC-STATEMENT-TIMEOUT) includes lock waits. Set a shorter lock timeout when you want to distinguish lock contention early.
+
+| Error | What happened |
+| --- | --- |
+| `PoolTimeout` | The caller could not check out a connection. No SQL was sent for this operation. |
+| `LockNotAvailable` | A lock wait exceeded its own budget or NOWAIT found a conflict. |
+| `QueryCanceled` | PostgreSQL returned [57014](https://www.postgresql.org/docs/16/errcodes-appendix.html) for a statement timeout or another cancellation. |
+
+The [worker example](../crates/db/examples/locks.rs) sets the timeout inside a savepoint. A blocked read is canceled. Rolling back to the mark restores the previous setting and lets the worker claim a different job. Outside a savepoint, roll back the transaction. The driver never retries the statement. The query log records `SetStatementTimeout` for the control and `QueryCanceled` for the rejected statement.
+
+Each cursor fetch has a separate budget. Connection setup, client work and the overall transaction can take longer. Socket failure during commit can still leave the outcome unknown.
+
 ## Named transaction steps
 
 Use `db.plan` when several operations commit together and you need to know which one failed. [Notes](../examples/notes/src/model.rs) writes a note and appends a revision. [Dispatch](../examples/dispatch/src/store.rs) follows a ticket change with its activity. Both check the returned rows inside the same transaction.

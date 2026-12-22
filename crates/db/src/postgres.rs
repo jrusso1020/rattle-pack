@@ -69,6 +69,13 @@ impl PgTransaction {
     pub fn set_lock_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {
         self.0.set_lock_timeout(timeout)
     }
+
+    /// Set the server budget for each subsequent statement in this transaction.
+    /// Accepts whole milliseconds from 1 to 2999. PostgreSQL reports a timeout
+    /// or external cancellation as [Error::QueryCanceled].
+    pub fn set_statement_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {
+        self.0.set_statement_timeout(timeout)
+    }
 }
 
 impl Database for Postgres<'_> {
@@ -112,6 +119,7 @@ impl Session for PgTransaction {
                 | Error::SerializationFailure
                 | Error::Deadlock
                 | Error::LockNotAvailable
+                | Error::QueryCanceled
         )
     }
     fn commit(self) -> Result<(), Error> {

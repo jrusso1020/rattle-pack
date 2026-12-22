@@ -124,11 +124,24 @@ impl Transaction {
     /// Limit each lock wait for the rest of this transaction. Require a
     /// positive whole number of milliseconds below the socket timeout.
     pub fn set_lock_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
+        self.set_timeout(Timeout::Lock, timeout)
+    }
+
+    /// Limit each subsequent statement in this transaction. A server
+    /// cancellation is reported as [Error::QueryCanceled].
+    pub fn set_statement_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
+        self.set_timeout(Timeout::Statement, timeout)
+    }
+
+    fn set_timeout(&mut self, kind: Timeout, timeout: Duration) -> Result<(), Error> {
         if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
-        let request = prepare(&lock_timeout_sql(timeout)?, &[])?;
-        let timer = self.trace.start(QueryKind::SetLockTimeout);
+        let request = prepare(&kind.sql(timeout)?, &[])?;
+        let timer = self.trace.start(match kind {
+            Timeout::Lock => QueryKind::SetLockTimeout,
+            Timeout::Statement => QueryKind::SetStatementTimeout,
+        });
         timer.finish(
             self.run_with(&request, 0, |reply| check_set(&reply.tag)),
             |_| None,
@@ -343,7 +356,12 @@ impl Transaction {
                 self.state = State::Active;
                 Ok(value)
             }
-            Err(error @ (Error::Rejected | Error::Constraint(_) | Error::LockNotAvailable)) => {
+            Err(
+                error @ (Error::Rejected
+                | Error::Constraint(_)
+                | Error::LockNotAvailable
+                | Error::QueryCanceled),
+            ) => {
                 self.state = State::Rejected;
                 Err(error)
             }
@@ -553,16 +571,26 @@ fn affected(tag: &[u8], prefix: &[u8]) -> Result<u64, Error> {
     })
 }
 
-fn lock_timeout_sql(timeout: Duration) -> Result<String, Error> {
-    if timeout.is_zero() || timeout >= super::io_timeout() {
-        return Err(Error::InvalidInput);
+enum Timeout {
+    Lock,
+    Statement,
+}
+
+impl Timeout {
+    fn sql(&self, timeout: Duration) -> Result<String, Error> {
+        if timeout.is_zero() || timeout >= super::io_timeout() {
+            return Err(Error::InvalidInput);
+        }
+        let ms = timeout.as_millis() as u64;
+        if Duration::from_millis(ms) != timeout {
+            return Err(Error::InvalidInput);
+        }
+        // SET LOCAL accepts a literal here. Only this bounded integer enters SQL.
+        Ok(match self {
+            Self::Lock => format!("SET LOCAL lock_timeout = {ms}"),
+            Self::Statement => format!("SET LOCAL statement_timeout = {ms}"),
+        })
     }
-    let ms = timeout.as_millis() as u64;
-    if Duration::from_millis(ms) != timeout {
-        return Err(Error::InvalidInput);
-    }
-    // SET LOCAL accepts a literal here. Only this bounded integer enters SQL.
-    Ok(format!("SET LOCAL lock_timeout = {ms}"))
 }
 
 fn check_set(tag: &[u8]) -> Result<(), Error> {
@@ -603,7 +631,8 @@ fn commit_once<S: Read + Write>(stream: &mut S) -> Result<(), Error> {
             | Error::Constraint(_)
             | Error::SerializationFailure
             | Error::Deadlock
-            | Error::LockNotAvailable),
+            | Error::LockNotAvailable
+            | Error::QueryCanceled),
         ) => Err(error),
         Err(Error::TransactionAborted) => Err(Error::TransactionAborted),
         Err(_) => Err(Error::UnknownOutcome),
@@ -706,34 +735,41 @@ mod tests {
     }
 
     #[test]
-    fn lock_errors_require_a_synchronized_reply_and_hide_server_text() {
-        let rejected = b"E\0\0\0\x15Mprivate\0C55P03\0\0Z\0\0\0\x05E";
-        let result = super::super::receive(&mut rejected.as_slice(), QUERY, 1);
-        assert!(matches!(result, Err(Error::LockNotAvailable)));
-        assert!(synchronized(&result));
-        let idle = b"E\0\0\0\x0cC55P03\0\0Z\0\0\0\x05I";
-        assert!(matches!(
-            super::super::receive(&mut idle.as_slice(), QUERY, 1),
-            Err(Error::Protocol)
-        ));
-        assert_eq!(
-            attempted_commit(idle, false).0,
-            Err(Error::LockNotAvailable)
-        );
-        assert_eq!(
-            attempted_commit(&idle[..idle.len() - 6], false).0,
-            Err(Error::UnknownOutcome)
-        );
+    fn lock_and_cancel_errors_require_synchronized_replies_and_hide_server_text() {
+        for (code, expected) in [
+            ("55P03", Error::LockNotAvailable),
+            ("57014", Error::QueryCanceled),
+        ] {
+            let rejected = format!("E\0\0\0\x15Mprivate\0C{code}\0\0Z\0\0\0\x05E");
+            let result = super::super::receive(&mut rejected.as_bytes(), QUERY, 1);
+            assert_eq!(result.as_ref().err(), Some(&expected));
+            assert!(synchronized(&result));
+
+            let idle = format!("E\0\0\0\x0cC{code}\0\0Z\0\0\0\x05I");
+            assert!(matches!(
+                super::super::receive(&mut idle.as_bytes(), QUERY, 1),
+                Err(Error::Protocol)
+            ));
+            assert_eq!(attempted_commit(idle.as_bytes(), false).0, Err(expected));
+            assert_eq!(
+                attempted_commit(&idle.as_bytes()[..idle.len() - 6], false).0,
+                Err(Error::UnknownOutcome)
+            );
+        }
     }
 
     #[test]
-    fn lock_budget_never_rounds_to_zero_or_exceeds_the_socket_budget() {
+    fn timeout_budgets_never_round_to_zero_or_exceed_the_socket_budget() {
         for ms in [1, 2000, 2999] {
             assert_eq!(
-                lock_timeout_sql(Duration::from_millis(ms)).unwrap(),
+                Timeout::Lock.sql(Duration::from_millis(ms)).unwrap(),
                 format!("SET LOCAL lock_timeout = {ms}")
             );
         }
+        assert_eq!(
+            Timeout::Statement.sql(Duration::from_millis(500)).unwrap(),
+            "SET LOCAL statement_timeout = 500"
+        );
         for invalid in [
             Duration::ZERO,
             Duration::from_nanos(1),
@@ -741,7 +777,8 @@ mod tests {
             Duration::from_secs(3),
             Duration::MAX,
         ] {
-            assert_eq!(lock_timeout_sql(invalid), Err(Error::InvalidInput));
+            assert_eq!(Timeout::Lock.sql(invalid), Err(Error::InvalidInput));
+            assert_eq!(Timeout::Statement.sql(invalid), Err(Error::InvalidInput));
         }
         assert!(check_set(b"SET\0").is_ok());
         assert_eq!(check_set(b"SELECT 1\0"), Err(Error::Protocol));

@@ -134,6 +134,25 @@ fn competing_workers(db: &Postgres<'static>, queue: Id) {
     let mut second = db.begin().unwrap();
     assert!(matches!(db.begin(), Err(Error::PoolTimeout)));
     assert_eq!(db.pool_stats().unwrap().timeouts, 1);
+
+    // The entire statement has a deadline, including time waiting for the
+    // owner. Rolling back this savepoint also restores the previous budget.
+    let budget = "SELECT current_setting('statement_timeout')";
+    let before = second.query(budget, &[], 1).unwrap();
+    let canceled = second.savepoint(|tx| {
+        tx.set_statement_timeout(Duration::from_millis(100))
+            .map_err(FetchError::Adapter)?;
+        tx.lock_first(pending(queue).unwrap(), RowLock::for_update())
+    });
+    assert!(matches!(
+        canceled,
+        Err(SavepointError::Operation(FetchError::Adapter(
+            Error::QueryCanceled
+        )))
+    ));
+    assert_eq!(second.query(budget, &[], 1).unwrap(), before);
+    println!("The blocked statement was canceled. Its savepoint restored the previous budget.");
+
     assert_eq!(
         second.set_lock_timeout(Duration::ZERO),
         Err(Error::InvalidInput)
