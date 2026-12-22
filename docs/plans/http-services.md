@@ -1,0 +1,92 @@
+# HTTP services: incremental delivery plan
+
+Base: origin/main `16c94bd`. Implementation and evidence are recorded per slice;
+this plan does not claim completion. Work stays in HTTP paths, without DB changes.
+
+## Essentials audit
+
+The existing server has routing, mounted middleware, typed recovery, bounded
+sequential sockets and optional elapsed request deadlines. Its parser validates
+ordinary fields but discards them; applications cannot implement even a narrow
+Authorization or Origin policy. Queries are raw views and JSON responses only
+label bytes. One idle client occupies the only serving slot.
+
+Primary comparisons: [Go net/http](https://pkg.go.dev/net/http),
+[Express request API](https://expressjs.com/en/5x/api/req/),
+[Express JSON middleware](https://expressjs.com/en/5x/api/express/#express.json),
+and [Express graceful shutdown](https://expressjs.com/en/advanced/healthcheck-graceful-shutdown/).
+Go exposes request headers and bounded body reads, response headers and shutdown.
+Express provides ordered middleware and content-type-selected, size-limited JSON
+parsing; parsed values still need application validation. These establish useful
+small-service essentials, not compatibility targets.
+
+## Ordered reviewable slices
+
+1. **Headers.** Retain owned name/value bytes in the existing validated grammar
+   walk, including duplicate order and trimmed values. The existing inclusive
+   head cap bounds retained bytes and field count (each field costs at least
+   four wire bytes). Preserve field-order errors and defer Content-Length decimal
+   validation until after required Host, exactly as today. Update the grammar model
+   and native proof gates with the executable change. Case-insensitive lookup must
+   expose all values without implicit comma joining. Mounted requests retain fields.
+   Responses get explicit byte/count caps, token/ASCII validation and a reserved-field
+   deny list covering framing, hop-by-hop and encoder-owned fields; reject before
+   serialization. Demonstrate exact synthetic authorization and allowlisted Origin
+   middleware without credential logs, reflected wildcard policy or an auth framework.
+2. **Inputs.** Specify raw pairs versus decoded UTF-8 query fields, duplicate order,
+   missing equals versus empty values, empty query and plus semantics. Bound raw bytes,
+   decoded bytes and pair count before allocation growth. Reject invalid escapes and
+   UTF-8. Reuse existing JSON parsing/Dispatch validation; gate on content type first,
+   retain explicit body/depth caps and map media type, syntax and validation failures
+   to bounded responses. Native loopback acceptance includes invalid and valid input.
+3. **Concurrency.** Preserve sequential APIs. First test native support for bounded
+   workers and owned per-worker contexts. Specify admission/backpressure, worker and
+   accepted-connection caps, errors, joining and cooperative stop/drain. Finish active
+   responses and prevent future dispatch; synchronous handlers must cooperate and
+   cannot be preempted. Test independent clients and stop during active work. If the
+   compiler cannot support the public design, keep an isolated spike and record the
+   exact failing native construct rather than ship compatibility-only concurrency.
+4. **Consumer.** Build a fresh external native consumer using routing, middleware,
+   retained fields, decoded query/typed JSON, deadlines and structured correlation;
+   include concurrency only after native verification. Update user docs and scope.
+
+Each slice needs focused bounds/error tests, relevant native proof/build checks,
+real executable loopback and separate-consumer acceptance, plus unchanged hosted CI
+on the exact candidate before merge. Record commit/PR/checks and skipped gates.
+Do not progress past a failed contract gate by weakening the contract.
+
+## Deferred milestone
+
+TLS and production transport configuration, arbitrary streaming, HTTP/2, upgrades,
+full Express parity and production security claims require separate designs.
+
+## Header slice implementation and evidence
+
+Implemented in the first branch: retained request fields and exact grammar model,
+case-insensitive all-values lookup, redacted Request/Response Debug, capped validated
+response fields, synthetic authorization and allowlisted CORS with preflight.
+Request/Response public ownership stays explicit. Request struct literals need the
+new field; Dispatch's HTTP status mapping includes the additive 401/403 variants.
+The independent stream-lab reference now retains fields too.
+
+Observed locally: `scripts/check` passed (format/projection, Clippy, workspace tests,
+examples, replay/reference comparison, both executable loopback flows and guide
+consumers). Pinned `scripts/rattle quickstart` proof-enabled build passed; its actual
+binary passed `test-http-quickstart.py --mounted`, including the new header policies.
+The pinned archive matched the repository's SHA-256. Recorded standard-library
+proof evidence was reused; no new transport or serialization theorem is claimed.
+Focused separate-crate Bazel tests passed: `//crates/http:http_test` and
+`//crates/http_server:http_server_test`. A fresh external native consumer built
+from the guide files and passed the same mounted/header-policy loopback flow.
+The new negative control removed the retained-field append and was rejected by
+`syntax-update_fields-returns-goal`, with the unchanged baseline accepted.
+The final `scripts/check` rerun passed (535 tests including doctests, plus its
+other gates). A first negative-control setup used the wrong standalone crate name;
+that setup error was corrected before observing the expected proof rejection.
+
+Publication is blocked: pushing `http/service-headers` returned GitHub HTTP 403,
+`Permission to jrusso1020/rattle-pack.git denied to jrusso1020.` No remote branch,
+PR, hosted candidate CI or merge was created. Keep the local commit/patch; restore
+write access before publishing. Do not infer hosted success from local checks.
+No checks were removed. The only gate addition is the scoped retained-field negative
+control. Later slices remain planned until the first slice can be reviewed and merged.

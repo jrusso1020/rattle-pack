@@ -14,12 +14,14 @@ pub enum ParseError {
 }
 
 /// An entire request. The method and target retain their original wire bytes.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct Request {
     pub method: Vec<u8>,
     pub target: Vec<u8>,
     pub body: Vec<u8>,
     pub close: bool,
+    /// Validated, OWS-trimmed fields in wire order; bounded by max_head.
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Incrementally parse one request at a time on a single connection.

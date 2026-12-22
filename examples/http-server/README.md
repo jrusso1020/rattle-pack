@@ -4,8 +4,8 @@ This complete [main.rs](src/main.rs) registers GET `/health`, GET `/hello/:name`
 POST `/echo`, a controlled application-error example and POST `/stop`. It uses
 `Dispatcher::http`, function middleware and explicit typed recovery. A second route
 group under `/api/v1` mounts health at its root, a named greeting, echo and raw query
-views with group-only middleware. Flat routes remain available. No database,
-framework dependency, JSON parser or external listener is involved.
+views with group-only middleware. Flat routes remain available. GET `/private` demonstrates a synthetic authorization check and fixed-origin CORS.
+No database, framework dependency, JSON parser or external listener is involved.
 
 ## Fresh native consumer
 
@@ -117,3 +117,20 @@ test targets, builds this example, and repeats the flow as a fresh native consum
 The focused mounted flow runs in that fresh consumer; exhaustive prefix and ordering
 rules stay in companion unit tests.
 See the [milestone plan/evidence](../../docs/plans/2026-12-20-http-app.md).
+
+## Header policy example
+
+`header_policy` accepts exactly one `Authorization: Bearer synthetic-demo` for
+`/private`. A missing or duplicate value returns 401 with a Bearer challenge.
+It accepts one Origin equal to `https://client.example`; other or repeated origins
+return 403. OPTIONS `/private` accepts that origin, GET and an optional single
+Authorization requested field. Successful CORS responses use a fixed allowlisted
+origin, `Vary` for Origin and preflight inputs, and no credential grant. Responses passing the Origin policy use
+`Cache-Control: no-store` on `/private`. No header values enter console logs.
+Change these deliberately for an application; this synthetic token is not real auth.
+
+The normal automated harness now starts a separate process for policy acceptance,
+including duplicate fields, denied origins and preflights. The same checks run for
+the pinned native executable and fresh consumer. `Request.header_values` uses the
+parser's retained validated fields. `Response.append_header` rejects invalid bytes,
+reserved fields and over-budget fields before serialization.

@@ -11,6 +11,28 @@ mod grammar_atoms;
 
 pub use verified::{ParseError, Request, RequestParser};
 
+/// Owned field names and OWS-trimmed values, preserving wire order.
+pub type HeaderFields = Vec<(Vec<u8>, Vec<u8>)>;
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Request(..)")
+    }
+}
+
+impl Request {
+    /// All matching trimmed values in original wire order. No comma joining.
+    pub fn header_values(&self, name: &[u8]) -> Vec<&[u8]> {
+        let mut values = Vec::new();
+        for (field, value) in &self.headers {
+            if field.eq_ignore_ascii_case(name) {
+                values.push(value.as_slice());
+            }
+        }
+        values
+    }
+}
+
 impl ParseError {
     /// Map parser failures to self-delimited error responses. Close afterward.
     pub fn status(&self) -> Status {
@@ -29,6 +51,8 @@ pub enum Status {
     Ok,
     Created,
     BadRequest,
+    Unauthorized,
+    Forbidden,
     NotFound,
     MethodNotAllowed,
     Conflict,
@@ -44,6 +68,8 @@ impl Status {
             Self::Ok => b"200 OK",
             Self::Created => b"201 Created",
             Self::BadRequest => b"400 Bad Request",
+            Self::Unauthorized => b"401 Unauthorized",
+            Self::Forbidden => b"403 Forbidden",
             Self::NotFound => b"404 Not Found",
             Self::MethodNotAllowed => b"405 Method Not Allowed",
             Self::Conflict => b"409 Conflict",
@@ -67,12 +93,21 @@ pub fn encode_response(status: Status, body: &[u8], close: bool, head_only: bool
         head_only,
         b"application/octet-stream",
         &[],
+        &[],
     )
 }
 
 /// Encode a fixed-length HTTP/1.1 response containing JSON representation bytes.
 pub fn encode_json_response(status: Status, body: &[u8], close: bool, head_only: bool) -> Vec<u8> {
-    encode_with_content_type(status, body, close, head_only, b"application/json", &[])
+    encode_with_content_type(
+        status,
+        body,
+        close,
+        head_only,
+        b"application/json",
+        &[],
+        &[],
+    )
 }
 
 /// Fixed representation types supported by the wire encoder.
@@ -86,6 +121,9 @@ pub enum ContentType {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResponseFieldError {
     InvalidAllow,
+    InvalidHeader,
+    ReservedHeader,
+    HeaderLimit,
 }
 
 /// Encode fixed typed fields. Allow methods use the server's uppercase-letter subset.
@@ -98,6 +136,64 @@ pub fn encode_response_fields(
     content_type: ContentType,
     allow: &[Vec<u8>],
 ) -> Result<Vec<u8>, ResponseFieldError> {
+    encode_response_headers(status, body, close, head_only, content_type, allow, &[])
+}
+
+/// Application fields are limited to 32 entries and 4096 serialized bytes.
+/// Framing, hop-by-hop and encoder-owned fields cannot be overridden.
+pub fn validate_response_headers(headers: &[(Vec<u8>, Vec<u8>)]) -> Result<(), ResponseFieldError> {
+    if headers.len() > 32 {
+        return Err(ResponseFieldError::HeaderLimit);
+    }
+    let mut bytes = 0usize;
+    for (name, value) in headers {
+        if !grammar_atoms::is_token(name)
+            || !value.iter().all(|b| *b == b'\t' || (32..=126).contains(b))
+        {
+            return Err(ResponseFieldError::InvalidHeader);
+        }
+        for reserved in [
+            b"content-length".as_slice(),
+            b"transfer-encoding",
+            b"connection",
+            b"keep-alive",
+            b"proxy-connection",
+            b"te",
+            b"trailer",
+            b"upgrade",
+            b"content-type",
+            b"allow",
+            b"x-content-type-options",
+            b"host",
+            b"proxy-authenticate",
+            b"proxy-authorization",
+        ] {
+            if name.eq_ignore_ascii_case(reserved) {
+                return Err(ResponseFieldError::ReservedHeader);
+            }
+        }
+        bytes = bytes
+            .checked_add(name.len())
+            .and_then(|n| n.checked_add(value.len()))
+            .and_then(|n| n.checked_add(4))
+            .ok_or(ResponseFieldError::HeaderLimit)?;
+        if bytes > 4096 {
+            return Err(ResponseFieldError::HeaderLimit);
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_response_headers(
+    status: Status,
+    body: &[u8],
+    close: bool,
+    head_only: bool,
+    content_type: ContentType,
+    allow: &[Vec<u8>],
+    headers: &[(Vec<u8>, Vec<u8>)],
+) -> Result<Vec<u8>, ResponseFieldError> {
+    validate_response_headers(headers)?;
     if (status == Status::MethodNotAllowed && allow.is_empty())
         || allow
             .iter()
@@ -111,7 +207,7 @@ pub fn encode_response_fields(
         ContentType::Json => b"application/json",
     };
     Ok(encode_with_content_type(
-        status, body, close, head_only, kind, allow,
+        status, body, close, head_only, kind, allow, headers,
     ))
 }
 
@@ -122,6 +218,7 @@ fn encode_with_content_type(
     head_only: bool,
     content_type: &[u8],
     allow: &[Vec<u8>],
+    headers: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
     let mut response = Vec::new();
     response.extend_from_slice(b"HTTP/1.1 ");
@@ -139,6 +236,12 @@ fn encode_with_content_type(
             }
             response.extend_from_slice(method);
         }
+    }
+    for (name, value) in headers {
+        response.extend_from_slice(b"\r\n");
+        response.extend_from_slice(name);
+        response.extend_from_slice(b": ");
+        response.extend_from_slice(value);
     }
     if close {
         response.extend_from_slice(b"\r\nConnection: close");

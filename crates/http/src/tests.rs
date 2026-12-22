@@ -233,3 +233,86 @@ fn typed_response_fields_preserve_framing_and_allow() {
         Err(ResponseFieldError::InvalidAllow)
     );
 }
+
+#[test]
+fn retains_headers_across_splits_and_redacts_request_debug() {
+    let wire = b"POST /?secret=synthetic HTTP/1.1\r\nHost: localhost\r\nX-A: one \t\r\nx-a:\t two\r\nAuthorization: synthetic-only\r\nContent-Length: 1\r\n\r\nxGET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for split in 0..=wire.len() {
+        let mut parser = RequestParser::new(160, 1);
+        let mut requests = Vec::new();
+        feed(&mut parser, &wire[..split], &mut requests);
+        feed(&mut parser, &wire[split..], &mut requests);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].header_values(b"X-a"),
+            vec![b"one".as_slice(), b"two".as_slice()]
+        );
+        assert_eq!(requests[0].headers.len(), 5);
+        assert_eq!(requests[1].headers.len(), 1);
+        assert_eq!(format!("{:?}", requests[0]), "Request(..)");
+    }
+}
+
+#[test]
+fn application_response_headers_are_bounded_and_cannot_inject_or_frame() {
+    use super::{
+        encode_response_headers, validate_response_headers, ContentType, ResponseFieldError,
+    };
+    let field = |name: &[u8], value: &[u8]| vec![(name.to_vec(), value.to_vec())];
+    for name in [
+        b"Content-Length".as_slice(),
+        b"CONNECTION",
+        b"transfer-encoding",
+        b"Trailer",
+        b"Content-Type",
+        b"Allow",
+        b"Upgrade",
+        b"TE",
+        b"Keep-Alive",
+        b"Proxy-Connection",
+        b"Host",
+        b"Proxy-Authorization",
+    ] {
+        assert_eq!(
+            validate_response_headers(&field(name, b"x")),
+            Err(ResponseFieldError::ReservedHeader)
+        );
+    }
+    for (name, value) in [
+        (b"X Bad".as_slice(), b"x".as_slice()),
+        (b"X", b"x\r\nInjected: yes"),
+        (b"X", b"\0"),
+        (b"X", b"\x80"),
+    ] {
+        assert_eq!(
+            validate_response_headers(&field(name, value)),
+            Err(ResponseFieldError::InvalidHeader)
+        );
+    }
+    assert!(validate_response_headers(&field(b"X", &vec![b'a'; 4091])).is_ok());
+    assert_eq!(
+        validate_response_headers(&field(b"X", &vec![b'a'; 4092])),
+        Err(ResponseFieldError::HeaderLimit)
+    );
+    assert!(validate_response_headers(&vec![(b"X".to_vec(), Vec::new()); 32]).is_ok());
+    assert_eq!(
+        validate_response_headers(&vec![(b"X".to_vec(), Vec::new()); 33]),
+        Err(ResponseFieldError::HeaderLimit)
+    );
+    let headers = vec![
+        (b"Set-Cookie".to_vec(), b"a=1".to_vec()),
+        (b"Set-Cookie".to_vec(), b"b=2".to_vec()),
+    ];
+    let encoded = encode_response_headers(
+        Status::Ok,
+        b"abc",
+        true,
+        true,
+        ContentType::Text,
+        &[],
+        &headers,
+    )
+    .unwrap();
+    assert!(encoded.ends_with(b"Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n"));
+    assert!(!encoded.ends_with(b"abc"));
+}

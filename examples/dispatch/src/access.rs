@@ -43,6 +43,8 @@ impl<W: Write> AccessLog<W> {
             Status::Ok => 200,
             Status::Created => 201,
             Status::BadRequest => 400,
+            Status::Unauthorized => 401,
+            Status::Forbidden => 403,
             Status::NotFound => 404,
             Status::MethodNotAllowed => 405,
             Status::Conflict => 409,

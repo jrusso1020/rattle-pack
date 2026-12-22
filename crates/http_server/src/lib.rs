@@ -1,16 +1,23 @@
 //! Handlers and bounded sequential loopback serving over pack_http.
 use pack_http::{
-    encode_response, encode_response_fields, ContentType, ParseError, Request, RequestParser,
-    ResponseFieldError, Status,
+    encode_response, encode_response_headers, validate_response_headers, ContentType, ParseError,
+    Request, RequestParser, ResponseFieldError, Status,
 };
 
 /// A complete representation. Keep body bytes for HEAD until encoding.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct Response {
     pub status: Status,
     pub body: Vec<u8>,
     content_type: ContentType,
     allow: Vec<Vec<u8>>,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Response(..)")
+    }
 }
 
 impl Response {
@@ -20,6 +27,7 @@ impl Response {
             body,
             content_type: ContentType::Binary,
             allow: Vec::new(),
+            headers: Vec::new(),
         }
     }
     /// Caller-supplied JSON representation bytes; no parsing or serialization.
@@ -44,14 +52,30 @@ impl Response {
     }
 
     pub fn encode(&self, close: bool, head_only: bool) -> Result<Vec<u8>, ResponseFieldError> {
-        encode_response_fields(
+        encode_response_headers(
             self.status,
             &self.body,
             close,
             head_only,
             self.content_type,
             &self.allow,
+            &self.headers,
         )
+    }
+    /// Append one validated field. Failure leaves the response unchanged.
+    pub fn append_header(&mut self, name: &[u8], value: &[u8]) -> Result<(), ResponseFieldError> {
+        // Cap before copying caller bytes, including an individually oversized field.
+        if self.headers.len() >= 32 || name.len() > 4096 || value.len() > 4096 {
+            return Err(ResponseFieldError::HeaderLimit);
+        }
+        let mut candidate = self.headers.clone();
+        candidate.push((name.to_vec(), value.to_vec()));
+        validate_response_headers(&candidate)?;
+        self.headers = candidate;
+        Ok(())
+    }
+    pub fn headers(&self) -> &[(Vec<u8>, Vec<u8>)] {
+        &self.headers
     }
     pub fn allow(&self) -> &[Vec<u8>] {
         &self.allow
@@ -227,6 +251,7 @@ impl<C, E, H: Handler<C, E>> Handler<C, E> for Mount<H> {
         // Copy the delimiter as well, so an empty query stays distinct from no query.
         target.extend_from_slice(&request.target[path.len()..]);
         let child = Request {
+            headers: request.headers.clone(),
             method: request.method.clone(),
             target,
             body: request.body.clone(),
