@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Isolate PRs by number, including same-named branches from forks.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   compatibility:
     runs-on: ubuntu-24.04
@@ -35,11 +40,28 @@ jobs:
           sudo mkswap "$swap"
           sudo swapon "$swap"
           free -h
+          # Include Docker children and the Bazel server in host measurements.
+          (while true; do
+            awk '/^MemAvailable:/ {m=$2} /^SwapTotal:/ {s=$2}
+                 /^SwapFree:/ {print m, s-$2}' /proc/meminfo
+            sleep 5
+          done) > "$RUNNER_TEMP/pressure" 2>/dev/null < /dev/null &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check linked Rattle proofs, reject mutations and run examples
         run: scripts/showcase ci-proofs
+      - &pressure
+        name: Report sampled memory and paging
+        if: always() && runner.environment == 'github-hosted'
+        run: |
+          awk 'NF==2 {
+            if (!n++ || $1<low) low=$1
+            if ($2>peak) peak=$2
+          } END {
+            if (n) printf "%d samples, min available %.0f MiB, peak swap %.0f MiB\n", n, low/1024, peak/1024
+          }' "$RUNNER_TEMP/pressure"
+          grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
 
   postgres:
     runs-on: ubuntu-24.04
@@ -47,14 +69,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [apps, schema, writes, sessions]
+        group: [ci-notes, dispatch, constraints, fields, migrations, bulk, upserts, nested, lending, isolation, locks]
     steps:
       - *proof-memory
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build native consumers and verify PostgreSQL state
-        run: scripts/showcase ci-${{ matrix.group }}
+        run: scripts/showcase ${{ matrix.group }}
+      - *pressure
 
   packages:
     runs-on: ubuntu-24.04
@@ -84,6 +107,7 @@ jobs:
           rm tools.zst rattle-x86_64-linux/checked.tar.gz
       - name: Prove and exercise Bazel targets
         run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
+      - *pressure
 
   consumers:
     runs-on: ubuntu-24.04
