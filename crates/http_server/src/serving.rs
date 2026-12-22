@@ -438,3 +438,6 @@ impl LoopbackServer {
 
 #[cfg(test)]
 mod tests;
+
+mod concurrent;
+pub use concurrent::{ConcurrentFailure, ConcurrentReport};

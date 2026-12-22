@@ -185,3 +185,20 @@ and its own allocation/depth limits. The server does not parse JSON itself.
 The quickstart reuses the existing bounded Jsonb/EmbedValue implementation from
 pack_db; there is no database connection. Its schema/duplicate policy is deliberately
 specific to one numeric member. JSON response helpers still label caller bytes.
+
+## Owned concurrent workers
+
+`serve_concurrent(workers, limits, &shutdown, request_timeout)` consumes 1..32 owned
+(handler, context) pairs and joins every worker before return. Each worker mutates
+only its own context; use explicit shared state when needed. Nonblocking admission
+shares one global accepted-connection cap and has no application queue. Busy workers
+leave backpressure to the OS backlog; clients can wait or be refused.
+
+The calling thread closes admission during cooperative shutdown, then drains active
+responses and joins. Buffered future requests are not dispatched. Socket timeouts and
+a required elapsed request budget bound I/O; handlers and context destructors must
+cooperate and cannot be preempted. Client I/O failures are isolated and counted;
+application/configuration/listener errors stop all workers. Startup is not atomic and
+panics are outside typed recovery. Contexts are consumed and dropped on success or
+error. The [full contract and acceptance](../../docs/plans/http-concurrency.md) explains
+error precedence, counters and native panic limits. Sequential methods are unchanged.

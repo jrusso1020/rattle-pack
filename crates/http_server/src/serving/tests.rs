@@ -590,3 +590,30 @@ fn expired_dispatch_or_response_does_not_write_or_continue() {
         assert!(wire.resets.is_empty());
     }
 }
+
+#[cfg(feature = "rust-compat")]
+#[test]
+fn concurrent_worker_limits_reject_before_spawning_and_release_listener() {
+    for count in [0, 33] {
+        let server = LoopbackServer::bind(0).unwrap();
+        let address = server.local_addr().unwrap();
+        let workers: Vec<_> = (0..count)
+            .map(|_| (crate::HandlerFn(always_ok), ()))
+            .collect();
+        let result = server.serve_concurrent(
+            workers,
+            ServerLimits::default(),
+            &Shutdown::new(),
+            Duration::from_secs(1),
+        );
+        assert!(matches!(
+            result,
+            Err(ConcurrentFailure::Serve(ServeError::InvalidLimits))
+        ));
+        assert!(TcpStream::connect(address).is_err());
+    }
+}
+#[cfg(feature = "rust-compat")]
+fn always_ok(_: &Request, _: &[Param], _: &mut ()) -> Result<Option<Response>, ()> {
+    Ok(Some(Response::text(Status::Ok, "ok")))
+}

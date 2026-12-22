@@ -63,3 +63,6 @@ awk '/^```rust$/{show=1;next} /^```$/{show=0} show' docs/database.md > "$client/
   [[ $sql == 'CREATE TABLE public.books ('* ]]
 )
 echo 'Database guides built with only pack_db. Offline schema preview passed.'
+
+cargo build --quiet --locked --offline -p pack_http_server --example server_concurrent
+python3 scripts/test-http-concurrent.py "${CARGO_TARGET_DIR:-target}/debug/examples/server_concurrent"
