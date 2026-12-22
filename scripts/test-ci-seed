@@ -14,7 +14,8 @@ export RUNNER_TEMP=$work GITHUB_OUTPUT=$work/output GITHUB_REPOSITORY=owner/repo
 export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main DB_EXAMPLE=fields
 export ImageOS=ubuntu24 ImageVersion=1 RUNNER_ARCH=X64
 scripts/ci-seed pack
-export archive=$(cut -d= -f2- output)
+archive=$(cut -d= -f2- output)
+export archive
 mv proof-cache original
 
 cat > gh <<'STUB'
@@ -24,8 +25,8 @@ case "$2" in
     printf '{"workflow_runs":[{"id":123,"event":"%s","conclusion":"%s","head_branch":"%s","head_repository":{"full_name":"%s"}}]}' \
       "${event-push}" "${result-success}" "${branch-main}" "${repo-owner/repo}" ;;
   */runs/123/artifacts*)
-    printf '{"artifacts":[{"name":"%s","id":456,"expired":false,"digest":"sha256:%s"}]}' \
-      "${archive##*/}" "${digest:-$(sha256sum "$archive" | cut -d' ' -f1)}" ;;
+    printf '{"artifacts":[{"name":"%s","id":456,"expired":%s,"digest":"sha256:%s"}]}' \
+      "${archive##*/}" "${expired-false}" "${digest:-$(sha256sum "$archive" | cut -d' ' -f1)}" ;;
   */artifacts/456/zip) cat "$archive" ;;
   *) exit 1 ;;
 esac
@@ -43,6 +44,7 @@ miss() {
     exit 1
   fi
 }
+miss expired=true
 miss event=pull_request
 miss repo=fork/repo
 miss result=failure
@@ -54,5 +56,26 @@ ln -s fields.rs crates/db/examples/link.rs
 miss
 rm crates/db/examples/link.rs
 echo change > crates/db/examples/fields.rs
+miss
+# The fake API computes a fresh digest. Extraction itself must fail closed.
+: > crates/db/examples/fields.rs
+head -c 32 "$archive" > truncated
+mv truncated "$archive"
+miss
+
+# Exercise the independent Bazel identity without running a compiler.
+unset DB_EXAMPLE
+export BAZEL_SCOPE=packages
+mkdir -p examples/http-server proof-cache
+touch MODULE.bazel examples/http-server/consumer.MODULE.bazel scripts/bazel-check
+echo action > proof-cache/entry
+GITHUB_EVENT_NAME=push scripts/ci-seed pack
+archive=$(tail -1 output | cut -d= -f2-)
+mv proof-cache original-package
+scripts/ci-seed restore
+cmp original-package/entry proof-cache/entry
+mv proof-cache restored-package
+miss BAZEL_SCOPE=consumers
+echo change > scripts/bazel-check
 miss
 echo 'Verified archive round trip and rejected mismatched sources and provenance.'
