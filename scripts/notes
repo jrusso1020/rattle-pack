@@ -68,6 +68,7 @@ notes_binary="$tmp/notes"
   sql -q -c 'DROP INDEX public.revisions_by_version'
   docker exec "$client" /tmp/migrator --schema-snapshot >"$tmp/drift"
   grep -Fv '"index": "revisions_by_version"' examples/notes/schema.jsonl | cmp - "$tmp/drift"
+  expect_schema_drift examples/notes/schema.jsonl 'Missing index "revisions_by_version" on "note_revisions"'
   echo 'Snapshot detected a missing index at the same schema version.'
 )
 

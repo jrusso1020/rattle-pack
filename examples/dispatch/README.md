@@ -25,7 +25,7 @@ Run `cargo run --locked --offline -p pack-dispatch -- --migration-sql 5 --down` 
 
 The sandbox adds a second index that depends on `pg_trgm` and checks that a failed reversal preserves both indexes and version 5. After removing that dependency it uses [`--revert-to 3`](../../docs/database.md#reverting-migrations) to remove both migrations and `--migrate` to restore them. The legacy ticket keeps its UUID and activity. Versions 1 through 3 have no reverse steps.
 
-The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
+The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl). The [`--schema-check` command](../../docs/database.md#checking-for-schema-drift) reports an unexpected search index even when the recorded version is correct.
 
 The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 3 in an empty cluster with the `dispatch_app` role. The example checks that projects, tickets and activity are empty, upgrades to version 5 and creates a project as `dispatch_app`.
 

@@ -40,6 +40,17 @@ migrate_app() {
   echo "Live schema matches $2."
 }
 
+# Check the exit code and the full list of affected objects after the version line.
+expect_schema_drift() {
+  local report code=0
+  report=$(docker exec -i "$client" /tmp/migrator --schema-check - <"$1") || code=$?
+  if [[ $code != 3 || ${report#*$'\n'} != "$2" ]]; then
+    echo "Unexpected schema report (exit $code) $report" >&2
+    return 1
+  fi
+  echo "$report"
+}
+
 # Round-trip a populated, older schema into a separate empty cluster. The
 # service role is cluster-level state and must be provisioned before restore.
 check_structure_restore() {

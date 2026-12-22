@@ -2949,13 +2949,60 @@ pub fn check_archive(
 }
 ```
 
-Use `schema_snapshot` when you also need a checked migration version. It holds the migration lock, checks the complete installed history and reads the catalog on the same connection. It leaves a missing ledger absent. A mismatched history returns an error. A matching history can still hide a manual change. Compare `snapshot.as_str()` with the reviewed snapshot to detect structural differences.
+Use `schema_snapshot` when you also need a checked migration version. It holds the migration lock, checks the complete installed history and reads the catalog on the same connection. It leaves a missing ledger absent. A mismatched history returns an error. A matching history can still hide a manual change. Use [`--schema-check` or `SchemaSnapshot::diff`](#checking-for-schema-drift) to locate structural differences.
 
 Run `scripts/showcase notes` or `scripts/showcase dispatch`. Each app exposes `--schema-snapshot` on its administrative binary inside the isolated database sandbox. The harness compares the result with [Notes](../examples/notes/schema.jsonl) or [Dispatch](../examples/dispatch/schema.jsonl). To update a snapshot after an intentional change, capture stdout from that command on a freshly migrated disposable database, inspect the diff and check it in with the migration.
 
 - **Format 1** uses JSON Lines. The header records the namespace and installed migration version. Tables sort by name, columns follow physical order, and constraints and indexes sort by name within each table. No application rows, object IDs or migration bodies are included. **Review expressions before sharing.** A default, constraint or index can contain sensitive literals.
 - The [catalog API](../crates/db/src/postgres/catalog.rs) covers ordinary and partitioned tables and excludes the reserved `public.pack_migrations` table. It requires schema usage and table-level SELECT on every included table. An empty schema has no tables. A missing schema returns `MissingSchema`. One cursor reads up to 8,192 objects in pages of 64. Each JSON record is limited to 8,192 bytes and the full snapshot to 1 MiB. Failure returns no partial snapshot.
 - Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
+
+### Checking for schema drift
+
+A migration can be recorded correctly even after someone drops an index by hand. Use `--migration-status` to see the installed and pending versions. Use `--schema-check FILE` to compare the current public schema with a reviewed [snapshot](#inspecting-a-live-schema). The command checks migration history under the same lock as snapshot capture. It never runs pending migrations, changes a table or rewrites the reference file.
+
+From the repository root, run `scripts/showcase notes` or `scripts/showcase dispatch` for a disposable demonstration. Inside their isolated environments, the administrative binaries accept either a local file or a stream of JSON Lines.
+
+```sh
+pack-notes --schema-check schema.jsonl
+pack-dispatch --schema-check - < schema.jsonl
+```
+
+Use the matching application's snapshot. In the [Notes demonstration](../scripts/notes) the migration version stays at 5, but the revision index disappears. The command reports the missing object and exits with code 3.
+
+```text
+Schema drift at version 5.
+Missing index "revisions_by_version" on "note_revisions"
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The installed version and covered objects match. Pending migrations may still exist. |
+| 1 | The check failed. Inspect the input, permissions, connection or migration history. |
+| 2 | Invalid command arguments. |
+| 3 | The observed version or structure differs. Review the reported changes before acting. |
+
+The library also compares two captures offline. Pass the reviewed snapshot first.
+
+```rust
+pub fn compare_snapshots(
+    reviewed: &str,
+    observed: &str,
+) -> Result<bool, pack_db::postgres::catalog::SnapshotError> {
+    use pack_db::postgres::catalog::SchemaSnapshot;
+    let expected = SchemaSnapshot::parse(reviewed)?;
+    let actual = SchemaSnapshot::parse(observed)?;
+    let report = expected.diff(&actual)?;
+    for change in &report.differences {
+        println!("{change}");
+    }
+    Ok(report.is_empty())
+}
+```
+
+- Use unedited format-1 output, including the final newline. Parsing enforces the capture limits and canonical JSON encoding. Both snapshots must describe the same namespace. Offline comparison cannot authenticate the source or check the live migration ledger.
+- The report compares partitioned table flags, columns and their physical order, constraints and indexes. A missing or unexpected table produces one finding. A renamed object appears as missing under its old name and unexpected under its new one. Version changes alone make `is_empty()` false.
+- Reports include escaped object names. They omit definitions and defaults, which can contain sensitive literals. Inspect the original snapshots privately to review a changed definition. The same [catalog coverage limits](#inspecting-a-live-schema) apply. Never accept a new snapshot automatically after a mismatch.
 
 ### Restoring a PostgreSQL structure
 

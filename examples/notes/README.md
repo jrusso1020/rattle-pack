@@ -28,7 +28,7 @@ The showcase checks the first four [typed schema changes](../../docs/database.md
 
 On a separate fresh cluster the showcase runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service.
 
-The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
+The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl). The [`--schema-check` command](../../docs/database.md#checking-for-schema-drift) reports a missing revision index even when the recorded version is correct.
 
 The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 4 into an empty cluster. Missing `pack_app` makes the restore roll back. With the role in place, the example checks that notes and revisions are empty, upgrades to version 5 and inserts a note as `pack_app`.
 

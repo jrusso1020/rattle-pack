@@ -8,6 +8,9 @@ use pack_model::{BindValue, FieldCode, Jsonb, Migration, Row};
 use pack_pg_wire::MAX_ROWS;
 use std::ops::ControlFlow;
 
+mod drift;
+pub use drift::{Difference, Drift, Object, SchemaDiff, SnapshotError};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CatalogError {
     InvalidNamespace,
@@ -233,7 +236,7 @@ WHERE n.nspname::text = $1
 ORDER BY t.relname::text COLLATE "C", m.section, m.pos, m.label COLLATE "C" LIMIT $2"#;
 
 const MAX_OBJECTS: usize = 8192;
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 
 /// Extension control files belong to the server. Installation is per database.
 #[derive(Debug, PartialEq, Eq)]

@@ -1,12 +1,13 @@
 //! Administrative migration commands for a trusted local application.
 //! Drafts and SQL previews use the compiled manifest without database IO.
+use super::catalog::{SchemaSnapshot, MAX_BYTES};
 use super::Postgres;
 use pack_model::database::Database;
 use pack_model::migration::{validate_manifest, MigrationError};
 use pack_model::schema::is_identifier;
 use pack_model::Migration;
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The generated index uses the migration name. A column starts nullable
@@ -166,6 +167,7 @@ const USAGE: &str = "Migration commands
   --migration-status
   --migrate | --migrate-to VERSION | --revert-to VERSION
   --schema-snapshot | --schema-export
+  --schema-check FILE    Use - for stdin. Exit 3 indicates schema drift.
 
 Generation and SQL preview work offline. DIR must exist. Review each draft,
 register it in migration_modules! and rebuild before previewing. Column types are
@@ -222,8 +224,66 @@ fn generate(changes: &[Migration], dir: &str, name: &str, args: &[&str]) -> u8 {
     }
 }
 
+fn read_reviewed(input: impl Read) -> Result<SchemaSnapshot, String> {
+    let mut text = String::new();
+    input
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| String::from("Could not read schema snapshot."))?;
+    let snapshot = SchemaSnapshot::parse(&text)
+        .map_err(|error| format!("Invalid schema snapshot: {error:?}"))?;
+    if snapshot.schema().name != "public" {
+        return Err(String::from("Expected a snapshot of the public schema."));
+    }
+    Ok(snapshot)
+}
+
+fn check_schema(db: &Postgres<'_>, changes: &[Migration], path: &str) -> u8 {
+    let reviewed = if path == "-" {
+        read_reviewed(io::stdin())
+    } else {
+        std::fs::File::open(path)
+            .map_err(|e| format!("Could not open schema snapshot: {e}"))
+            .and_then(read_reviewed)
+    };
+    let expected = match reviewed {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let actual = match db.schema_snapshot("public", changes) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("Schema snapshot failed: {error:?}");
+            return 1;
+        }
+    };
+    let Ok(diff) = expected.diff(&actual) else {
+        eprintln!("Cannot compare different schema namespaces.");
+        return 1;
+    };
+    if diff.is_empty() {
+        println!("Schema matches version {}.", actual.version());
+        return 0;
+    }
+    if diff.expected_version == diff.actual_version {
+        println!("Schema drift at version {}.", diff.actual_version);
+    } else {
+        println!(
+            "Schema drift. Expected version {}, found {}.",
+            diff.expected_version, diff.actual_version
+        );
+    }
+    for change in &diff.differences {
+        println!("{change}");
+    }
+    3
+}
+
 /// Dispatch a trusted application's administrative arguments, excluding `argv[0]`.
-/// Returns 0 on success, 1 on operational errors and 2 on invalid usage.
+/// Returns 0 on success, 1 on operational errors, 2 on invalid usage and 3 on drift.
 /// Snapshot output covers the public schema. Export uses the pack-db pipe protocol.
 pub fn run(db: &Postgres<'_>, changes: &[Migration], args: &[String]) -> u8 {
     let flags: Vec<_> = args.iter().map(String::as_str).collect();
@@ -271,6 +331,7 @@ pub fn run(db: &Postgres<'_>, changes: &[Migration], args: &[String]) -> u8 {
                 }
             };
         }
+        ["--schema-check", path] => return check_schema(db, changes, path),
         ["--schema-snapshot"] => {
             return match db.schema_snapshot("public", changes) {
                 Ok(snapshot) => {

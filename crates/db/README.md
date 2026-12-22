@@ -81,6 +81,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
 | [Draft a typed migration and preview SQL](../../docs/database.md#authoring-a-migration) | `postgres::cli::Draft`, `migration_modules!`, `postgres::cli::run` | [Notes registry](../../examples/notes/src/migrations.rs) and [Dispatch index](../../examples/dispatch/src/migrations/v0005.rs) |
 | [Revert installed versions](../../docs/database.md#reverting-migrations) | `Migration::reversible_schema`, `Migration::with_down`, `Database::revert_to` | [Index rollback and recovery](examples/migrations.rs) |
+| [Check schema drift](../../docs/database.md#checking-for-schema-drift) | `SchemaSnapshot::parse`, `SchemaSnapshot::diff`, `--schema-check` | [Missing revision index](../../scripts/notes) and [unexpected search index](../../scripts/dispatch) |
 | [Inspect a live schema](../../docs/database.md#inspecting-a-live-schema) | `Postgres::inspect_schema`, `Postgres::schema_snapshot` | [Archive metadata](examples/migrations.rs) and [Notes snapshot](../../examples/notes/schema.jsonl) |
 | [Restore a PostgreSQL structure](../../docs/database.md#restoring-a-postgresql-structure) | `Postgres::with_schema_dump`, `Postgres::export_schema` | [pack-db](tools/pack-db) and [both showcases](../../scripts/isolated-db) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |

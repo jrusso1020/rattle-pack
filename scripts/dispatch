@@ -37,6 +37,7 @@ SQL
   grep -Fq 'Revert { version: 5' "$tmp/dependent"
   [[ $(sql -Atc "SELECT max(version) = 5 AND to_regclass('public.tickets_by_title') IS NOT NULL
     AND to_regclass('public.project_search') IS NOT NULL FROM pack_migrations") == t ]]
+  expect_schema_drift examples/dispatch/schema.jsonl 'Unexpected index "project_search" on "projects"'
   sql -q -c 'DROP INDEX public.project_search'
   docker exec "$client" /tmp/migrator --revert-to 3
   [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NULL
