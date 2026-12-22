@@ -62,3 +62,14 @@ SELECT (SELECT am.amname = 'gin' AND i.indisvalid AND i.indnkeyatts = 2
 SQL
 ) == t ]]
 echo 'PostgreSQL confirmed the array and JSONB GIN keys and the ordered queue with a covered room number.'
+
+[[ $(sql -At <<'SQL'
+SELECT indisvalid AND indisready AND indislive AND NOT indisunique
+   AND indrelid = 'public.routes'::regclass AND indnkeyatts = 1 AND indnatts = 2
+   AND pg_get_indexdef(indexrelid, 1, false) = 'stages'
+   AND pg_get_indexdef(indexrelid, 2, false) = 'id'
+   AND (SELECT array_agg(version ORDER BY version) FROM public.pack_migrations) = ARRAY[1,2,3,4,5]
+FROM pg_index WHERE indexrelid = 'public.routes_by_stage'::regclass;
+SQL
+) == t ]]
+echo 'Verified the live stage index covers route IDs and migration history still ends at version 5.'

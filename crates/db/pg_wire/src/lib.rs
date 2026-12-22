@@ -5,6 +5,7 @@
 mod verified;
 
 mod cancel;
+mod index;
 pub use cancel::CancelToken;
 mod pool;
 use pool::{Connection, Pool, Socket};
@@ -799,6 +800,56 @@ mod tests {
         backend(&mut wire, b'C', complete);
         backend(&mut wire, b'Z', ready);
         wire
+    }
+
+    #[test]
+    fn concurrent_index_requires_matching_completion_and_idle_or_reports_uncertainty() {
+        let confirm = |bytes: Vec<u8>| {
+            index::confirmed(
+                receive(&mut bytes.as_slice(), AUTOCOMMIT, 0),
+                b"CREATE INDEX\0",
+            )
+        };
+        assert_eq!(confirm(command(&[], b"CREATE INDEX\0", b"I")), Ok(()));
+        for bytes in [
+            command(&[], b"DROP INDEX\0", b"I"),
+            command(&[], b"CREATE INDEX\0", b"T"),
+            command(&[b"\0\0"], b"CREATE INDEX\0", b"I"),
+            vec![],
+        ] {
+            assert_eq!(confirm(bytes), Err(Error::UnknownOutcome));
+        }
+        let mut canceled = Vec::new();
+        backend(&mut canceled, b'E', b"C57014\0\0");
+        backend(&mut canceled, b'Z', b"I");
+        assert_eq!(confirm(canceled), Err(Error::QueryCanceled));
+    }
+
+    #[test]
+    fn concurrent_index_rejects_invalid_commands_and_budgets_before_checkout() {
+        let db = LocalRepo::new(1, "pack", "test").unwrap();
+        let lock = [b"7".as_slice(), b"1".as_slice()];
+        let sql = "CREATE INDEX CONCURRENTLY jobs_id ON public.jobs (id)";
+        for timeout in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_millis(i32::MAX as u64 + 1),
+        ] {
+            assert_eq!(
+                db.concurrent_index(sql, lock, timeout),
+                Err(Error::InvalidInput)
+            );
+        }
+        for invalid in [
+            "CREATE INDEX jobs_id ON public.jobs (id)",
+            "DROP INDEX CONCURRENTLY x; SELECT 1",
+            "BEGIN",
+        ] {
+            assert_eq!(
+                db.concurrent_index(invalid, lock, Duration::from_secs(1)),
+                Err(Error::InvalidInput)
+            );
+        }
     }
 
     #[test]

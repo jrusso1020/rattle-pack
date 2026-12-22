@@ -730,7 +730,8 @@ pub use pack_model::{
     WriteResult, WriteSession, WriteStatement,
 };
 pub use postgres::{
-    ExplainError, Isolation, PlanKind, Postgres, PostgresSchema, QueryPlan, RowLock,
+    ConcurrentIndexError, ExplainError, Isolation, PlanKind, Postgres, PostgresSchema, QueryPlan,
+    RowLock,
 };
 
 #[cfg(test)]

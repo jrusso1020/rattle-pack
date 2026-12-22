@@ -162,6 +162,12 @@ impl Index {
         self
     }
 
+    /// Check a standalone index using the same rules as a migration over
+    /// an inherited table. PostgreSQL checks the live column types.
+    pub fn validate(&self) -> Result<(), SchemaError> {
+        super::validate(&[super::Change::CreateIndex(self.clone())]).map(|_| ())
+    }
+
     pub(super) fn validate_options(&self) -> Result<(), SchemaError> {
         use IndexMethod::*;
         let ordered = self.keys.iter().any(|term| term.order.is_some());

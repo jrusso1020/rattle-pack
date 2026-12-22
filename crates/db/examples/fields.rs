@@ -525,6 +525,88 @@ fn start_routes(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn concurrent_indexes(db: &Postgres<'static>, changes: &[Migration]) {
+    use pack_db::migration::MigrationSession;
+    use pack_db::postgres::{Constraint, Error};
+    use pack_db::ConcurrentIndexError::Driver;
+    use std::time::{Duration, Instant};
+
+    let admin = db.with_pool(1, Duration::ZERO).unwrap();
+    let budget = Duration::from_secs(15);
+    let name = "routes_by_stage";
+    let index = Index::new(name, "routes").key("stages");
+    let inspect = || {
+        let schema = db.inspect_schema("public").unwrap();
+        schema
+            .table("routes")
+            .unwrap()
+            .indexes
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| (i.valid, i.unique))
+    };
+
+    // A migration owns the lock. Timing out here must leave no index.
+    let mut migration = db.begin().unwrap();
+    assert_eq!(migration.migration_version(changes).unwrap(), 5);
+    assert_eq!(
+        admin.create_index_concurrently("public", &index, Duration::from_millis(100)),
+        Err(Driver(Error::QueryCanceled))
+    );
+    migration.rollback().unwrap();
+    assert_eq!(inspect(), None);
+
+    // The new routes share stages. Inspect the failed unique build before
+    // explicitly removing the index we just created on this disposable table.
+    assert!(matches!(
+        admin.create_index_concurrently("public", &index.clone().unique(), budget),
+        Err(Driver(Error::Constraint(v))) if v.kind == Constraint::Unique
+    ));
+    assert_eq!(inspect(), Some((false, true)));
+    admin
+        .drop_index_concurrently("public", name, budget)
+        .unwrap();
+    assert_eq!(inspect(), None);
+
+    // Poll outside the writer transaction for a fresh statistics snapshot.
+    // Once the build waits on this writer, update other rows independently.
+    let mut holder = db.begin().unwrap();
+    let first =
+        "UPDATE public.routes SET details = details WHERE room_grid IS NOT NULL RETURNING id";
+    assert_eq!(holder.query(first, &[], 1).unwrap().len(), 1);
+    let index = index.include(&["id"]);
+    let worker = admin.clone();
+    let plan = index.clone();
+    let build =
+        std::thread::spawn(move || worker.create_index_concurrently("public", &plan, budget));
+    let start = Instant::now();
+    let locked = "SELECT 1 FROM pg_catalog.pg_stat_progress_create_index
+                  WHERE relid = 'public.routes'::regclass AND command = 'CREATE INDEX CONCURRENTLY'
+                  AND phase = 'waiting for writers before build'";
+    while db.select(locked, &[], 1).unwrap().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "index build never waited for the first writer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut writer = db.begin().unwrap();
+    writer.set_lock_timeout(Duration::from_secs(1)).unwrap();
+    let next = "UPDATE public.routes SET details = details WHERE room_grid IS NULL RETURNING id";
+    assert_eq!(writer.query(next, &[], 2).unwrap().len(), 2);
+    writer.rollback().unwrap();
+    holder.rollback().unwrap();
+    build.join().unwrap().unwrap();
+    assert_eq!(admin.pool_stats().unwrap().idle, 1);
+    assert_eq!(db.migration_status(changes).unwrap().current(), 5);
+    assert_eq!(
+        admin.create_index_concurrently("public", &index, budget),
+        Err(Driver(Error::Rejected))
+    );
+    assert_eq!(inspect(), Some((true, false)));
+    println!("Rebuilt a failed unique index as a covering index while routes remained writable.");
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let changes = [
@@ -541,4 +623,5 @@ fn main() {
     assert_eq!(db.migrate(&changes).unwrap().applied().len(), 1);
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
     start_routes(&db).unwrap();
+    concurrent_indexes(&db, &changes);
 }

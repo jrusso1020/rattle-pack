@@ -3444,8 +3444,34 @@ The queue index orders parcels within a stage and carries the room number for re
 
 - `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
 - `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
-- Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
+- Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. For a table in use, consider a [concurrent build](#concurrent-indexes).
 - `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/migrations/v0005.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension`, `CreateExtensionAt`, `UpdateExtension` and `DropExtension`.
+
+### Concurrent indexes
+
+Use a concurrent build when writers need to keep updating a table. [PostgreSQL](https://www.postgresql.org/docs/16/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY) scans the table twice and can wait for existing transactions. Like concurrent builds in [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migration.html#index/3) and [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/SchemaStatements.html#method-i-add_index), this operation runs outside a transaction block.
+
+```rust
+pub fn index_routes(db: &pack_db::Postgres<'_>) -> Result<(), pack_db::ConcurrentIndexError> {
+    use pack_db::schema::Index;
+    use std::time::Duration;
+
+    let index = Index::new("routes_by_stage", "routes")
+        .key("stages")
+        .include(&["id"]);
+    db.create_index_concurrently("public", &index, Duration::from_secs(30))
+}
+```
+
+Call this once from a trusted administrative job. Finish any open transaction on the table first. The connection holds the same advisory lock as the migration runner across PostgreSQL's internal commits. The timeout applies separately to acquiring the lock and executing the command. Use whole milliseconds from 1 through 2,147,483,647. Pool checkout has its own wait budget.
+
+Keep this operation out of migration scripts. It changes the live schema without recording a version. Review the [schema snapshot](#checking-for-schema-drift) after the operation and plan the same step for fresh installations. Reusing a name raises an error even if the existing index has the same definition.
+
+If the build fails, check for an active build and inspect the table with `db.inspect_schema("public")`. Compare the index name, definition, uniqueness and validity. A failed build can leave an invalid index that still enforces uniqueness. A lost reply (`Driver(Error::UnknownOutcome)`) can also mean the operation succeeded. Never retry or remove an index based on the error alone.
+
+After confirming ownership and dependencies, use `db.drop_index_concurrently("public", "routes_by_stage", timeout)` to remove one reviewed index. [Concurrent removal](https://www.postgresql.org/docs/16/sql-dropindex.html) uses `RESTRICT` and cannot remove an index backing a constraint. PostgreSQL disallows both operations on a partitioned parent.
+
+Run `scripts/showcase fields` to see [two writers and a failed unique build](../crates/db/examples/fields.rs). [Independent SQL](../scripts/test-fields) checks the replacement index and the unchanged ledger.
 
 ### Extensions and operator classes
 

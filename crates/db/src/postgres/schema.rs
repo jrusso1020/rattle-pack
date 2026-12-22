@@ -6,7 +6,9 @@ use pack_model::schema::{
     Schema, SchemaDialect, SchemaError,
 };
 
+use super::{migration::MIGRATION_LOCK, Error, Postgres};
 use pack_model::Order;
+use std::time::Duration;
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
 pub struct PostgresSchema;
@@ -250,7 +252,8 @@ fn foreign_key_sql(namespace: &str, fk: &ForeignKey) -> String {
     sql
 }
 
-fn index_sql(namespace: &str, index: &Index) -> String {
+fn index_sql(namespace: &str, index: &Index, concurrent: bool) -> String {
+    let mode = if concurrent { "CONCURRENTLY " } else { "" };
     let prefix = if index.unique { "UNIQUE " } else { "" };
     let method = match index.method {
         // Preserve the exact text of existing B-tree migrations.
@@ -262,7 +265,7 @@ fn index_sql(namespace: &str, index: &Index) -> String {
         IndexMethod::Brin => " USING brin",
     };
     let mut sql = format!(
-        "CREATE {prefix}INDEX {} ON {namespace}.{}{method} (",
+        "CREATE {prefix}INDEX {mode}{} ON {namespace}.{}{method} (",
         index.name, index.table
     );
     for (i, term) in index.keys.iter().enumerate() {
@@ -304,8 +307,57 @@ fn index_sql(namespace: &str, index: &Index) -> String {
     if let Some(test) = index.predicate {
         sql.push_str(&format!(" WHERE {}", predicate_sql(test)));
     }
-    sql.push_str(";\n");
+    if !concurrent {
+        sql.push_str(";\n");
+    }
     sql
+}
+
+/// A rejected concurrent build can still leave an invalid PostgreSQL index.
+/// Inspect the catalog before deciding whether to remove or rebuild it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConcurrentIndexError {
+    Schema(SchemaError),
+    Driver(Error),
+}
+
+fn concurrent_sql(namespace: &'static str, index: &Index) -> Result<String, SchemaError> {
+    identifier(namespace)?;
+    index.validate()?;
+    Ok(index_sql(&format!(r#""{namespace}""#), index, true))
+}
+
+impl Postgres<'_> {
+    /// Build a reviewed index outside the migration ledger. The timeout
+    /// applies separately to acquiring the migration lock and building the index.
+    /// A duplicate name is an error even if the existing index is invalid.
+    pub fn create_index_concurrently(
+        &self,
+        namespace: &'static str,
+        index: &Index,
+        timeout: Duration,
+    ) -> Result<(), ConcurrentIndexError> {
+        let sql = concurrent_sql(namespace, index).map_err(ConcurrentIndexError::Schema)?;
+        self.0
+            .concurrent_index(&sql, MIGRATION_LOCK, timeout)
+            .map_err(ConcurrentIndexError::Driver)
+    }
+
+    /// Remove one reviewed index by schema and name, without CASCADE.
+    /// Verify its identity and dependencies before calling this operation.
+    pub fn drop_index_concurrently(
+        &self,
+        namespace: &'static str,
+        name: &'static str,
+        timeout: Duration,
+    ) -> Result<(), ConcurrentIndexError> {
+        identifier(namespace).map_err(ConcurrentIndexError::Schema)?;
+        identifier(name).map_err(ConcurrentIndexError::Schema)?;
+        let sql = format!(r#"DROP INDEX CONCURRENTLY "{namespace}"."{name}" RESTRICT"#);
+        self.0
+            .concurrent_index(&sql, MIGRATION_LOCK, timeout)
+            .map_err(ConcurrentIndexError::Driver)
+    }
 }
 
 struct InSchema(&'static str);
@@ -411,7 +463,7 @@ impl SchemaDialect for InSchema {
                 Change::DropIndex(name) => {
                     sql.push_str(&format!("DROP INDEX {namespace}.{name} RESTRICT;\n"))
                 }
-                Change::CreateIndex(index) => sql.push_str(&index_sql(&namespace, index)),
+                Change::CreateIndex(index) => sql.push_str(&index_sql(&namespace, index, false)),
                 Change::Index {
                     name,
                     table,
@@ -423,7 +475,7 @@ impl SchemaDialect for InSchema {
                     index.keys = columns.iter().copied().map(IndexTerm::from).collect();
                     index.unique = *unique;
                     index.predicate = *predicate;
-                    sql.push_str(&index_sql(&namespace, &index));
+                    sql.push_str(&index_sql(&namespace, &index, false));
                 }
                 Change::ExpressionIndex {
                     name,
@@ -436,7 +488,7 @@ impl SchemaDialect for InSchema {
                     index.keys = keys.iter().copied().map(IndexTerm::from).collect();
                     index.unique = *unique;
                     index.predicate = *predicate;
-                    sql.push_str(&index_sql(&namespace, &index));
+                    sql.push_str(&index_sql(&namespace, &index, false));
                 }
                 Change::CreateExtension(name) => sql.push_str(&format!(
                     "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace};\n"
@@ -727,6 +779,33 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
                 "DROP EXTENSION \"pg_trgm\" RESTRICT;\n"
             ))
         );
+    }
+
+    #[test]
+    fn concurrent_indexes_preserve_options_and_validate_before_checkout() {
+        let index = Index::new("ranked", "entries")
+            .order_by("rank", Order::Desc)
+            .include(&["id"])
+            .unique()
+            .predicate(IndexPredicate::IsNotNull("rank"));
+        assert_eq!(
+            concurrent_sql("archive", &index).unwrap(),
+            r#"CREATE UNIQUE INDEX CONCURRENTLY ranked ON "archive".entries (rank DESC) INCLUDE (id) WHERE rank IS NOT NULL"#
+        );
+        let db = Postgres::new(1, "pack", "test").unwrap();
+        let wait = Duration::from_secs(1);
+        assert!(matches!(
+            db.create_index_concurrently("public", &Index::new("bad", "entries").key("a b"), wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
+        assert!(matches!(
+            db.drop_index_concurrently("public", "a.b", wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
+        assert!(matches!(
+            db.create_index_concurrently("a.b", &index, wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
     }
 
     #[test]

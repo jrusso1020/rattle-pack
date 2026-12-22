@@ -8,7 +8,7 @@ mod locking;
 mod migration;
 mod schema;
 pub use locking::RowLock;
-pub use schema::PostgresSchema;
+pub use schema::{ConcurrentIndexError, PostgresSchema};
 
 use super::savepoint;
 use pack_model::database::{
