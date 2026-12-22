@@ -1,5 +1,5 @@
 //! Run against the disposable Notes schema via scripts/showcase notes.
-use pack_db::postgres::{Constraint, Error, Postgres};
+use pack_db::postgres::{Constraint, Error, Postgres, QueryKind, QueryLog, QueryOutcome};
 use pack_db::{
     associations, model, BuildError, CallbackError, Database, FetchError, Id, Insert, Isolation,
     PageLimit, Param, PlanError, Query, SavepointError, Select, Session, Text, Timestamp,
@@ -163,6 +163,37 @@ fn main() {
         Err(TransactionError::Operation(Error::Constraint(error))) if error.kind == Constraint::Check && error.matches("public", "notes", "notes_body_check")
     ));
     println!("A typed read saw its own write. A second session saw no uncommitted data. Rollback and CHECK rejection confirmed.");
-    named_rollback(&db);
+    let log = QueryLog::new(16).unwrap();
+    named_rollback(&db.with_query_log(&log));
+    let batch = log.drain();
+    assert_eq!(batch.dropped, 0);
+    let failed = batch
+        .events
+        .iter()
+        .find(|event| event.outcome != QueryOutcome::Success)
+        .unwrap();
+    assert_eq!(failed.kind, QueryKind::Insert);
+    assert_eq!(failed.outcome, QueryOutcome::Constraint(Constraint::Unique));
+    assert!(failed.transaction.is_some());
+    let steps: Vec<_> = batch
+        .events
+        .iter()
+        .filter(|event| event.transaction == failed.transaction)
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            QueryKind::Begin,
+            QueryKind::Insert,
+            QueryKind::Insert,
+            QueryKind::Insert,
+            QueryKind::Rollback
+        ]
+    );
+    println!(
+        "Failed transaction: {:?}. No SQL or note data recorded.",
+        steps
+    );
     callbacks(&db);
 }

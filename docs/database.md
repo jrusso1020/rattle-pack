@@ -1130,6 +1130,50 @@ Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each 
 - Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
 - Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
 
+## Counting and timing queries
+
+Use `Postgres::with_query_log` to find extra round trips without logging SQL. It returns a client with the same connection settings. Only calls made through that client and the transactions it opens contribute events. A fresh log per test or request keeps unrelated traffic out of your counts.
+
+For example, use the [Dispatch models](#writing-through-a-has-many-association) below to load a page of projects with their tickets. An empty page needs one SELECT. With projects present the second SELECT fetches the matching children together. This test catches an accidental query per project.
+
+```rust
+pub fn check_board_queries(db: &pack_db::Postgres<'_>) {
+    use pack_db::postgres::{QueryKind, QueryLog, QueryOutcome};
+    use pack_db::{Database, PageLimit};
+    use ticket_changes::{Project, Ticket};
+
+    let log = QueryLog::new(8).unwrap();
+    let observed = db.with_query_log(&log);
+    let limit = PageLimit::new(10).unwrap();
+    let board = Project::select(limit).unwrap()
+        .preload(Project::tickets().unwrap(), Ticket::select(limit).unwrap());
+    let projects = observed.all(board).unwrap();
+
+    let batch = log.drain();
+    assert_eq!(batch.dropped, 0);
+    assert_eq!(batch.events.len(), if projects.is_empty() { 1 } else { 2 });
+    for event in batch.events {
+        assert_eq!(event.kind, QueryKind::Select);
+        assert_eq!(event.outcome, QueryOutcome::Success);
+        println!("{:?} rows in {:?}", event.rows, event.elapsed);
+    }
+}
+```
+
+The log retains the newest 1–4096 events, depending on the capacity you choose. Clones share one buffer. `drain()` takes all retained events in recording order and resets the overwrite count. Check `dropped` before relying on a count or reconstructing a transaction.
+
+| Event field | What it measures |
+| --- | --- |
+| `kind` | One logical driver operation. Generated reads and writes have distinct kinds. Static SQL uses `Statement`. A standalone SELECT includes its internal read-only transaction. A cursor records one `Stream` across fetches. |
+| `transaction` | A log-local number shared by an explicit transaction's BEGIN, statements, savepoint operations and final command. Standalone operations use `None`. Numbers continue across drains. |
+| `elapsed` | Time after local validation through driver completion, including connection setup when needed. Stream timing includes visitor time. |
+| `rows` | Rows returned, rows visited for a stream, or affected rows for bulk writes without RETURNING. Controls, plans and failed calls have no count. |
+| `outcome` | A driver result such as `Success`, `Constraint(Unique)` or `UnknownOutcome`. Check the application's result for model decoding, validation and final commit status. |
+
+The recorder collects no SQL, bindings, row values, connection details, object names or server messages. Keep timings and counts private too. Calls rejected before driver execution, panics and implicit cleanup on disconnect do not produce completion events. A missing commit event cannot establish rollback. The log is for diagnostics and tests.
+
+Run `scripts/showcase migrations` to [count two SELECTs](../crates/db/examples/migrations.rs) in a preload that reuses each parent. Run `scripts/showcase notes` to [group a failed insert with its rollback](../crates/db/examples/transaction.rs). See also [Ecto telemetry](https://hexdocs.pm/ecto/Ecto.Repo.html#module-telemetry-events) and [Active Record instrumentation](https://guides.rubyonrails.org/active_support_instrumentation.html#sql-active-record).
+
 ## Inspecting a query plan
 
 On PostgreSQL 16 or later, use `db.explain(query)` to see how the planner expects to read the data. For example, check which scans feed the [price window report](#window-reports) before deciding whether to add an index.

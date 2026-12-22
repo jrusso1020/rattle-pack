@@ -3,7 +3,10 @@ use std::net::TcpStream;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use super::{exchange, prepare, query_request, synchronized, terminate, Cycle, Error, Row};
+use super::{
+    exchange, prepare, query_log::Trace, query_request, synchronized, terminate, Cycle, Error,
+    QueryKind, Row,
+};
 
 const BEGIN: Cycle = Cycle {
     success: b'T',
@@ -74,6 +77,7 @@ pub struct Transaction {
     stream: Option<TcpStream>,
     state: State,
     depth: u16,
+    trace: Trace,
 }
 
 pub(super) fn read_only<T>(
@@ -96,7 +100,11 @@ pub(super) fn select(
 }
 
 impl Transaction {
-    pub(super) fn begin(mut stream: TcpStream, level: Option<Isolation>) -> Result<Self, Error> {
+    pub(super) fn begin(
+        mut stream: TcpStream,
+        level: Option<Isolation>,
+        trace: Trace,
+    ) -> Result<Self, Error> {
         control(
             &mut stream,
             level.map_or("BEGIN", Isolation::begin_sql),
@@ -106,6 +114,7 @@ impl Transaction {
             stream: Some(stream),
             state: State::Active,
             depth: 0,
+            trace,
         })
     }
 
@@ -116,7 +125,11 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let request = prepare(&lock_timeout_sql(timeout)?, &[])?;
-        self.run_with(&request, 0, |reply| check_set(&reply.tag))
+        let timer = self.trace.start(QueryKind::SetLockTimeout);
+        timer.finish(
+            self.run_with(&request, 0, |reply| check_set(&reply.tag)),
+            |_| None,
+        )
     }
 
     /// Send one statement and return at most one row.
@@ -143,7 +156,9 @@ impl Transaction {
             return Err(Error::InvalidInput);
         }
         let request = query_request(sql, params, max_rows)?;
-        self.run(&request, max_rows)
+        self.trace
+            .start(QueryKind::Statement)
+            .rows(self.run(&request, max_rows))
     }
 
     /// Execute one trusted, static CREATE statement inside this transaction.
@@ -157,8 +172,8 @@ impl Transaction {
             return Err(Error::InvalidInput);
         }
         let request = query_request(sql, &[], 0)?;
-        self.run(&request, 0)?;
-        Ok(())
+        let timer = self.trace.start(QueryKind::Create);
+        timer.finish(self.run(&request, 0).map(|_| ()), |_| None)
     }
 
     /// Run a trusted renderer's SELECT on this session. The transaction can
@@ -173,7 +188,9 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let request = super::select_request(sql, params, max_rows)?;
-        self.run(&request, max_rows)
+        self.trace
+            .start(QueryKind::Select)
+            .rows(self.run(&request, max_rows))
     }
 
     /// PostgreSQL 16+ generic plan for a trusted generated SELECT. Only
@@ -183,7 +200,11 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let request = super::plan_request(sql)?;
-        self.on_connection(|stream| super::explain(stream, &request))
+        let timer = self.trace.start(QueryKind::Explain);
+        timer.finish(
+            self.on_connection(|stream| super::explain(stream, &request)),
+            |_| None,
+        )
     }
 
     /// Visit rows of one trusted generated SELECT on this transaction.
@@ -194,13 +215,21 @@ impl Transaction {
         sql: &str,
         params: &[&[u8]],
         size: usize,
-        visit: impl FnMut(Row) -> ControlFlow<B>,
+        mut visit: impl FnMut(Row) -> ControlFlow<B>,
     ) -> Result<ControlFlow<B>, Error> {
         if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
         let cursor = Cursor::new(sql, params, size)?;
-        self.on_connection(|stream| cursor.read(stream, visit))
+        let timer = self.trace.start(QueryKind::Stream);
+        let mut visited = 0u64;
+        let result = self.on_connection(|stream| {
+            cursor.read(stream, |row| {
+                visited += 1;
+                visit(row)
+            })
+        });
+        timer.finish(result, |_| Some(visited))
     }
 
     /// Execute one trusted generated insert, scoped update or scoped delete with RETURNING.
@@ -228,10 +257,10 @@ impl Transaction {
         if remaining > super::MAX_ROWS {
             return Err(Error::InvalidInput);
         }
-        let prefix = write_command(sql, true)?;
-        self.run_with(&super::prepare_nullable(sql, params)?, remaining, |reply| {
-            returned(reply, prefix)
-        })
+        let (kind, prefix) = write_command(sql, true)?;
+        let request = super::prepare_nullable(sql, params)?;
+        let timer = self.trace.start(kind);
+        timer.rows(self.run_with(&request, remaining, |reply| returned(reply, prefix)))
     }
 
     /// Execute a trusted generated write without RETURNING. Only report the
@@ -240,10 +269,11 @@ impl Transaction {
         if self.state != State::Active {
             return Err(Error::TransactionAborted);
         }
-        let prefix = write_command(sql, false)?;
-        self.run_with(&super::prepare_nullable(sql, params)?, 0, |reply| {
-            affected(&reply.tag, prefix)
-        })
+        let (kind, prefix) = write_command(sql, false)?;
+        let request = super::prepare_nullable(sql, params)?;
+        let timer = self.trace.start(kind);
+        let result = self.run_with(&request, 0, |reply| affected(&reply.tag, prefix));
+        timer.finish(result, |count| Some(*count))
     }
 
     /// Like query_many, with None for SQL NULL.
@@ -259,7 +289,10 @@ impl Transaction {
         if !is_data_statement(sql) || max_rows > super::MAX_ROWS {
             return Err(Error::InvalidInput);
         }
-        self.run(&super::prepare_nullable(sql, params)?, max_rows)
+        let request = super::prepare_nullable(sql, params)?;
+        self.trace
+            .start(QueryKind::Statement)
+            .rows(self.run(&request, max_rows))
     }
 
     fn run(&mut self, request: &[u8], max_rows: usize) -> Result<Vec<Row>, Error> {
@@ -311,7 +344,7 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let depth = self.depth.checked_add(1).ok_or(Error::InvalidInput)?;
-        self.mark_control("SAVEPOINT pack_scope", SAVEPOINT)?;
+        self.mark_control(QueryKind::Savepoint, "SAVEPOINT pack_scope", SAVEPOINT)?;
         self.depth = depth;
         Ok(())
     }
@@ -325,7 +358,11 @@ impl Transaction {
         if self.depth == 0 {
             return Err(Error::InvalidInput);
         }
-        self.mark_control("ROLLBACK TO SAVEPOINT pack_scope", ROLLBACK_TO)
+        self.mark_control(
+            QueryKind::RollbackTo,
+            "ROLLBACK TO SAVEPOINT pack_scope",
+            ROLLBACK_TO,
+        )
     }
 
     /// Retain pending changes and expose the next older mark.
@@ -336,16 +373,22 @@ impl Transaction {
         if self.depth == 0 {
             return Err(Error::InvalidInput);
         }
-        self.mark_control("RELEASE SAVEPOINT pack_scope", RELEASE)?;
+        self.mark_control(QueryKind::Release, "RELEASE SAVEPOINT pack_scope", RELEASE)?;
         self.depth -= 1;
         Ok(())
     }
 
-    fn mark_control(&mut self, sql: &'static str, cycle: Cycle) -> Result<(), Error> {
+    fn mark_control(
+        &mut self,
+        kind: QueryKind,
+        sql: &'static str,
+        cycle: Cycle,
+    ) -> Result<(), Error> {
         // A control failure leaves the stack uncertain. Never resume a parent.
         self.require_rollback();
         let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
-        let result = control(&mut stream, sql, cycle);
+        let timer = self.trace.start(kind);
+        let result = timer.finish(control(&mut stream, sql, cycle), |_| None);
         if synchronized(&result) {
             self.stream = Some(stream);
         }
@@ -364,7 +407,10 @@ impl Transaction {
             command: Some(b"SET CONSTRAINTS\0"),
             ..QUERY
         };
-        self.on_connection(|stream| control(stream, "SET CONSTRAINTS ALL IMMEDIATE", cycle))
+        let timer = self.trace.start(QueryKind::CheckConstraints);
+        let result =
+            self.on_connection(|stream| control(stream, "SET CONSTRAINTS ALL IMMEDIATE", cycle));
+        timer.finish(result, |_| None)
     }
 
     /// Commit once. If the reply cannot confirm the outcome, return
@@ -374,21 +420,23 @@ impl Transaction {
             return Err(Error::TransactionAborted);
         }
         let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let timer = self.trace.start(QueryKind::Commit);
         let result = commit_once(&mut stream);
         if synchronized(&result) {
             terminate(&mut stream);
         }
-        result
+        timer.finish(result, |_| None)
     }
 
     /// Roll back the open transaction and close its connection.
     pub fn rollback(mut self) -> Result<(), Error> {
         let mut stream = self.stream.take().ok_or(Error::TransactionAborted)?;
+        let timer = self.trace.start(QueryKind::Rollback);
         let result = control(&mut stream, "ROLLBACK", ROLLBACK);
         if synchronized(&result) {
             terminate(&mut stream);
         }
-        result
+        timer.finish(result, |_| None)
     }
 }
 
@@ -447,16 +495,16 @@ impl Cursor {
 }
 
 // These guards check the trusted renderer's shape, never arbitrary user SQL.
-fn write_command(sql: &str, returning: bool) -> Result<&'static [u8], Error> {
+fn write_command(sql: &str, returning: bool) -> Result<(QueryKind, &'static [u8]), Error> {
     if sql.contains(';') || sql.contains(" RETURNING ") != returning {
         return Err(Error::InvalidInput);
     }
     if sql.starts_with("INSERT INTO ") {
-        Ok(b"INSERT 0 ")
+        Ok((QueryKind::Insert, b"INSERT 0 "))
     } else if sql.starts_with("UPDATE ") && sql.contains(" WHERE ") {
-        Ok(b"UPDATE ")
+        Ok((QueryKind::Update, b"UPDATE "))
     } else if sql.starts_with("DELETE FROM ") && sql.contains(" WHERE ") {
-        Ok(b"DELETE ")
+        Ok((QueryKind::Delete, b"DELETE "))
     } else {
         Err(Error::InvalidInput)
     }
@@ -823,6 +871,7 @@ mod tests {
             stream: None,
             state: State::Active,
             depth: 0,
+            trace: Trace::default(),
         };
         assert_eq!(tx.release_savepoint(), Err(Error::InvalidInput));
         assert_eq!(tx.rollback_to_savepoint(), Err(Error::InvalidInput));
@@ -844,6 +893,7 @@ mod tests {
             stream: None,
             state: State::Active,
             depth: 0,
+            trace: Trace::default(),
         };
         for sql in [
             "DELETE FROM items RETURNING id",
@@ -879,6 +929,7 @@ mod tests {
             stream: None,
             state: State::Active,
             depth: 0,
+            trace: Trace::default(),
         };
         let sql = "DELETE FROM items WHERE id = $1 RETURNING id";
         assert_eq!(
@@ -894,7 +945,7 @@ mod tests {
 
     #[test]
     fn bulk_counts_require_an_exact_tag_and_canonical_count() {
-        let insert = write_command("INSERT INTO t (id) VALUES ($1)", false).unwrap();
+        let (_, insert) = write_command("INSERT INTO t (id) VALUES ($1)", false).unwrap();
         assert_eq!(affected(b"INSERT 0 0\0", insert), Ok(0));
         assert_eq!(affected(b"INSERT 0 16\0", insert), Ok(16));
         for tag in [
@@ -909,8 +960,8 @@ mod tests {
         ] {
             assert_eq!(affected(tag, insert), Err(Error::Protocol));
         }
-        let update = write_command("UPDATE t SET x = $1 WHERE y = $2", false).unwrap();
-        let delete = write_command("DELETE FROM t WHERE id = $1", false).unwrap();
+        let (_, update) = write_command("UPDATE t SET x = $1 WHERE y = $2", false).unwrap();
+        let (_, delete) = write_command("DELETE FROM t WHERE id = $1", false).unwrap();
         assert_eq!(affected(b"UPDATE 4294967296\0", update), Ok(4294967296));
         assert_eq!(affected(b"DELETE 77\0", delete), Ok(77));
         for sql in [

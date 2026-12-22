@@ -15,6 +15,8 @@ A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loop
 
 For PostgreSQL 16+ generic plans, `LocalRepo::explain` and `Transaction::explain` accept a trusted generated SELECT with placeholders. A dedicated [simple Query message](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-SIMPLE-QUERY) sends a fixed EXPLAIN prefix and the statement shape. Never interpolate request data. This low-level interface returns raw JSON which can include expressions from the schema. Use the [typed plan API](../../../docs/database.md#inspecting-a-query-plan) to retain only operations, catalog names and numeric estimates.
 
+Use `LocalRepo::with_query_log(&log)` to [record driver operations](../../../docs/database.md#counting-and-timing-queries). The returned client and its transactions share the supplied bounded `QueryLog`. The original client is unchanged. Static statements produce one `Statement` event with the returned row count, even when the SQL changes data. Generated writes use `Insert`, `Update` or `Delete`.
+
 ## Transactions
 
 Use `LocalRepo::begin` to obtain a dedicated `Transaction` with the server default or `LocalRepo::begin_at` to set [transaction isolation](../../../docs/database.md#transaction-isolation) in the opening statement. Its `query_one` and `query_many` methods accept static statements starting with SELECT, INSERT, UPDATE, DELETE or WITH, following optional ASCII whitespace. The same session processes each statement in order. To end the transaction, consume it with `commit` or `rollback`.

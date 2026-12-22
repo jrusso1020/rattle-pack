@@ -19,7 +19,10 @@ use pack_model::{
     BulkSession, BulkStatement, ConstraintKind, Dialect, PageLimit, RawRow, RawRows,
     ReturningSession, WriteSession, WriteStatement,
 };
-pub use pack_pg_wire::{Constraint, Error, Isolation, Violation};
+pub use pack_pg_wire::{
+    Constraint, Error, Isolation, QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome,
+    Violation,
+};
 use pack_pg_wire::{LocalRepo, Transaction};
 
 /// Private IPv4 loopback, trust authentication only. No connections are pooled.
@@ -28,6 +31,12 @@ pub struct Postgres<'a>(LocalRepo<'a>);
 impl<'a> Postgres<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
         Ok(Self(LocalRepo::new(port, database, user)?))
+    }
+
+    /// Return a client that records bounded diagnostics for new calls and
+    /// transactions. The original client keeps its current settings.
+    pub fn with_query_log(&self, log: &QueryLog) -> Self {
+        Self(self.0.with_query_log(log))
     }
 }
 

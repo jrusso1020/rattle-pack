@@ -101,6 +101,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) and [nullable and text keys](../../docs/database.md#nullable-and-text-cursors) |
+| Count and time calls without SQL or values | `Postgres::with_query_log`, `postgres::QueryLog` | [Query events](../../docs/database.md#counting-and-timing-queries) |
 | Inspect a plan without running the read | `db.explain`, `tx.explain`, `QueryPlan` | [PostgreSQL 16+ plans](../../docs/database.md#inspecting-a-query-plan) |
 | Stream a filtered result inside a transaction | `StreamingSession`, `stream_all`, `stream_fields` | [Streaming](../../docs/database.md#streaming-inside-a-transaction) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |

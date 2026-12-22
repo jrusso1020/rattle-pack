@@ -1,14 +1,14 @@
 //! A consumer of the public database API. Use a fresh disposable database.
 use pack_db::migration::MigrationError;
 use pack_db::postgres::catalog::{ConstraintType, Generation};
-use pack_db::postgres::Error;
+use pack_db::postgres::{Error, QueryKind, QueryLog};
 use pack_db::schema::{
     BigInt, Change, Column, ForeignKey, Kind, Table, Text as SqlText, Uuid as SqlUuid,
 };
 use pack_db::{
     associations, model, Binary, BuildError, Database, Id, LikePattern, Migration, Order,
-    PageLimit, Postgres, PostgresSchema, ReadQuery, Session, Text, Timestamp, TransactionError,
-    Uuid, WriteError, WriteSession,
+    PageLimit, Postgres, PostgresSchema, Session, Text, Timestamp, TransactionError, Uuid,
+    WriteError, WriteSession,
 };
 
 model! {
@@ -283,16 +283,9 @@ fn exercise_copies(db: &Postgres<'_>, first: &Edition, second: &Edition) -> Resu
         Order::Asc,
     )?;
     // Reuse the edition for every matching copy, even with a nullable key.
-    let mut tx = db.begin().unwrap();
-    let mut statements = 0;
-    let pages = ranked
-        .with_inverse()
-        .run(tx.dialect(), |sql, params, cap| {
-            statements += 1;
-            tx.select(sql, params, cap)
-        })
-        .unwrap();
-    assert_eq!(statements, 2);
+    let log = QueryLog::new(4).unwrap();
+    let mut tx = db.with_query_log(&log).begin().unwrap();
+    let pages = tx.all(ranked.with_inverse()).unwrap();
     assert_eq!(pages.len(), 2);
     for page in pages {
         assert_eq!(page.children.len(), usize::from(page.record.id == first.id));
@@ -302,6 +295,20 @@ fn exercise_copies(db: &Postgres<'_>, first: &Edition, second: &Edition) -> Resu
         }
     }
     tx.rollback().unwrap();
+    let batch = log.drain();
+    assert_eq!(batch.dropped, 0);
+    let kinds: Vec<_> = batch.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            QueryKind::Begin,
+            QueryKind::Select,
+            QueryKind::Select,
+            QueryKind::Rollback
+        ]
+    );
+    assert_eq!(batch.events[1].rows, Some(2));
+    assert_eq!(batch.events[2].rows, Some(1));
     println!("Loaded editions and copies with shared owners in two SELECTs.");
     let joined = db
         .all(Cover::select(limit)?.inner_join(Cover::owner()?)?)

@@ -4,6 +4,9 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod query_log;
+pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
+
 mod transaction;
 
 pub use transaction::{Isolation, Transaction};
@@ -87,6 +90,7 @@ pub struct LocalRepo<'a> {
     port: u16,
     database: &'a str,
     user: &'a str,
+    trace: query_log::Trace,
 }
 
 impl<'a> LocalRepo<'a> {
@@ -98,7 +102,16 @@ impl<'a> LocalRepo<'a> {
             port,
             database,
             user,
+            trace: query_log::Trace::default(),
         })
+    }
+
+    /// Return a new client with the same settings, recording to this log.
+    pub fn with_query_log(&self, log: &QueryLog) -> Self {
+        Self {
+            trace: query_log::Trace::new(log),
+            ..*self
+        }
     }
 
     /// Use a fixed SQL statement with $1, $2, ... placeholders. Parameters
@@ -138,35 +151,54 @@ impl<'a> LocalRepo<'a> {
     /// Never supply request text as SQL. The prefix check only catches mistakes.
     pub fn select(&self, sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<Row>, Error> {
         let request = select_request(sql, params, max_rows)?;
-        transaction::read_only(self.connect()?, |stream| {
-            transaction::select(stream, &request, max_rows)
-        })
+        let timer = self.trace.start(QueryKind::Select);
+        timer.rows(self.connect().and_then(|stream| {
+            transaction::read_only(stream, |stream| {
+                transaction::select(stream, &request, max_rows)
+            })
+        }))
     }
 
     /// PostgreSQL 16+ generic plan for a trusted generated SELECT with placeholders.
     /// No parameter values are sent. Raw JSON may contain catalog expressions.
     pub fn explain(&self, sql: &str) -> Result<Vec<u8>, Error> {
         let request = plan_request(sql)?;
-        transaction::read_only(self.connect()?, |stream| explain(stream, &request))
+        let timer = self.trace.start(QueryKind::Explain);
+        let result = self
+            .connect()
+            .and_then(|stream| transaction::read_only(stream, |stream| explain(stream, &request)));
+        timer.finish(result, |_| None)
     }
 
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
-        let mut stream = self.connect()?;
-        let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
-        if synchronized(&result) {
-            terminate(&mut stream);
-        }
-        result
+        let timer = self.trace.start(QueryKind::Statement);
+        timer.rows(self.connect().and_then(|mut stream| {
+            let result =
+                exchange(&mut stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
+            if synchronized(&result) {
+                terminate(&mut stream);
+            }
+            result
+        }))
     }
 
     /// Open a private session and begin one explicit transaction.
     pub fn begin(&self) -> Result<Transaction, Error> {
-        Transaction::begin(self.connect()?, None)
+        self.begin_transaction(None)
     }
 
     /// Start a private transaction with an explicit isolation level.
     pub fn begin_at(&self, level: Isolation) -> Result<Transaction, Error> {
-        Transaction::begin(self.connect()?, Some(level))
+        self.begin_transaction(Some(level))
+    }
+
+    fn begin_transaction(&self, level: Option<Isolation>) -> Result<Transaction, Error> {
+        let trace = self.trace.transaction();
+        let timer = trace.start(QueryKind::Begin);
+        let result = self
+            .connect()
+            .and_then(|stream| Transaction::begin(stream, level, trace));
+        timer.finish(result, |_| None)
     }
 
     fn connect(&self) -> Result<TcpStream, Error> {
