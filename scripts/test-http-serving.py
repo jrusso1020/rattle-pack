@@ -44,8 +44,8 @@ def response(reader, status, expected, head=False, close=False, content_type=Non
 
 
 @contextmanager
-def service(binary, budget=False):
-    process = subprocess.Popen([binary] + (["budget"] if budget else []),
+def service(binary, mode=None):
+    process = subprocess.Popen([binary] + ([mode] if mode else []),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert select.select([process.stdout], [], [], 30)[0], "startup timed out"
@@ -103,12 +103,18 @@ def check(binary):
         with socket.socket() as sock:
             sock.settimeout(1)
             assert sock.connect_ex(address) != 0, "listener remained open after shutdown"
-    with service(binary, budget=True) as (process, address):
+    with service(binary, "budget") as (process, address):
         with connect(address) as (sock, reader):
             sock.sendall(request(b"GET", b"/hello", close=True))
             response(reader, 200, b"hello", close=True)
             assert reader.read(1) == b""
         stopped(process, "Stopped ConnectionBudget connections=1 requests=1")
+    # The 3s client watchdog is below the server's 10s per-operation timeout.
+    with service(binary, "deadline") as (process, address):
+        with connect(address) as (_, reader):
+            assert reader.read(1) == b"", "expected EOF without a timeout response"
+        stopped(process, "Request timed out")
+    print("Idle request deadline closed the connection.")
     print("Loopback serving passed: start/stop, GET/HEAD, pipelines, body/head/request/connection limits.")
 
 
