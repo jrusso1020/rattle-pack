@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${RATTLE:?Set RATTLE to the inner rattle folder of a built upstream checkout}"
 root=$(cd "$RATTLE" && pwd)
 bazel=${BAZEL:-bazel}
-flags=("--override_module=rattle=$root" --jobs=2 --sandbox_default_allow_network=false)
+flags=("--disk_cache=$RUNNER_TEMP/${CACHE:-cache}" --nocache_test_results "--override_module=rattle=$root" --jobs=2 --sandbox_default_allow_network=false)
 case "${CHECKED:-off}" in
   take) flags+=(--define checked=take) ;;
   off) ;;
@@ -17,12 +17,12 @@ case "${1:-all}" in
 esac
 
 if [[ $scope != consumers ]]; then
-  "$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
-  "$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
+  "$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
+  "$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
   python3 scripts/test-http-serving.py bazel-bin/crates/http_server/server_loopback
   python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
-  "$bazel" run "${flags[@]}" //examples/stream-lab:demo
-  "$bazel" run "${flags[@]}" //contracts:accounting
+  "$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" run "${flags[@]}" //examples/stream-lab:demo
+  "$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" run "${flags[@]}" //contracts:accounting
 fi
 if [[ $scope == packages ]]; then exit 0; fi
 
@@ -50,7 +50,7 @@ rattle_binary(
     ],
 )
 BUILD
-"$bazel" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:sample
+"$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:sample
 
 # The database guide must compile from a separate module with no direct
 # dependency on either of the lower-level crates.
@@ -67,11 +67,11 @@ rattle_binary(
     ],
 )
 BUILD
-"$bazel" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:database
+"$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" run "${flags[@]}" "--override_module=rattle_pack=$pack" //:database
 
 # Native quickstart as a fresh consumer of the public library interfaces.
 cp "$pack/examples/http-server/src/main.rs" "$client/src/main.rs"
 cp "$pack/examples/http-server/consumer.MODULE.bazel" "$client/MODULE.bazel"
 cp "$pack/examples/http-server/consumer.BUILD.bazel" "$client/BUILD.bazel"
-"$bazel" build "${flags[@]}" "--override_module=rattle_pack=$pack" //:quickstart
+"$bazel" "--output_user_root=$RUNNER_TEMP/root-${CACHE:-cache}" build "${flags[@]}" "--override_module=rattle_pack=$pack" //:quickstart
 python3 "$pack/scripts/test-http-quickstart.py" "$client/bazel-bin/quickstart" --mounted

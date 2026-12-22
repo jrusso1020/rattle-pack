@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   compatibility:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -26,6 +27,7 @@ jobs:
       - run: scripts/check
 
   rattle:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -64,6 +66,7 @@ jobs:
           grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
 
   postgres:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -81,7 +84,7 @@ jobs:
 
   packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 95
     env:
       BAZEL_SCOPE: packages
     steps: &bazel-steps
@@ -106,12 +109,23 @@ jobs:
           tar -xzf rattle-x86_64-linux/checked.tar.gz -C upstream/rattle/build
           rm tools.zst rattle-x86_64-linux/checked.tar.gz
       - name: Prove and exercise Bazel targets
-        run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
+        run: |
+          export RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take
+          time scripts/bazel-check "$BAZEL_SCOPE"
+          du -sh "$RUNNER_TEMP/cache"/*
+          time tar -C "$RUNNER_TEMP/cache" -cf - . | zstd -T2 -3 > "$RUNNER_TEMP/seed.tar.zst"
+          du -h "$RUNNER_TEMP/seed.tar.zst"
+          mkdir "$RUNNER_TEMP/warm"
+          tar -C "$RUNNER_TEMP/warm" --zstd -xf "$RUNNER_TEMP/seed.tar.zst"
+      - name: Fresh output root and warm disk cache
+        run: |
+          export RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take
+          time CACHE=warm scripts/bazel-check "$BAZEL_SCOPE"
       - *pressure
 
   consumers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 95
     env:
       BAZEL_SCOPE: consumers
     steps: *bazel-steps
