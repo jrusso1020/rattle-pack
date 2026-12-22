@@ -88,6 +88,30 @@ Like [Ecto composite keys](https://ecto.hexdocs.pm/Ecto.Schema.html#module-prima
 - Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and [`Change::AddForeignKey`](#adding-a-foreign-key-to-existing-rows) for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
 - Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
 
+### Looking up one parent
+
+Use `optional` when a second match would be an error. Like [Ecto.Repo.one](https://hexdocs.pm/ecto/Ecto.Repo.html#c:one/2), it returns an empty result for a missing record. [Active Record's sole](https://api.rubyonrails.org/classes/ActiveRecord/FinderMethods.html#method-i-sole) also rejects duplicates but raises on a missing record.
+
+```rust
+pub fn one_shelf<D: pack_db::Database>(db: &D, library_id: pack_db::Id, number: pack_db::Id)
+    -> Result<Option<pack_db::WithChildren<library::Shelf, library::Volume>>, pack_db::FetchError<D::Error>>
+{
+    use library::{Shelf, Volume};
+    use pack_db::{Order, PageLimit};
+
+    let shelf = Shelf::identity()?.select((library_id, number))?;
+    let mut volumes = Volume::select(PageLimit::new(4).unwrap())?;
+    volumes.order_by(&Volume::number()?, Order::Asc)?;
+    db.optional(shelf.preload(Shelf::volumes()?, volumes))
+}
+```
+
+A missing shelf returns `Ok(None)`. An empty shelf returns `Ok(Some(...))` with an empty `children` list. The lookup requests up to two parents even on a one-row page. Two matches give `FetchError::TooManyRows`. Only a single match triggers the child queries, which keep their own limits. Use `session.optional` in a repeatable-read transaction when every statement must see the same snapshot.
+
+For joins, each result row counts. [Notes](../examples/notes/src/model.rs) compares two revisions with projected left joins and [Dispatch](../examples/dispatch/src/store.rs) loads an event with its ticket and project. Use a preload when one parent may have many matching children.
+
+Existing `db.optional::<Shelf>(query)` calls still work. Drivers that override `Database::optional` must accept `impl OptionalQuery<Output = M>` or use the default implementation.
+
 ### Reading composite associations
 
 To show the two highest-numbered volumes on each shelf, filter the shelf query to an authorized library. The second query partitions by both library and shelf number. Empty shelves stay in the result.

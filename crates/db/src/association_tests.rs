@@ -2242,3 +2242,60 @@ mod wide {
         Ok(())
     }
 }
+
+#[test]
+fn optional_preload_checks_uniqueness_before_loading_children() -> Result<(), BuildError> {
+    use crate::{Dialect, FetchError, OptionalQuery};
+    for count in 0..=2 {
+        let query = Member::select(one())?
+            .preload(Member::books()?, Book::select(PageLimit::new(5).unwrap())?);
+        let mut calls = 0;
+        let result = query.run_optional(Dialect::Postgres, |_, params, max| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(max, 2);
+                assert_eq!(params, [b"2"]);
+                Ok::<_, ()>(
+                    (1..=count)
+                        .map(|n| vec![Some(n.to_string().into_bytes())])
+                        .collect(),
+                )
+            } else {
+                assert_eq!(max, 5);
+                Ok(vec![vec![Some(b"1".to_vec())]; 2])
+            }
+        });
+        assert_eq!(calls, if count == 1 { 2 } else { 1 });
+        match count {
+            0 => assert!(result.unwrap().is_none()),
+            1 => assert_eq!(result.unwrap().unwrap().children.len(), 2),
+            _ => assert!(matches!(
+                result,
+                Err(FetchError::TooManyRows {
+                    limit: 1,
+                    actual: 2
+                })
+            )),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_join_counts_rows_even_when_the_owner_is_the_same() -> Result<(), BuildError> {
+    use crate::{Dialect, FetchError, OptionalQuery};
+    let query = Member::select(one())?.inner_join(Member::books()?)?;
+    let result = query.run_optional(Dialect::Postgres, |_, params, max| {
+        assert_eq!(max, 2);
+        assert_eq!(params, [b"2"]);
+        Ok::<_, ()>(vec![vec![Some(b"1".to_vec()), Some(b"1".to_vec())]; 2])
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: 2
+        })
+    ));
+    Ok(())
+}

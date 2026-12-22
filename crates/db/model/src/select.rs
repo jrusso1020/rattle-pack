@@ -30,6 +30,43 @@ pub trait ReadQuery: sealed::Sealed {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>;
 }
 
+/// A selection that can check for a second match before loading associations.
+pub trait OptionalQuery: ReadQuery {
+    #[doc(hidden)]
+    fn run_optional<E, F>(
+        self,
+        dialect: Dialect,
+        execute: F,
+    ) -> Result<Option<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>;
+}
+
+// Only record reads and ordinary joins can change the result limit this way.
+pub trait LookupLimit {
+    fn lookup_limit(&mut self, limit: PageLimit);
+}
+
+impl<M: Model> LookupLimit for Select<M> {
+    fn lookup_limit(&mut self, limit: PageLimit) {
+        self.with_limit(limit);
+    }
+}
+
+impl<Q: SingleQuery + LookupLimit> OptionalQuery for Q {
+    fn run_optional<E, F>(
+        mut self,
+        dialect: Dialect,
+        execute: F,
+    ) -> Result<Option<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.lookup_limit(PageLimit::new(2).unwrap());
+        super::database::unique(self.run(dialect, execute)?)
+    }
+}
+
 /// A sealed read that renders exactly one SELECT without loading other rows.
 /// Multi-statement preloads deliberately do not implement this trait.
 pub trait SingleQuery: ReadQuery {}

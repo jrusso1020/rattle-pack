@@ -5,8 +5,8 @@ use super::super::{
     KeyedBelongsTo, KeyedHasMany, PageLimit,
 };
 use super::{
-    fetch_rows, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model, Order,
-    RawRows, ReadQuery, Select,
+    fetch_rows, sealed, verified, BuildError, Column, Dialect, FetchError, Id, Model,
+    OptionalQuery, Order, RawRows, ReadQuery, Select,
 };
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ pub struct WithParent<M, P> {
     pub parent: P,
 }
 
-/// Built by Select::preload. Run with Database::all or Session::all.
+/// Built by Select::preload. Run with all or optional on a database or session.
 #[must_use]
 pub struct Preload<M: Model, Path> {
     query: Select<M>,
@@ -648,6 +648,26 @@ where
             .into_iter()
             .map(|i| K::Last::resolve(i, &shared))
             .collect())
+    }
+}
+
+impl<M: Model, N: Attach<M>> OptionalQuery for Preload<M, N> {
+    fn run_optional<E, F>(
+        self,
+        dialect: Dialect,
+        mut execute: F,
+    ) -> Result<Option<Self::Output>, FetchError<E>>
+    where
+        F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let Some(record) = self.query.run_optional(dialect, &mut execute)? else {
+            return Ok(None);
+        };
+        // Attach preserves the number and order of parent records.
+        Ok(self
+            .path
+            .attach(vec![record], 1, dialect, &mut execute)?
+            .pop())
     }
 }
 

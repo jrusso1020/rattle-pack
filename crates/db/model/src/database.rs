@@ -16,8 +16,8 @@ use super::write::{
 use super::{
     Aggregates, AssociationKey, BatchCursor, BelongsTo, CursorKey, Dialect, Entity, FetchError,
     Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, KeyedBelongsTo, KeyedHasMany,
-    Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError, Projection, Query,
-    RawRow, RawRows, ReadQuery, Select, Through,
+    Loaded, LoadedParents, LoadedThrough, Model, OptionalQuery, PageLimit, Pluck, PreloadError,
+    Projection, Query, RawRow, RawRows, ReadQuery, Select, Through,
 };
 use std::ops::ControlFlow;
 
@@ -55,7 +55,7 @@ batch_load!(BelongsTo<S, T, K>, LoadedParents<T, K::Link>, Model, K: ForeignKey)
 batch_load!(KeyedHasMany<S, T, K>, ChildGroups<T, K::Value>, Entity, K: TupleKey<S, T>);
 batch_load!(KeyedBelongsTo<S, T, K>, LoadedParents<T, <K::Last as ForeignKey>::Link>, Entity, K: TupleKey<T, S>);
 
-fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
+pub(super) fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
     if rows.len() > 1 {
         return Err(FetchError::TooManyRows {
             limit: 1,
@@ -72,6 +72,12 @@ macro_rules! read_methods {
         /// Read records in the requested order and page.
         fn all<Q: ReadQuery>(&$($access)? self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
             query.run(self.dialect(), |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Read zero or one record, checking for a second match even on a one-row page.
+        /// Preloads check parents before loading children. Joins count matching rows.
+        fn optional<M>(&$($access)? self, query: impl OptionalQuery<Output = M>) -> Result<Option<M>, FetchError<Self::Error>> {
+            query.run_optional(self.dialect(), |sql, params, max| self.select(sql, params, max))
         }
 
         /// Read one field or a tuple of fields per row, preserving the page and order.
@@ -501,16 +507,6 @@ pub trait Database {
     }
 
     read_methods!();
-
-    /// Look up a unique record. Fetch up to two matches regardless of the
-    /// original page size so a duplicate result cannot silently pass.
-    fn optional<M: Model>(
-        &self,
-        mut query: Select<M>,
-    ) -> Result<Option<M>, FetchError<Self::Error>> {
-        query.with_limit(PageLimit::new(2).unwrap());
-        unique(self.all(query)?)
-    }
 
     /// Fetch at most one matching child and reject duplicate matches.
     fn child<P: Model, C: Model, K: ForeignKey>(

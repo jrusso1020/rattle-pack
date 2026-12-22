@@ -69,9 +69,10 @@ pub use select::{
     Correlation, Cte, CtePage, CursorKey, Dialect, Entity, FieldPage, Fields, FrameBound,
     FrameExclusion, FrameMode, GroupBy, GroupedRows, Having, Inner, Inverse, Join, JoinPath,
     JoinedFields, JoinedPage, JoinedPageFields, Left, LikePattern, Navigation, OptionalColumn,
-    Order, Over, PathFields, Pluck, Predicate, Preload, PreloadMany, Projected, Projection,
-    RangeInterval, Ranking, ReadQuery, Recursive, Select, SetPair, Siblings, SingleQuery, Subquery,
-    Table, Window, WindowQuery, WithChild, WithChildren, WithParent, WithRelations,
+    OptionalQuery, Order, Over, PathFields, Pluck, Predicate, Preload, PreloadMany, Projected,
+    Projection, RangeInterval, Ranking, ReadQuery, Recursive, Select, SetPair, Siblings,
+    SingleQuery, Subquery, Table, Window, WindowQuery, WithChild, WithChildren, WithParent,
+    WithRelations,
 };
 
 use std::marker::PhantomData;

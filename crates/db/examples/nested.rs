@@ -4,9 +4,10 @@ use pack_db::schema::{
 };
 use pack_db::{
     associations, cast, model, BuildError, ChildChange, CompositeNestedChangeset, ConstraintKind,
-    Database, FieldCode, FieldError, Id, Migration, NestedCast, NestedChangeset, NestedError,
-    NestedResult, NestedWriteError, Order, PageLimit, Postgres, PostgresSchema, Text,
-    TransactionError, Uuid, WithChildren, WriteError, WriteSession,
+    Database, FieldCode, FieldError, Id, Isolation, Migration, NestedCast, NestedChangeset,
+    NestedError, NestedResult, NestedWriteError, Order, PageLimit, Postgres, PostgresSchema,
+    Session, Text, TransactionError, TransactionIsolation, Uuid, WithChildren, WriteError,
+    WriteSession,
 };
 
 model! {
@@ -871,23 +872,20 @@ fn recordings(db: &Postgres<'_>) -> Result<(), BuildError> {
 
     // Move only the last component after preloading. The stale unlink must
     // roll back the earlier title change and the parent rename.
-    let loaded = db
-        .all(
-            Take::identity()?
-                .select(key)?
-                .preload(Take::recordings()?, Recording::select(page)?),
-        )
-        .unwrap();
-    let [snapshot] = loaded.as_slice() else {
-        panic!("expected exactly one take");
-    };
+    let query = Take::identity()?
+        .select(key)?
+        .preload(Take::recordings()?, Recording::select(page)?);
+    let snapshot = db
+        .transaction_at(Isolation::RepeatableRead, |tx| tx.optional(query))
+        .unwrap()
+        .expect("expected exactly one take");
     let moved = Recording::update(Recording::id()?, &first.children[2].id)?
         .set(Recording::take()?, &one)?;
     db.update(moved).unwrap().unwrap();
     let stale = save_recordings(
         db,
         key,
-        Some(snapshot),
+        Some(&snapshot),
         "Stale",
         &[
             vec![("id", &vocal), ("title", "Discard")],

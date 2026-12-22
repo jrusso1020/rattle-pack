@@ -394,9 +394,11 @@ pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<
     let mut tickets = events.inner_join(Activity::parent()?)?;
     tickets.on(Ticket::project()?.eq(&project))?;
     let query = tickets.inner_join(Ticket::owner()?)?;
-    let mut rows = repo.all(query).map_err(|_| Problem::Storage)?;
-    let ((event, ticket), owner) = rows.pop().ok_or(Problem::Missing)?;
-    if !rows.is_empty() || owner.id != project || ticket.id != id || event.version != version {
+    let ((event, ticket), owner) = repo
+        .optional(query)
+        .map_err(|_| Problem::Storage)?
+        .ok_or(Problem::Missing)?;
+    if owner.id != project || ticket.id != id || event.version != version {
         return Err(Problem::Storage);
     }
     Ok(EventDetails {

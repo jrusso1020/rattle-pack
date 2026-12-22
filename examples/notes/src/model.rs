@@ -268,11 +268,11 @@ impl Note {
         both.on(Revision::version()?.eq(&to))?;
         let fields = || Ok::<_, BuildError>((Revision::version()?, Revision::body()?));
         let query = both.select((Self::id()?, fields()?), fields()?)?;
-        let mut rows = db.all(query).map_err(|_| StorageError::Failure)?;
-        let Some(((note, old), new)) = rows.pop() else {
+        let Some(((note, old), new)) = db.optional(query).map_err(|_| StorageError::Failure)?
+        else {
             return Ok(None);
         };
-        if note != id || !rows.is_empty() {
+        if note != id {
             return Err(StorageError::Failure);
         }
         let body = |entry: Option<(Id, NoteBody)>, version| match entry {
