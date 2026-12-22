@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Exercise the archive trust boundary offline on the Linux compatibility job.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work"/{.github/workflows,scripts,crates/db/examples,proof-cache}
+cp scripts/{ci-seed,stage,showcase} "$work/scripts/"
+cp .github/workflows/check.yml "$work/.github/workflows/"
+cd "$work"
+touch crates/db/examples/{fields,locks}.rs
+echo example > proof-cache/fields
+export RUNNER_TEMP=$work GITHUB_OUTPUT=$work/output GITHUB_REPOSITORY=owner/repo
+export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main DB_EXAMPLE=fields
+export ImageOS=ubuntu24 ImageVersion=1 RUNNER_ARCH=X64
+scripts/ci-seed pack
+export archive=$(cut -d= -f2- output)
+mv proof-cache original
+
+cat > gh <<'STUB'
+#!/usr/bin/env bash
+case "$2" in
+  */workflows/*)
+    printf '{"workflow_runs":[{"id":123,"event":"%s","conclusion":"%s","head_branch":"%s","head_repository":{"full_name":"%s"}}]}' \
+      "${event-push}" "${result-success}" "${branch-main}" "${repo-owner/repo}" ;;
+  */runs/123/artifacts*)
+    printf '{"artifacts":[{"name":"%s","id":456,"expired":false,"digest":"sha256:%s"}]}' \
+      "${archive##*/}" "${digest:-$(sha256sum "$archive" | cut -d' ' -f1)}" ;;
+  */artifacts/456/zip) cat "$archive" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x gh
+export PATH="$work:$PATH" GITHUB_EVENT_NAME=pull_request
+scripts/ci-seed restore
+cmp original/fields proof-cache/fields
+mv proof-cache restored
+if scripts/ci-seed pack; then exit 1; fi
+
+miss() {
+  if env "$@" scripts/ci-seed restore >/dev/null 2>&1 || [[ -e proof-cache ]]; then
+    echo "Unexpected cache acceptance: $*" >&2
+    exit 1
+  fi
+}
+miss event=pull_request
+miss repo=fork/repo
+miss result=failure
+miss branch=feature
+miss digest="$(printf '%064d' 0)"
+miss ImageVersion=2
+miss DB_EXAMPLE=locks
+ln -s fields.rs crates/db/examples/link.rs
+miss
+rm crates/db/examples/link.rs
+echo change > crates/db/examples/fields.rs
+miss
+echo 'Verified archive round trip and rejected mismatched sources and provenance.'

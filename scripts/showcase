@@ -53,7 +53,14 @@ else
 fi
 test -x "$tools/bin/rattle-run"
 mkdir "$tmp/src"
-cp -R scripts crates examples contracts "$tmp/src/"
+if [[ $# == 1 && $mode == "$1" ]]; then
+  # Keep this mount in sync with the single-example key in scripts/ci-seed.
+  mkdir "$tmp/src/scripts" "$tmp/src/crates"
+  cp scripts/stage "$tmp/src/scripts/"
+  cp -R crates/db "$tmp/src/crates/"
+else
+  cp -R scripts crates examples contracts "$tmp/src/"
+fi
 echo 'Checking contracts and building the selected examples.'
 builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges \
   --user 1000:1000 -e HOME=/tmp \
@@ -110,6 +117,10 @@ esac
 for example in "$@"; do
   docker cp "$builder:/tmp/$example" "$tmp/$example"
   "scripts/test-$example" "$tmp/$example"
+  if [[ -n ${DB_CLIENT_OUTPUT:-} && $mode == "$example" ]]; then
+    mkdir "$DB_CLIENT_OUTPUT"
+    cp "$tmp/$example" "$DB_CLIENT_OUTPUT/$example"
+  fi
 done
 if [[ $mode == notes || $mode == both || $mode == all || $mode == ci || $mode == ci-apps || $mode == ci-notes ]]; then
   echo 'Running the server and SQL checks on private loopback.'
