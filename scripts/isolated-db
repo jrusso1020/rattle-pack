@@ -92,7 +92,7 @@ check_structure_restore() {
 }
 
 start_app() {
-  app=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/service)
+  app=$(docker create "${isolate[@]}" --network "container:$client" "$base" /tmp/service "${@:2}")
   docker cp "$1" "$app:/tmp/service"
   docker start "$app" >/dev/null
   docker exec -i "$client" python - <<'PY'

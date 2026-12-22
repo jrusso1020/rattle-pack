@@ -11,6 +11,7 @@ rattle_binary(
         "//crates/db:pack_db",
         "//crates/frame:pack_frame",
         "//crates/http:pack_http",
+        "//crates/http_server:pack_http_server",
         "@rattle//library/std",
     ],
 )

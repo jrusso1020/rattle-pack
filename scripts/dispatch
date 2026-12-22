@@ -35,7 +35,7 @@ SQL
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc 'SELECT public_id FROM tickets WHERE id = 1') == "$ticket_key" ]]
   [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NOT NULL") == t ]]
-  start_app "$dispatch_binary"
+  start_app "$dispatch_binary" --request-timeout-ms 3000
   docker cp examples/dispatch/client.py "$client:/tmp/client.py"
   docker exec -i -w /tmp "$client" python -B - <<'CHECK'
 from client import request, unpack

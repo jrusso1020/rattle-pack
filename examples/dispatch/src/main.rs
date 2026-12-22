@@ -13,8 +13,9 @@ use output::{list, Json};
 use pack_db::Postgres;
 use pack_db::{FieldError, Id, Uuid};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
+use pack_http_server::RequestStream;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::time::Duration;
 use store::{Problem, TicketKey};
 
@@ -169,13 +170,10 @@ fn fail(failure: Failure) -> Response {
 }
 
 fn serve(
-    mut stream: TcpStream,
+    mut stream: RequestStream,
     repo: &Postgres<'_>,
     log: &mut AccessLog<impl Write>,
 ) -> std::io::Result<()> {
-    let timeout = Duration::from_secs(5);
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
     let mut parser = RequestParser::new(8192, 1024);
     let mut buf = [0; 4096];
     let mut count = 0;
@@ -210,6 +208,7 @@ fn serve(
             }
             rest = &rest[used..];
             if let Some(request) = next {
+                stream.check_deadline()?;
                 count += 1;
                 let head = request.method == b"HEAD";
                 let mut close = request.close || count >= 16;
@@ -229,9 +228,11 @@ fn serve(
                     Response::Export(body) => encode_response(Status::Ok, &body, close, head),
                 };
                 stream.write_all(&wire)?;
+                stream.flush()?;
                 if close {
                     return Ok(());
                 }
+                stream.next_request();
             }
         }
     }
@@ -250,6 +251,16 @@ fn main() -> u8 {
 fn run() -> u8 {
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--request-timeout-ms" {
+            let Some(ms) = args.next().and_then(|s| s.parse::<u64>().ok()) else {
+                return 2;
+            };
+            if ms == 0 || args.next().is_some() {
+                return 2;
+            }
+            serve_local(Some(Duration::from_millis(ms)));
+            return 0;
+        }
         let mode = match flag.as_str() {
             "--migration-status" => schema::Mode::Status,
             "--schema-snapshot" => schema::Mode::Snapshot,
@@ -272,11 +283,11 @@ fn run() -> u8 {
         }
         return schema::run(mode);
     }
-    serve_local();
+    serve_local(None);
     0
 }
 
-fn serve_local() {
+fn serve_local(request_timeout: Option<Duration>) {
     let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
@@ -284,7 +295,10 @@ fn serve_local() {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = serve(stream, &repo, &mut log);
+                if let Ok(io) = RequestStream::new(stream, Duration::from_secs(5), request_timeout)
+                {
+                    let _ = serve(io, &repo, &mut log);
+                }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,

@@ -14,6 +14,7 @@ rust-compat = []
 pack_db = { path = "../../crates/db" }
 pack_frame = { path = "../../crates/frame" }
 pack_http = { path = "../../crates/http" }
+pack_http_server = { path = "../../crates/http_server" }
 
 [dev-dependencies]
 pack_check = { path = "../../crates/check" }

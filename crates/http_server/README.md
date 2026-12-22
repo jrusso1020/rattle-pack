@@ -115,7 +115,28 @@ Defaults: head 8192 bytes, request/response bodies 256 bytes, 16 requests/connec
 16 accepted connections, five-second read/write timeouts, ten-millisecond accept poll.
 Head/request/connection budgets and timeouts must be positive; zero body caps are valid.
 HEAD full representations must fit the response cap. App allocation is caller-owned.
-Timeouts are per operation: no overall deadline or slow-trickle guarantee is provided.
+
+### Optional request deadline
+
+By default, timeouts apply to individual socket operations. To bound the elapsed
+time available for a request, use
+`server.serve_with_request_timeout(&handler, &mut context, limits, &shutdown, Duration::from_secs(2))`.
+The duration must be positive. A monotonic clock starts just after accept, includes
+idle time and resets only after a complete response flush. Each buffered request
+gets its own budget when its sequential turn begins.
+
+Each read and partial write uses the smaller of the remaining time and
+`io_timeout`. The server checks elapsed time around I/O, flush and dispatch.
+Socket timers have platform-dependent precision. Observed expiry returns
+`ServeError::Io` with `TimedOut`, dropping the connection and listener without a
+timeout response. An earlier per-operation timeout can return a platform-specific
+I/O error. A partial response is possible.
+
+Synchronous handlers consume time but cannot be interrupted. A late handler
+can commit a write even if its response never starts. Check state before retrying.
+For a custom loop see [Dispatch](../../examples/dispatch/src/main.rs), which owns
+a `RequestStream`, checks before dispatch and calls `next_request()` after flush.
+Generic `serve_connection` does not manage deadlines or reset a wrapped stream.
 
 ## Evidence and scope
 
@@ -130,5 +151,5 @@ companion cases, native loopback and the fresh native consumer. See the
 These are regression/compiler-verdict checks, not new functional postconditions for
 routing, middleware, encoding or sockets. Parser contracts are unchanged.
 
-Bounded query helpers, overall I/O deadlines and concurrency remain separate work.
+Bounded query helpers and concurrency remain separate work.
 Production transport, TLS, upgrades, streaming and deployment are outside this slice.
