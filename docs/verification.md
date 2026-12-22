@@ -174,3 +174,14 @@ inputs within each partition. A miss falls back to a cold build. Look for
 `Restored` and `disk cache hit` in each Bazel log. Tests, verdicts and the
 isolated mutation controls still run. Omit `BAZEL_DISK_CACHE` to bypass
 reuse. Never point it at an untrusted directory.
+
+### Single-example PostgreSQL jobs
+
+The nine standalone examples can reuse an executable built with `--proved`
+on a successful main push. The cache identity includes the entire mounted
+DB tree, staging logic, compiler and image pins, workflow, mode and runner
+image. A DB source or proof edit invalidates every DB example. The
+current SQL scripts always exercise the binary in fresh containers.
+Notes and Dispatch still build from scratch. Use `scripts/showcase fields`
+(or another example) to reproduce a cold run. Run `scripts/test-ci-seed`
+on Linux to exercise the trust boundary with offline fixtures.

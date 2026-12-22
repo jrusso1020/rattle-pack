@@ -25,6 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check
+      - run: scripts/test-ci-seed
 
   rattle:
     strategy:
@@ -67,6 +68,11 @@ jobs:
           grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
 
   postgres:
+    permissions: &seed-permissions
+      contents: read
+      actions: read
+    env:
+      DB_EXAMPLE: ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -76,9 +82,37 @@ jobs:
     steps:
       - *proof-memory
       - *checkout
-      - name: Build native consumers and verify PostgreSQL state
-        run: scripts/showcase ${{ matrix.group }}
+      - &restore
+        name: Restore verified outputs from a successful main push
+        if: github.event_name != 'push' && env.DB_EXAMPLE != 'dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 120 scripts/ci-seed restore || echo "No usable seed, building cold"
+      - name: Exercise the proved consumer against fresh PostgreSQL
+        run: |
+          dir="$RUNNER_TEMP/proof-cache"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            DB_CLIENT_OUTPUT="$dir" scripts/showcase "$DB_EXAMPLE"
+          elif [[ $DB_EXAMPLE != dispatch && -x "$dir/$DB_EXAMPLE" && -s "$dir/$DB_EXAMPLE" ]]; then
+            "scripts/test-$DB_EXAMPLE" "$dir/$DB_EXAMPLE"
+          else
+            scripts/showcase "$DB_EXAMPLE"
+          fi
       - *pressure
+      - &pack
+        name: Pack verified outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DB_EXAMPLE != 'dispatch'
+        id: seed
+        continue-on-error: true
+        run: scripts/ci-seed pack
+      - &publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.seed.outputs.path != ''
+        continue-on-error: true
+        with:
+          path: ${{ steps.seed.outputs.path }}
+          archive: false
+          retention-days: 1
 
   notes-build:
     runs-on: ubuntu-24.04
@@ -120,11 +154,9 @@ jobs:
           PACK_TRANSACTION_EXAMPLE="$dir/transaction" scripts/notes "$dir/notes" "$dir/parameter"
 
   packages:
-    permissions: &bazel-permissions
-      contents: read
-      actions: read
+    permissions: *seed-permissions
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       BAZEL_SCOPE: packages
     steps: &bazel-steps
@@ -146,31 +178,17 @@ jobs:
           cp rattle-x86_64-linux/bin/rattle upstream/rattle/build/
           tar -xzf rattle-x86_64-linux/checked.tar.gz -C upstream/rattle/build
           rm tools.zst rattle-x86_64-linux/checked.tar.gz
-      - name: Restore verified action cache from a successful main push
-        if: github.event_name != 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: timeout 120 scripts/bazel-seed restore || echo "No usable seed, building cold"
+      - *restore
       - name: Prove and exercise Bazel targets
         env:
-          BAZEL_DISK_CACHE: ${{ runner.temp }}/bazel-cache
+          BAZEL_DISK_CACHE: ${{ runner.temp }}/proof-cache
         run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
       - *pressure
-      - name: Pack a clean action cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: seed
-        continue-on-error: true
-        run: scripts/bazel-seed pack
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.seed.outputs.path != ''
-        continue-on-error: true
-        with:
-          path: ${{ steps.seed.outputs.path }}
-          archive: false
-          retention-days: 1
+      - *pack
+      - *publish
 
   consumers:
-    permissions: *bazel-permissions
+    permissions: *seed-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
