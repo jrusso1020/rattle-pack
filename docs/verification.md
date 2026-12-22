@@ -163,3 +163,14 @@ For the prebuilt route, use a disposable upstream checkout at the stated revisio
 With Python 3, stable Rust, rustfmt and Clippy installed, run `scripts/check`. Rattle loads the `.rt` sources directly. The default Cargo feature `rust-compat` selects a checked-in Rust view of each module. Keep this feature enabled for Cargo. After changing any contracted function run `scripts/project` to regenerate the views. The script removes supported contract lines, the proof import and Rattle attributes, then formats the remaining implementation. CI compares each result byte for byte. The Rust binaries themselves carry no Rattle verdict. This path needs no network, third-party Rust dependencies, Rattle installation or Linux VM. The check also builds both database guide snippets in a fresh Cargo project with only `pack_db` and runs the offline schema preview. Use `cargo test -p pack_frame` to narrow the run to one package.
 
 For a single command that tests the crates, runs the integrated demo and contract program, and runs the root and database README snippets in a fresh consumer module, use `RATTLE=/absolute/path/to/rattle/rattle scripts/bazel-check`. CI runs the same command in two parts. Pass `packages` to check the workspace or `consumers` to build the standalone applications from another module. Set `CHECKED=take` only when using the recorded library evidence. This gate needs network access for Bazel dependencies.
+
+### Hosted Bazel cache
+
+Main pushes build cold and publish one day of Bazel theorem and contract
+actions after successful jobs. PRs and manual runs only accept matching
+archives from the latest successful Check push on main. The runner image,
+workflow and build scripts partition the cache. Bazel validates action
+inputs within each partition. A miss falls back to a cold build. Look for
+`Restored` and `disk cache hit` in each Bazel log. Tests, verdicts and the
+isolated mutation controls still run. Omit `BAZEL_DISK_CACHE` to bypass
+reuse. Never point it at an untrusted directory.

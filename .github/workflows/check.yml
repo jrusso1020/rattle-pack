@@ -80,6 +80,9 @@ jobs:
       - *pressure
 
   packages:
+    permissions: &bazel-permissions
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -105,11 +108,31 @@ jobs:
           cp rattle-x86_64-linux/bin/rattle upstream/rattle/build/
           tar -xzf rattle-x86_64-linux/checked.tar.gz -C upstream/rattle/build
           rm tools.zst rattle-x86_64-linux/checked.tar.gz
+      - name: Restore verified action cache from a successful main push
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 120 scripts/bazel-seed restore || echo "No usable seed, building cold"
       - name: Prove and exercise Bazel targets
+        env:
+          BAZEL_DISK_CACHE: ${{ runner.temp }}/bazel-cache
         run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
       - *pressure
+      - name: Pack a clean action cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: seed
+        continue-on-error: true
+        run: scripts/bazel-seed pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.seed.outputs.path != ''
+        continue-on-error: true
+        with:
+          path: ${{ steps.seed.outputs.path }}
+          archive: false
+          retention-days: 1
 
   consumers:
+    permissions: *bazel-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
