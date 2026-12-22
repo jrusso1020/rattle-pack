@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the local HTTP package pilot; requires Python 3, cargo and rustdoc."""
 from pathlib import Path
+import sys
 import html
 import os
 import re
@@ -13,7 +14,25 @@ SOURCE = "https://github.com/jrusso1020/rattle-pack/blob/" + SHA
 OUT = ROOT / "target/package-docs"
 
 
+def logging_guide():
+    """Build from this checkout independently of the pinned HTTP source."""
+    output = OUT / "log"
+    output.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cargo", "doc", "--locked", "--offline", "--no-deps", "-p", "pack_log",
+                    "--target-dir", str(output)], cwd=ROOT, check=True,
+                   env={**os.environ, "RUSTDOCFLAGS": "-D warnings"})
+    guide = (ROOT / "crates/log/README.md").read_text()
+    example = (ROOT / "crates/log/examples/structured.rs").read_text()
+    page = guide.replace("## Choosing", "## Runnable example\n\n```rust\n" + example +
+                         "```\n\n[Compatibility API](doc/pack_log/index.html)\n\n## Choosing")
+    (output / "index.md").write_text("% pack_log\n" + page)
+    subprocess.run(["rustdoc", str(output / "index.md"), "-o", str(output)], check=True)
+    print("Open " + str(output / "index.html"))
+
+
 def main():
+    if sys.argv[1:] == ["log"]:
+        return logging_guide()
     subprocess.run(["git", "merge-base", "--is-ancestor", SHA, "HEAD"], cwd=ROOT, check=True)
     subprocess.run(["git", "diff", "--exit-code", SHA, "--", "crates/http", "crates/http_server",
                     "examples/http-server", "scripts/test-http-quickstart.py", "scripts/test-http-serving.py"],

@@ -1,0 +1,26 @@
+#![dialect(Rust)]
+
+#[total]
+pub fn accepts(minimum: u8, severity: u8) -> bool
+    ensures below { severity < minimum → result ≡ false }
+    ensures active { minimum ≤ severity → result ≡ true }
+{
+    severity >= minimum
+}
+
+#[total]
+pub fn fits(bytes: usize) -> bool
+    ensures bound { result ≡ true → bytes ≤ 8192 }
+    ensures inclusive { bytes ≤ 8192 → result ≡ true }
+{
+    bytes <= 8192
+}
+
+#[total]
+pub fn escape(byte: u8) -> bool
+    ensures control { byte < 32 → result ≡ true }
+    ensures quote { byte ≡ 34 → result ≡ true }
+    ensures slash { byte ≡ 92 → result ≡ true }
+{
+    byte < 32 || byte == 34 || byte == 92 || byte == 127
+}
