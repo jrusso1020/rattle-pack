@@ -1,7 +1,7 @@
 # pack_http_server
 
 Small HTTP/1.1 app primitives over `pack_http`: handlers, named routes, explicit
-middleware, fixed typed response helpers and bounded sequential loopback serving.
+middleware, typed response helpers and bounded sequential or owned-worker loopback serving.
 The parser and wire encoding stay in `pack_http`. There are no framework dependencies.
 
 Start with the [native quickstart](../../examples/http-server/README.md) and its
@@ -154,7 +154,7 @@ companion cases, native loopback and the fresh native consumer. See the
 These are regression/compiler-verdict checks, not new functional postconditions for
 routing, middleware, encoding or sockets. Parser contracts are unchanged.
 
-Bounded query helpers and concurrency remain separate work.
+Bounded input helpers and owned concurrent workers are documented below.
 Production transport, TLS, upgrades, streaming and deployment are outside this slice.
 
 The quickstart also demonstrates a fixed synthetic authorization-header check on

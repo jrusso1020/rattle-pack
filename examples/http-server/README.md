@@ -5,7 +5,8 @@ POST `/echo`, a controlled application-error example and POST `/stop`. It uses
 `Dispatcher::http`, function middleware and explicit typed recovery. A second route
 group under `/api/v1` mounts health at its root, a named greeting, echo and raw query
 views with group-only middleware. Flat routes remain available. GET `/private` demonstrates a synthetic authorization check and fixed-origin CORS.
-No database, framework dependency, JSON parser or external listener is involved.
+It reuses existing JSON/logging libraries, opens no database connection and adds
+no framework or external listener.
 
 ## Fresh native consumer
 
@@ -93,8 +94,8 @@ The example uses `ServerLimits::default`: 8192-byte request heads, 256-byte requ
 and response bodies, 16 requests per connection, 16 accepted connections, five-second
 per-operation I/O timeouts and ten-millisecond accept polling. Body limits apply before
 handler execution. HEAD representations must fit the response cap. Shutdown is shared,
-one-way and cooperative; an arbitrary handler cannot be forcibly cancelled. There is
-no overall request deadline, concurrency, TLS or production deployment here.
+one-way and cooperative; an arbitrary handler cannot be forcibly cancelled. The app now selects a two-second elapsed request deadline. An optional two-worker
+mode is described below. There is no TLS or production deployment claim.
 
 From the Pack workspace, the Rust equivalent is:
 
@@ -152,3 +153,47 @@ no database. Include the public pack_db target in native consumers; the supplied
 consumer BUILD and Cargo manifests already do. Byte/depth/numeric limits of that
 existing parser remain applicable. The normal harness exercises both invalid input
 and a successful typed request through actual sockets.
+
+## Complete bounded service and correlation
+
+The guide source now combines routing/mounts, function middleware, explicit recovery,
+request/response fields, raw and decoded queries, typed JSON and a two-second elapsed
+request budget. The default CLI remains sequential; `bazel-bin/quickstart concurrent` (or
+`cargo run -p pack-http-quickstart -- concurrent`) selects two owned worker contexts
+on a disposable loopback port. The Rust/native consumer files use the same source.
+All existing limits remain explicit: 8192-byte heads, 256-byte wire bodies/responses,
+16 requests per connection, 16 globally accepted connections, five-second per-operation
+I/O timeouts and ten-millisecond admission polling. JSON and query caps are narrower.
+Idle concurrent clients expire without stopping unrelated clients. The sequential
+adapter keeps its existing fail-fast transport policy.
+
+Each outer dispatch gets a server-generated process-local numeric ID, exposed as
+`X-Request-Id` and in a structured pack_log record. Caller-provided IDs are ignored.
+Recovered errors and final 404s retain correlation. Records contain only the ID,
+elapsed process time, a static message and a failure flag; headers, targets, params,
+query/body bytes and raw errors are omitted. These are local correlation IDs, not a
+distributed trace or an authentication credential.
+
+The caller owns one shared 8192-byte log buffer and serializes whole records under
+its mutex. When full, it counts dropped records and keeps serving; it never retries
+business operations. Records and `Logs dropped=N` are printed only after drain.
+This intentionally bounded demonstration does not promise durable or live logging.
+Worker contexts are separately mutable; ID/log state is explicitly shared by Arc.
+Cooperative handlers/destructors must finish themselves. Synchronous side effects
+cannot be cancelled or rolled back by a deadline.
+
+The normal harness verifies the complete API in concurrent mode, header/log ID
+correlation, a real two-second idle deadline with continued service, and all 256
+bounded dispatches while the log buffer fills and counts losses. It retains prior
+routing, mounted, auth/CORS and typed-input acceptance.
+
+### Evidence boundary
+
+The HTTP/server-only concurrent API and its independent native consumer passed
+proof-enabled builds and runtime drain acceptance. The complete JSON consumer's
+proof-enabled build is locally blocked by the unchanged model test theorem exceeding
+this cloud machine's 16 GiB cap, including a one-thread scheduling retry. Complete-app
+native builds and sockets are therefore checked explicitly unproved and do not add
+proof evidence. The repository's normal native BUILD targets and hosted gates remain
+proof-enabled and must pass before merge. No DB source or CI check was weakened.
+TLS, arbitrary streaming, HTTP/2 and broad Express compatibility remain deferred.

@@ -1,5 +1,11 @@
 use pack_db::{embed, EmbedValue, Jsonb};
-// Small-app quickstart: only loopback, no database or framework dependencies.
+use pack_log::{Field, Format, Level, Logger};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+// Small-app quickstart: loopback only; existing JSON/logging libraries, no database connection.
 use pack_http::{Request, Status};
 use pack_http_server::{
     body_text, param_text, request_path, request_query, Chain, Dispatcher, Fallback, Handler,
@@ -14,6 +20,11 @@ struct App {
     errors: usize,
     group_entered: usize,
     group_exited: usize,
+    ids: Arc<AtomicUsize>,
+    logs: Arc<Mutex<Vec<u8>>>,
+    log_losses: Arc<AtomicUsize>,
+    current_id: usize,
+    origin: Instant,
 }
 #[derive(Debug)]
 enum AppError {
@@ -27,8 +38,47 @@ fn audit(
     next: &dyn Handler<App, AppError>,
 ) -> Result<Option<Response>, AppError> {
     app.entered += 1;
-    let result = next.handle(request, params, app);
+    let id = app.ids.fetch_add(1, Ordering::SeqCst) + 1;
+    app.current_id = id;
+    let result = match next.handle(request, params, app) {
+        Ok(response) => {
+            let mut response =
+                response.unwrap_or_else(|| Response::new(Status::NotFound, Vec::new()));
+            match response.append_header(b"X-Request-Id", id.to_string().as_bytes()) {
+                Ok(()) => Ok(Some(response)),
+                Err(_) => Err(AppError::Sample),
+            }
+        }
+        Err(error) => Err(error),
+    };
     app.exited += 1;
+    let mut record = Vec::new();
+    let fields = [
+        Field::Uint("request_id", id as u64),
+        Field::Bool("failed", result.is_err()),
+    ];
+    let log = Logger::new(Level::Info, Format::Json, "http");
+    let rendered = log
+        .log(
+            &mut record,
+            Level::Info,
+            app.origin.elapsed().as_micros() as u64,
+            "handler returned",
+            &fields,
+        )
+        .is_ok();
+    let mut saved = false;
+    if rendered {
+        if let Ok(mut sink) = app.logs.lock() {
+            if sink.len() + record.len() <= 8192 {
+                sink.extend_from_slice(&record);
+                saved = true;
+            }
+        }
+    }
+    if !saved {
+        app.log_losses.fetch_add(1, Ordering::SeqCst);
+    }
     result
 }
 fn denied_origin() -> Response {
@@ -193,17 +243,17 @@ fn sample_error(_: &Request, _: &[Param], _: &mut App) -> Result<Option<Response
 }
 fn recover(_: AppError, _: &Request, app: &mut App) -> Response {
     app.errors += 1;
-    Response::text(Status::InternalServerError, "application error")
+    let mut response = Response::text(Status::InternalServerError, "application error");
+    response
+        .append_header(b"X-Request-Id", app.current_id.to_string().as_bytes())
+        .unwrap();
+    response
 }
 fn stop(_: &Request, _: &[Param], app: &mut App) -> Result<Option<Response>, AppError> {
     app.shutdown.request();
     Ok(Some(Response::text(Status::Ok, "stopping")))
 }
-fn main() {
-    let port = std::env::args()
-        .nth(1)
-        .map(|s| s.parse::<u16>().expect("port must fit u16"))
-        .unwrap_or(0);
+fn build_handler() -> impl Handler<App, AppError> + Send {
     let mut routes = Dispatcher::http();
     assert!(routes.route(b"GET", b"/health", HandlerFn(health)));
     assert!(routes.route(b"GET", b"/hello/:name", HandlerFn(hello)));
@@ -219,14 +269,30 @@ fn main() {
     assert!(api.route(b"POST", b"/echo", HandlerFn(echo)));
     assert!(api.route(b"GET", b"/query", HandlerFn(query)));
     let group = Mount::new(b"/api/v1", Chain::new(MiddlewareFn(group_audit), api)).unwrap();
-    let handler = Recover::new(
+    Recover::new(
         Chain::new(
             MiddlewareFn(audit),
             Chain::new(MiddlewareFn(header_policy), Fallback::new(group, routes)),
         ),
         recover,
-    );
+    )
+}
+
+fn main() {
+    let argument = std::env::args().nth(1);
+    let concurrent = argument.as_deref() == Some("concurrent");
+    let port = if concurrent {
+        0
+    } else {
+        argument
+            .map(|s| s.parse::<u16>().expect("port must fit u16"))
+            .unwrap_or(0)
+    };
     let shutdown = Shutdown::new();
+    let ids = Arc::new(AtomicUsize::new(0));
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let losses = Arc::new(AtomicUsize::new(0));
+    let origin = Instant::now();
     let mut app = App {
         shutdown: shutdown.clone(),
         entered: 0,
@@ -234,21 +300,69 @@ fn main() {
         errors: 0,
         group_entered: 0,
         group_exited: 0,
+        ids: ids.clone(),
+        logs: logs.clone(),
+        log_losses: losses.clone(),
+        current_id: 0,
+        origin,
     };
     let server = LoopbackServer::bind(port).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
-    let report = server
-        .serve(&handler, &mut app, ServerLimits::default(), &shutdown)
-        .unwrap();
-    println!(
-        "Stopped {:?} connections={} requests={} middleware={}/{} errors={} group={}/{}",
-        report.end,
-        report.connections,
-        report.requests,
-        app.entered,
-        app.exited,
-        app.errors,
-        app.group_entered,
-        app.group_exited
-    );
+    if concurrent {
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            workers.push((
+                build_handler(),
+                App {
+                    shutdown: shutdown.clone(),
+                    entered: 0,
+                    exited: 0,
+                    errors: 0,
+                    group_entered: 0,
+                    group_exited: 0,
+                    ids: ids.clone(),
+                    logs: logs.clone(),
+                    log_losses: losses.clone(),
+                    current_id: 0,
+                    origin,
+                },
+            ));
+        }
+        let report = server
+            .serve_concurrent(
+                workers,
+                ServerLimits::default(),
+                &shutdown,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        println!(
+            "Stopped Concurrent {:?} connections={} requests={} io_failures={}",
+            report.end, report.connections, report.requests, report.io_failures
+        );
+    } else {
+        let report = server
+            .serve_with_request_timeout(
+                &build_handler(),
+                &mut app,
+                ServerLimits::default(),
+                &shutdown,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        println!(
+            "Stopped {:?} connections={} requests={} middleware={}/{} errors={} group={}/{}",
+            report.end,
+            report.connections,
+            report.requests,
+            app.entered,
+            app.exited,
+            app.errors,
+            app.group_entered,
+            app.group_exited
+        );
+    }
+    let bytes = logs.lock().unwrap();
+    print!("{}", std::str::from_utf8(&bytes).unwrap());
+    println!("Logs dropped={}", losses.load(Ordering::SeqCst));
 }

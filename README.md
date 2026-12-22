@@ -139,7 +139,9 @@ Run `scripts/check` for the offline Rust suite. Use `scripts/showcase ci` for th
 
 [`pack_http_server`](crates/http_server) adds opt-in HTTP routing with named params,
 404/405 and Allow, function middleware, explicit typed-error recovery, text/JSON
-representation helpers and bounded loopback serving. `pack_http` remains the wire layer.
+representation helpers, bounded header/query/typed-input seams and sequential or
+owned-worker loopback serving. The quickstart adds elapsed deadlines and bounded
+structured request correlation. `pack_http` remains the wire layer.
 Follow the [native quickstart](examples/http-server/README.md) to register health and
 parameterized routes in a fresh consumer, run the automated loopback flow and stop it.
 Notes retains its existing routing profile and TCP loop.

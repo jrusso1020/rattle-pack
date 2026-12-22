@@ -32,6 +32,7 @@ dependencies = [
  "pack_db",
  "pack_http",
  "pack_http_server",
+ "pack_log",
 ]
 
 [[package]]

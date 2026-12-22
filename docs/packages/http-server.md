@@ -5,7 +5,7 @@
 [Install](#install) · [Quickstart](#quickstart) · [API reference](#api-reference) ·
 [Evidence and limits](#evidence-and-limits) · [Rebuild](#rebuild)
 
-Small HTTP/1.1 handlers, named routes, explicit middleware and bounded sequential
+Small HTTP/1.1 handlers, named routes, explicit middleware and bounded sequential or owned-worker
 loopback serving over `pack_http`. No framework or database dependency.
 
 ## Install
@@ -68,12 +68,15 @@ box for `Dispatcher`, `HandlerFn`, `Response`, `ServerLimits` or `Shutdown`.
 | Proved parser operations | Bounded head scan, byte conservation, split laws, body accounting, grammar decisions, sticky rejection and EOF under stated contracts. Normal-return allocation assumptions apply. | [Parser implementation]({{source}}/crates/http/src/verified.rt), [grammar]({{source}}/crates/http/specs/GrammarHead.antt), [stream model]({{source}}/crates/http/specs/Lib.antt), [coverage and assumptions]({{source}}/docs/verification.md#functional-coverage) |
 | Tested server behavior | Routing, raw params, middleware, recovery, HEAD/Allow encoding, short I/O, loopback limits and cooperative shutdown. These runtime checks are not functional server postconditions. | [Server tests]({{source}}/crates/http_server/src/tests.rs), [serving tests]({{source}}/crates/http_server/src/serving/tests.rs), [socket acceptance]({{source}}/scripts/test-http-quickstart.py) |
 | Recorded native checkpoint | Integrated native gate and independent Bazel consumer passed before merge; unchanged source/build inputs reuse that evidence. No new full native gate is claimed for this docs pilot. | [Recorded checkpoint]({{source}}/docs/plans/2026-12-20-http-app.md#integrated-validation-checkpoint) |
-| Out of scope | Production serving, concurrency/backpressure, TLS, upgrades, streaming, mounted routers, overall deadlines and hard cancellation. Parser proofs do not establish these or server correctness. | [Scope and limits]({{source}}/crates/http_server/README.md#evidence-and-scope) |
+| Out of scope | Production transport, TLS, upgrades, streaming, HTTP/2 and hard cancellation. Parser proofs do not establish these or server correctness. | [Scope and limits]({{source}}/crates/http_server/README.md#evidence-and-scope) |
 
 The quickstart defaults are 8192-byte heads, 256-byte request/response bodies,
 16 requests per connection, 16 connections, five-second per-operation timeouts and
 ten-millisecond accept polling. Params remain raw; JSON helpers label bytes rather
-than validate or serialize JSON. Arbitrary handlers must terminate themselves.
+than validate or serialize JSON. Opt-in bounded query/typed-body helpers, mounted
+routes and elapsed deadlines are available. The complete quickstart adds a typed
+JSON decoder using the existing library, request correlation and optional owned workers.
+Arbitrary handlers must terminate themselves.
 
 ## Rebuild
 
