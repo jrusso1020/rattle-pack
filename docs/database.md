@@ -1136,20 +1136,27 @@ Create one client at service startup. Like [Ecto repositories](https://hexdocs.p
 
 ```rust
 pub fn worker_db() -> Result<pack_db::Postgres<'static>, pack_db::postgres::Error> {
+    use pack_db::postgres::PoolOptions;
     use std::time::Duration;
-    pack_db::Postgres::new(5432, "pack", "pack_app")?
-        .with_pool(4, Duration::from_millis(100))
+
+    let pool = PoolOptions::new(4, Duration::from_millis(100))
+        .max_waiters(8)
+        .idle_timeout(Duration::from_secs(60));
+    pack_db::Postgres::new(5432, "pack", "pack_app")?.with_pool_options(pool)
 }
 ```
 
+Here four callers can use connections at once. Eight more can wait for up to 100 ms each. While all twelve places are taken, another request fails immediately with `Error::PoolQueueFull`. An admitted caller that exhausts its wait receives `Error::PoolTimeout`. Both errors occur before any application SQL on that checkout.
+
 - `with_pool(capacity, wait)` creates a new empty pool for the same address, database and role. Choose a capacity from 1 to 64. Connections open on demand. Clone this client to share its capacity across threads. Adding a query log or statement cache preserves the pool.
-- A full pool waits up to the chosen duration for capacity. `Duration::ZERO` fails immediately. `Error::PoolTimeout` means no application statement ran on that call. Include `PoolTimeout` in exhaustive matches on both the driver error and `QueryOutcome`. The wait budget excludes network time. Socket operations still have their own three-second timeout.
-- `db.pool_stats()` returns `None` by default. A pooled client reports capacity, busy slots (including setup and cleanup), idle sockets, waiting callers and cumulative checkout timeouts. The [query log](#counting-and-timing-queries) includes checkout and cleanup time in the operation that incurred it.
+- Use `with_pool_options` for optional limits. The default has no waiter count limit. With a positive wait, `max_waiters(0)` rejects overflow without queuing. A zero wait always returns `PoolTimeout` when busy. There is no ordering guarantee. The wait budget excludes network time. Socket operations still have their own three-second timeout.
+- A positive `idle_timeout` starts one maintenance thread per pool. Its clock starts when a clean socket returns. Even with no traffic, the worker closes expired idle sockets. Checkout also checks age before reuse. The last client or transaction to drop stops the worker. By default there is no worker or idle deadline.
+- `db.pool_stats()` returns `None` by default. A pooled client reports capacity, busy slots (including setup and cleanup), idle sockets, waiting callers and cumulative counts for checkout timeouts (`timeouts`), refused waiters (`queue_full`) and idle retirements (`retired`). Include `PoolTimeout` and `PoolQueueFull` in exhaustive matches on driver errors and `QueryOutcome`. The [query log](#counting-and-timing-queries) includes checkout and cleanup time in the operation that incurred it.
 - Before returning a socket, the driver requires an idle reply and a successful [DISCARD ALL](https://www.postgresql.org/docs/16/sql-discard.html). This clears settings, prepared statements, temporary tables and session advisory locks. A failed reset closes the socket and preserves the confirmed operation result. Dropping an open transaction closes the connection.
 - On reuse the driver sends [Sync](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) and checks the idle state. It replaces a dead connection before sending application SQL. It never replays a query or commit. The two extra round trips for reset and checkout are a tradeoff. Measure before enabling pooling.
-- Use one pool per trusted role in a disposable local database. Session reset does not isolate untrusted tenants or clear arbitrary extension state. Idle sockets stay open until reuse or pool drop. Limit worker concurrency separately.
+- Use one pool per trusted role in a disposable local database. Session reset does not isolate untrusted tenants or clear arbitrary extension state. Limit worker concurrency separately.
 
-[Notes](../examples/notes/src/main.rs) and [Dispatch](../examples/dispatch/src/main.rs) each handle one request at a time and reuse a single connection. Their migration commands use separate clients. Run `scripts/showcase locks` for [two competing workers](../crates/db/examples/locks.rs) sharing a pool. It checks backend identity, session cleanup and what happens when a third caller requests a connection.
+[Notes](../examples/notes/src/main.rs) and [Dispatch](../examples/dispatch/src/main.rs) each handle one request at a time and reuse a single connection. Dispatch releases its connection after a minute of inactivity. Notes uses the basic pool without a timer. Their migration commands use separate clients. Run `scripts/showcase locks` for [two competing workers](../crates/db/examples/locks.rs) sharing a pool. It checks overflow, watches an idle session disappear from `pg_stat_activity` and confirms the active transaction keeps its original backend.
 
 ## Reusing prepared statements
 
@@ -2715,7 +2722,8 @@ Use `tx.set_statement_timeout(Duration::from_millis(500))?` to give **each subse
 
 | Error | What happened |
 | --- | --- |
-| `PoolTimeout` | The caller could not check out a connection. No SQL was sent for this operation. |
+| `PoolQueueFull` | The pool refused a caller because the queue was full. |
+| `PoolTimeout` | The caller ran out of time to check out a connection. |
 | `LockNotAvailable` | A lock wait exceeded its own budget or NOWAIT found a conflict. |
 | `QueryCanceled` | PostgreSQL returned [57014](https://www.postgresql.org/docs/16/errcodes-appendix.html) for a statement timeout or another cancellation. |
 

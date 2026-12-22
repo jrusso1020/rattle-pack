@@ -20,8 +20,8 @@ use pack_model::{
     ReturningSession, WriteSession, WriteStatement,
 };
 pub use pack_pg_wire::{
-    Constraint, Error, Isolation, PoolStats, QueryBatch, QueryEvent, QueryKind, QueryLog,
-    QueryOutcome, Violation,
+    Constraint, Error, Isolation, PoolOptions, PoolStats, QueryBatch, QueryEvent, QueryKind,
+    QueryLog, QueryOutcome, Violation,
 };
 use pack_pg_wire::{LocalRepo, Transaction};
 
@@ -39,6 +39,11 @@ impl<'a> Postgres<'a> {
     /// Clones and clients derived with logging or caching share this pool.
     pub fn with_pool(&self, capacity: usize, wait: std::time::Duration) -> Result<Self, Error> {
         Ok(Self(self.0.with_pool(capacity, wait)?))
+    }
+
+    /// Create a client with a new pool and the supplied checkout and idle limits.
+    pub fn with_pool_options(&self, options: PoolOptions) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pool_options(options)?))
     }
 
     /// Snapshot of this client's pool, or None for a client without pooling.

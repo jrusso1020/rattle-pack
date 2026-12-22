@@ -11,8 +11,7 @@ mod tests;
 
 use access::AccessLog;
 use output::{list, Json};
-use pack_db::Postgres;
-use pack_db::{FieldError, Id, Uuid};
+use pack_db::{postgres::PoolOptions, FieldError, Id, Postgres, Uuid};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
 use pack_http_server::RequestStream;
 use std::io::{ErrorKind, Read, Write};
@@ -273,9 +272,10 @@ fn run() -> u8 {
 }
 
 fn serve_local(request_timeout: Option<Duration>) {
+    let pool = PoolOptions::new(1, Duration::ZERO).idle_timeout(Duration::from_secs(60));
     let repo = Postgres::new(5432, "pack", "dispatch_app")
         .unwrap()
-        .with_pool(1, Duration::ZERO)
+        .with_pool_options(pool)
         .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");

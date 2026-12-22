@@ -1,5 +1,5 @@
 //! Run scripts/showcase locks against an empty disposable PostgreSQL database.
-use pack_db::postgres::{Error, PgTransaction};
+use pack_db::postgres::{Error, PgTransaction, PoolOptions};
 use pack_db::schema::{BigInt, Change, Column, Kind, Table};
 use pack_db::{
     model, BuildError, Database, FetchError, Id, LockingSession, Migration, Order, PageLimit,
@@ -123,6 +123,42 @@ fn reuse_worker(db: &Postgres<'_>, queue: Id) {
     println!("Reused the same backend with its original search path, no advisory lock and no prepared statements.");
 }
 
+// Two workers can borrow connections. Refuse overflow instead of queuing it.
+// Keep one transaction open while the other worker returns its connection.
+fn idle_workers(db: &Postgres<'_>) {
+    let options = PoolOptions::new(2, Duration::from_secs(1))
+        .max_waiters(0)
+        .idle_timeout(Duration::from_millis(100));
+    let workers = db.with_pool_options(options).unwrap();
+    let mut active = workers.begin().unwrap();
+    let mut other = workers.begin().unwrap();
+    assert!(matches!(workers.begin(), Err(Error::PoolQueueFull)));
+
+    let pid = "SELECT pg_backend_pid()";
+    let retained = active.query(pid, &[], 1).unwrap();
+    let returned = other.query(pid, &[], 1).unwrap();
+    other.commit().unwrap();
+
+    // Observe the server from outside the pool so the check cannot itself
+    // trigger retirement or reuse the connection we are waiting for.
+    let gone = "SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid = $1::int)";
+    let start = Instant::now();
+    let id = returned[0][0].as_deref().unwrap();
+    while db.select(gone, &[id], 1).unwrap() != [vec![Some(b"t".to_vec())]] {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "idle backend still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stats = workers.pool_stats().unwrap();
+    assert_eq!((stats.busy, stats.idle, stats.retired), (1, 0, 1));
+    assert_eq!(active.query(pid, &[], 1).unwrap(), retained);
+    assert_ne!(workers.select(pid, &[], 1).unwrap(), returned);
+    active.rollback().unwrap();
+    println!("Retired the idle backend while the other worker kept its transaction.");
+}
+
 fn competing_workers(db: &Postgres<'static>, queue: Id) {
     let mut owner = db.begin().unwrap();
     let held = owner
@@ -225,6 +261,7 @@ fn competing_workers(db: &Postgres<'static>, queue: Id) {
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     install(&db).unwrap();
+    idle_workers(&db);
     let queue = Id::new(1).unwrap();
     let db = db
         .with_pool(2, Duration::ZERO)

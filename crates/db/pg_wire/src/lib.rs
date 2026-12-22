@@ -5,8 +5,8 @@
 mod verified;
 
 mod pool;
-pub use pool::PoolStats;
 use pool::{Connection, Pool};
+pub use pool::{PoolOptions, PoolStats};
 mod query_log;
 pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
 
@@ -67,6 +67,8 @@ pub enum Error {
     Unavailable,
     /// No pool slot became available within the checkout wait budget.
     PoolTimeout,
+    /// The configured number of waiting callers was already reached.
+    PoolQueueFull,
     UnsupportedAuthentication,
     Rejected,
     Constraint(Violation),
@@ -123,8 +125,13 @@ impl<'a> LocalRepo<'a> {
     /// Create a new lazy pool of 1 to 64 connections. Clones share it.
     /// A zero wait fails immediately when all slots are occupied.
     pub fn with_pool(&self, capacity: usize, wait: Duration) -> Result<Self, Error> {
+        self.with_pool_options(PoolOptions::new(capacity, wait))
+    }
+
+    /// Create a distinct pool with optional admission and idle limits.
+    pub fn with_pool_options(&self, options: PoolOptions) -> Result<Self, Error> {
         Ok(Self {
-            pool: Some(Pool::new(capacity, wait)?),
+            pool: Some(Pool::new(options)?),
             ..self.clone()
         })
     }
