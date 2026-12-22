@@ -20,6 +20,7 @@ pub use transaction::{Isolation, Transaction};
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +107,8 @@ pub struct LocalRepo<'a> {
     user: &'a str,
     trace: query_log::Trace,
     statement_capacity: usize,
-    pool: Option<std::sync::Arc<Pool>>,
+    pool: Option<Arc<Pool>>,
+    cancel_listener: Option<Arc<dyn Fn(CancelToken) + Send + Sync>>,
 }
 
 impl<'a> LocalRepo<'a> {
@@ -121,6 +123,7 @@ impl<'a> LocalRepo<'a> {
             trace: query_log::Trace::default(),
             statement_capacity: 0,
             pool: None,
+            cancel_listener: None,
         })
     }
 
@@ -147,6 +150,19 @@ impl<'a> LocalRepo<'a> {
     pub fn with_query_log(&self, log: &QueryLog) -> Self {
         Self {
             trace: query_log::Trace::new(log),
+            ..self.clone()
+        }
+    }
+
+    /// Register a fresh token after checkout, once per standalone call or
+    /// transaction. The listener runs synchronously before the first command.
+    /// Forward the token to another thread and return without waiting.
+    pub fn with_cancel_listener(
+        &self,
+        listener: impl Fn(CancelToken) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            cancel_listener: Some(Arc::new(listener)),
             ..self.clone()
         }
     }
@@ -222,8 +238,9 @@ impl<'a> LocalRepo<'a> {
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
         let timer = self.trace.start(QueryKind::Statement);
         timer.rows(self.connect().and_then(|mut conn| {
-            let result = exchange(&mut conn.socket.stream, &request, AUTOCOMMIT, max_rows)
-                .map(|reply| reply.rows);
+            let result = conn.operation(|stream| {
+                exchange(stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows)
+            });
             conn.finish(&result);
             result
         }))
@@ -249,7 +266,11 @@ impl<'a> LocalRepo<'a> {
     }
 
     fn connect(&self) -> Result<Connection, Error> {
-        Connection::open(self.pool.as_ref(), || self.open_socket())
+        let mut conn = Connection::open(self.pool.as_ref(), || self.open_socket())?;
+        if let Some(listener) = &self.cancel_listener {
+            listener(conn.cancel_token()?);
+        }
+        Ok(conn)
     }
 
     fn open_socket(&self) -> Result<Socket, Error> {
@@ -778,6 +799,63 @@ mod tests {
         backend(&mut wire, b'C', complete);
         backend(&mut wire, b'Z', ready);
         wire
+    }
+
+    #[test]
+    fn late_cancellation_preserves_confirmed_autocommit_and_retires_socket() {
+        use std::net::TcpListener;
+        use std::sync::mpsc::channel;
+        use std::thread;
+
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (send, tokens) = channel();
+        let repo = LocalRepo::new(server.local_addr().unwrap().port(), "pack", "fixture")
+            .unwrap()
+            .with_pool(1, Duration::ZERO)
+            .unwrap()
+            .with_cancel_listener(move |token| assert!(send.send(token).is_ok()));
+        let client = repo.clone();
+        let write = thread::spawn(move || {
+            client.query_one("UPDATE jobs SET worker_id = 1 RETURNING id", &[])
+        });
+
+        // Bound both waits if a regression prevents one of the connections.
+        let (accepted, peers) = channel();
+        let accepts = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = server.accept().unwrap();
+                stream.set_read_timeout(Some(io_timeout())).unwrap();
+                accepted.send(stream).unwrap();
+            }
+        });
+        let mut original = peers.recv_timeout(io_timeout()).unwrap();
+        let mut length = [0; 4];
+        original.read_exact(&mut length).unwrap();
+        let size = u32::from_be_bytes(length) as usize;
+        assert!((8..=256).contains(&size));
+        original.read_exact(&mut vec![0; size - 4]).unwrap();
+        let mut startup = Vec::new();
+        backend(&mut startup, b'R', &[0; 4]);
+        backend(&mut startup, b'K', b"12345678");
+        backend(&mut startup, b'Z', b"I");
+        original.write_all(&startup).unwrap();
+        for tag in b"PBES" {
+            assert_eq!(read_message(&mut original).unwrap().0, *tag);
+        }
+        let token = tokens.recv_timeout(io_timeout()).unwrap();
+        let cancel = thread::spawn(move || token.cancel_query());
+        let mut side = peers.recv_timeout(io_timeout()).unwrap();
+        accepts.join().unwrap();
+        side.read_exact(&mut [0; 16]).unwrap();
+        drop(side);
+        assert_eq!(cancel.join().unwrap(), Ok(true));
+        // Only now deliver confirmation of a write that already committed.
+        original
+            .write_all(&command(&[b"\0\x01\0\0\0\x017"], b"UPDATE 1\0", b"I"))
+            .unwrap();
+        assert_eq!(original.read(&mut [0]).unwrap(), 0);
+        assert_eq!(write.join().unwrap(), Ok(Some(vec![Some(b"7".to_vec())])));
+        assert_eq!(repo.pool_stats().unwrap().idle, 0);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use pack_db::schema::{BigInt, Change, Column, Kind, Table};
 use pack_db::{
     model, BuildError, Database, FetchError, Id, LockingSession, Migration, Order, PageLimit,
     Postgres, PostgresSchema, RowLock, SavepointError, SavepointSession, Select, Session,
-    WriteError, WriteSession,
+    TransactionError, WriteError, WriteSession,
 };
 use std::time::{Duration, Instant};
 
@@ -217,6 +217,50 @@ fn cancel_waiter(db: &Postgres<'_>, owner: &mut PgTransaction, queue: Id) {
     println!("Canceled the blocked worker and rolled back its insert. The earlier handle stayed inactive.");
 }
 
+// Standalone reads and typed writes use the same client. Each checkout
+// delivers a different handle, even when PostgreSQL reuses the backend.
+fn cancel_standalone(db: &Postgres<'static>, owner: &mut PgTransaction, queue: Id) {
+    let (send, handles) = std::sync::mpsc::channel();
+    let client = db.with_cancel_listener(move |token| {
+        assert!(send.send(token).is_ok());
+    });
+    let receive = || handles.recv_timeout(Duration::from_secs(1)).unwrap();
+    let jobs = client.all(pending(queue).unwrap()).unwrap();
+    assert_eq!(jobs.len(), 1);
+    let stale = receive();
+
+    let lock = "SELECT pg_advisory_xact_lock(71)";
+    owner.query(lock, &[], 1).unwrap();
+    let reader = client.clone();
+    let read = std::thread::spawn(move || reader.select(lock, &[], 1));
+    wait_for_peer(owner);
+    assert!(!stale.cancel_query().unwrap());
+    assert!(receive().cancel_query().unwrap());
+    assert_eq!(read.join().unwrap(), Err(Error::QueryCanceled));
+    assert_eq!(db.pool_stats().unwrap().idle, 0);
+
+    let job = &jobs[0];
+    let change = Job::update(Job::id().unwrap(), &job.id)
+        .unwrap()
+        .filter(Job::queue().unwrap(), &job.queue)
+        .unwrap()
+        .set(Job::worker().unwrap(), &Id::new(30).unwrap())
+        .unwrap();
+    let write = std::thread::spawn(move || {
+        assert!(matches!(
+            client.update(change),
+            Err(TransactionError::Operation(WriteError::Adapter(
+                Error::QueryCanceled
+            )))
+        ));
+    });
+    wait_for_peer(owner);
+    assert!(receive().cancel_query().unwrap());
+    write.join().unwrap();
+    assert_eq!(db.count_all(pending(queue).unwrap()).unwrap(), 1);
+    println!("Canceled a standalone read and a typed update. The job is still available.");
+}
+
 fn competing_workers(db: &Postgres<'static>, queue: Id) {
     let mut owner = db.begin().unwrap();
     let held = owner
@@ -284,6 +328,7 @@ fn competing_workers(db: &Postgres<'static>, queue: Id) {
     println!("Recovered from a timeout and claimed job 3 while job 2 was locked.");
 
     cancel_waiter(db, &mut owner, queue);
+    cancel_standalone(db, &mut owner, queue);
 
     let peer = db.clone();
     let waiting = std::thread::spawn(move || {

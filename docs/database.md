@@ -2733,25 +2733,25 @@ Each cursor fetch has a separate budget. Connection setup, client work and the o
 
 ### Canceling a running operation
 
-Use a statement timeout for a fixed deadline. If a caller may abandon work at any time, get a `CancelToken` from the open transaction. Give the handle to the thread that owns the cancellation decision. Keep the transaction on the worker.
+Use a [statement timeout](#statement-timeouts) for a fixed deadline. For caller-initiated cancellation, derive a client for one request. Its listener receives a fresh `CancelToken` on each checkout. Keep the original client for unrelated requests.
 
 ```rust
 pub fn cancellable_read<Q: pack_db::ReadQuery>(
     db: &pack_db::Postgres<'_>,
     query: Q,
-    register: impl FnOnce(pack_db::postgres::CancelToken),
-) -> Result<Vec<Q::Output>, pack_db::TransactionError<
-    pack_db::FetchError<pack_db::postgres::Error>, pack_db::postgres::Error,
->> {
-    use pack_db::{Database, FetchError, Session};
-    db.transaction(|tx| {
-        register(tx.cancel_token().map_err(FetchError::Adapter)?);
-        tx.all(query)
-    })
+    send: std::sync::mpsc::Sender<pack_db::postgres::CancelToken>,
+) -> Result<Vec<Q::Output>, pack_db::FetchError<pack_db::postgres::Error>> {
+    use pack_db::Database;
+    let worker = db.with_cancel_listener(move |token| {
+        let _ = send.send(token);
+    });
+    worker.all(query)
 }
 ```
 
-Have `register` pass the handle to the caller, who can use `token.cancel_query()` while the read is running. The transaction helper rolls back on a failed read.
+On the receiving thread call `token.cancel_query()` while the operation is running. Registration happens synchronously after checkout and before execution. Forward the handle promptly. Waiting for a result or taking another pool slot inside the listener can stall the worker.
+
+A standalone read or `explain` gets its own handle. An operation that performs multiple checkouts, such as a preload, delivers a new handle for each. A typed `db.update(...)` runs in its own transaction and rolls back on cancellation. If you already have a transaction, `tx.cancel_token()?` gives you the same handle the listener received.
 
 The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` before sending the worker to wait on a row lock. Both pool slots are busy. Cancellation uses a short-lived connection to the same loopback server and needs no pool slot.
 
@@ -2761,7 +2761,7 @@ The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` 
 | `Ok(true)` | The [PostgreSQL cancellation exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS) completed. Check the worker's result for `QueryCanceled` to confirm interruption. |
 | `Err(error)` | Delivery was uncertain. The worker still needs to finish or time out. |
 
-**Roll back the entire transaction after a cancellation attempt.** A successful operation racing the request returns `TransactionAborted`. Other failures keep their original error. The driver refuses commit and retires the connection even after a successful rollback. For recovery inside a savepoint, use a [server deadline](#statement-timeouts).
+**Roll back an explicit transaction after a cancellation attempt.** If the operation succeeds during the race, the transaction returns `TransactionAborted` and refuses commit. Other failures keep their original error. A standalone read may still succeed. The driver retires the targeted connection in either case. For recovery inside a savepoint, use a [server deadline](#statement-timeouts).
 
 All handles from one transaction target whichever operation is running in it when the request arrives. Discard them when the transaction ends. They cannot reach a later borrower of the same socket. A stream visitor runs to the end of its current callback. The driver never interrupts commit, rollback or savepoint control. A server that omits its startup cancellation key returns `Error::Unavailable` from `cancel_token()`.
 
@@ -3496,6 +3496,6 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 
 ## Further work
 
-Cancellation outside explicit transactions and reuse of prepared statements across transactions remain open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
+Prepared statement reuse across transactions remains open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.

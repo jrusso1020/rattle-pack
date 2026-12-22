@@ -1,5 +1,7 @@
 //! One pool belongs to a single endpoint, database and role.
-use super::{exchange, prepare, read_message, terminate, verified, Cycle, Error, AUTOCOMMIT};
+use super::{
+    exchange, prepare, read_message, terminate, verified, CancelToken, Cycle, Error, AUTOCOMMIT,
+};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -243,6 +245,8 @@ impl Drop for Permit {
 
 pub(super) struct Connection {
     pub(super) socket: Socket,
+    // This handle belongs to the checkout. It never enters the idle queue.
+    pub(super) cancel: Option<CancelToken>,
     permit: Option<Permit>,
 }
 
@@ -258,12 +262,40 @@ impl Connection {
             Some(socket) => socket,
             None => connect()?,
         };
-        Ok(Self { socket, permit })
+        Ok(Self {
+            socket,
+            permit,
+            cancel: None,
+        })
+    }
+
+    pub(super) fn cancel_token(&mut self) -> Result<CancelToken, Error> {
+        if self.socket.backend.is_none() {
+            return Err(Error::Unavailable);
+        }
+        Ok(self.cancel.get_or_insert_with(CancelToken::new).clone())
+    }
+
+    pub(super) fn cancel_requested(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::requested)
+    }
+
+    // Only application operations activate the handle. In particular, an
+    // already committed autocommit result stays authoritative in a race.
+    pub(super) fn operation<T>(
+        &mut self,
+        execute: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let _active = match &self.cancel {
+            Some(token) => Some(token.activate(self.socket.backend.ok_or(Error::Unavailable)?)?),
+            None => None,
+        };
+        execute(&mut self.socket.stream)
     }
 
     // Cleanup is separate from the caller's already confirmed outcome.
     pub(super) fn finish<T>(mut self, result: &Result<T, Error>) {
-        if !super::synchronized(result) {
+        if !super::synchronized(result) || self.cancel_requested() {
             return;
         }
         if let (Ok(_), Some(permit)) = (result, &mut self.permit) {

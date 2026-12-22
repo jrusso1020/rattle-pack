@@ -35,7 +35,9 @@ Use `LocalRepo::begin` to obtain a dedicated `Transaction` with the server defau
 
 Use [pack_db row locks](../../../docs/database.md#row-locks) for typed locking reads. `Transaction::set_lock_timeout` sets a positive whole number of milliseconds below the socket timeout using SET LOCAL. A rejected duration leaves an active session unchanged. SQLSTATE 55P03 maps to `Error::LockNotAvailable` for both NOWAIT and lock timeouts.
 
-Call `Transaction::cancel_token` before starting work to enable [cancellation from another thread](../../../docs/database.md#canceling-a-running-operation). A token targets one transaction. After a cancellation attempt, roll back the whole transaction. The pool retires the connection. Use `Transaction::set_statement_timeout` for a server deadline that allows savepoint recovery.
+Use `LocalRepo::with_cancel_listener` for [cancellation from another thread](../../../docs/database.md#canceling-a-running-operation). The listener receives one token per checkout, including standalone statements. Forward it and return immediately. An autocommit write can succeed before PostgreSQL acts on the request. The original call preserves confirmed results. Never infer rollback from the cancellation socket closing.
+
+Inside a transaction, use `Transaction::cancel_token` to get the handle directly. A token targets one transaction. After a cancellation attempt, roll back the whole transaction. The pool retires the connection. Use `Transaction::set_statement_timeout` for a server deadline that allows savepoint recovery.
 
 Use [pack_db savepoints](../../../docs/database.md#savepoints) for nested work. The driver uses a fixed mark name. PostgreSQL keeps earlier marks hidden until the newest is released. Each control must confirm its tag and active transaction state. A successful rollback to a mark keeps it alive, so the driver must still release it. An open mark prevents commit.
 

@@ -58,6 +58,16 @@ impl<'a> Postgres<'a> {
         Ok(Self(self.0.with_statement_cache(capacity)?))
     }
 
+    /// Return a client that reports a new [CancelToken] for each standalone
+    /// operation or transaction. Clones share the listener and existing pool.
+    /// The listener holds a checkout. Forward the token and return promptly.
+    pub fn with_cancel_listener(
+        &self,
+        listener: impl Fn(CancelToken) + Send + Sync + 'static,
+    ) -> Self {
+        Self(self.0.with_cancel_listener(listener))
+    }
+
     /// Return a client that records bounded diagnostics for new calls and
     /// transactions. The original client keeps its current settings.
     pub fn with_query_log(&self, log: &QueryLog) -> Self {
