@@ -26,6 +26,10 @@ jobs:
       - run: scripts/check
 
   rattle:
+    strategy:
+      fail-fast: false
+      matrix:
+        proof: [ci-core, ci-models, ci-typed_query, ci-associations]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -50,7 +54,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check linked Rattle proofs, reject mutations and run examples
-        run: scripts/showcase ci-proofs
+        run: scripts/showcase ${{ matrix.proof }}
       - &pressure
         name: Report sampled memory and paging
         if: always() && runner.environment == 'github-hosted'

@@ -105,17 +105,16 @@ contract() {
   scripts/expect-rejection contracts "$work/ignored.rt" remaining-returns-goal
 }
 
-case "${1:-all}" in
-  all|examples)
+mode=${1:-all}
+case "$mode" in
+  all|examples|ci-core)
     run_example shrink crates/check/examples/shrink.rs check
     run_example short_io crates/iotest/examples/short_io.rs iotest
     run_example fragments crates/frame/examples/fragments.rs frame
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example server_dispatch crates/http_server/examples/server_dispatch.rs http http_server
-    run_example models crates/db/examples/models.rs db
-    run_example typed_query crates/db/model/examples/typed_query.rs model
-    run_example associations crates/db/model/examples/associations.rs model
     ;;
+  ci-models|ci-typed_query|ci-associations) ;;
   dispatch)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle dispatch OUTPUT' >&2; exit 2; }
     scripts/stage "$work/dispatch" examples/dispatch/src/main.rs frame http http_server db
@@ -143,9 +142,19 @@ case "${1:-all}" in
   demo|contract) ;;
   *) echo "Usage: $0 [all|demo|examples|contract|server OUTPUT|serving OUTPUT|quickstart OUTPUT|dispatch OUTPUT]" >&2; exit 2 ;;
 esac
-if [[ ${1:-all} == demo || ${1:-all} == all ]]; then
+# Split the slow linked model examples on CI only.
+if [[ $mode == all || $mode == examples || $mode == ci-models ]]; then
+  run_example models crates/db/examples/models.rs db
+fi
+if [[ $mode == all || $mode == examples || $mode == ci-typed_query ]]; then
+  run_example typed_query crates/db/model/examples/typed_query.rs model
+fi
+if [[ $mode == all || $mode == examples || $mode == ci-associations ]]; then
+  run_example associations crates/db/model/examples/associations.rs model
+fi
+if [[ $mode == demo || $mode == all || $mode == ci-core ]]; then
   run_example demo examples/stream-lab/src/main.rs check frame iotest http
 fi
-if [[ ${1:-all} == contract || ${1:-all} == all ]]; then
+if [[ $mode == contract || $mode == all || $mode == ci-core ]]; then
   contract
 fi
