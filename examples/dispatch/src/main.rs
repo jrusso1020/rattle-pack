@@ -50,6 +50,7 @@ fn route(
     repo: &Postgres<'_>,
     req: &Request,
     label: &mut &'static str,
+    report: &mut Option<store::WriteReport>,
 ) -> Result<Response, Failure> {
     let mut target = req.target.splitn(2, |b| *b == b'?');
     let path = target.next().ok_or(Failure::Invalid)?;
@@ -102,7 +103,7 @@ fn route(
         }
         [b"", b"projects", p, b"tickets"] if post => (
             created,
-            store::create_ticket(repo, id(p)?, input::ticket(&req.body)?)?.json(),
+            store::create_ticket(report, repo, id(p)?, input::ticket(&req.body)?)?.json(),
         ),
         [b"", b"projects", p, b"tickets", t] if get => {
             if after.is_some() {
@@ -125,7 +126,7 @@ fn route(
         }
         [b"", b"projects", p, b"tickets", t, b"move"] if post => (
             ok,
-            store::move_ticket(repo, id(p)?, id(t)?, input::movement(&req.body)?)?.json(),
+            store::move_ticket(report, repo, id(p)?, id(t)?, input::movement(&req.body)?)?.json(),
         ),
         [b"", b"projects", p, b"tickets", t, b"events", v] if get => {
             if query.is_some() {
@@ -183,7 +184,7 @@ fn serve(
             Ok(0) => {
                 if parser.finish().is_err() {
                     if let Some(start) = started {
-                        log.record(start, b"", "unparsed", Status::BadRequest);
+                        log.record(start, b"", "unparsed", Status::BadRequest, None);
                     }
                     stream.write_all(&encode_response(Status::BadRequest, b"", true, false))?;
                 }
@@ -199,7 +200,7 @@ fn serve(
             let (used, next) = match parser.push(rest) {
                 Ok(pair) => pair,
                 Err(error) => {
-                    log.record(start, b"", "unparsed", error.status());
+                    log.record(start, b"", "unparsed", error.status(), None);
                     return stream.write_all(&encode_response(error.status(), b"", true, false));
                 }
             };
@@ -213,12 +214,13 @@ fn serve(
                 let head = request.method == b"HEAD";
                 let mut close = request.close || count >= 16;
                 let mut label = "unmatched";
-                let result = route(repo, &request, &mut label).unwrap_or_else(fail);
+                let mut report = None;
+                let result = route(repo, &request, &mut label, &mut report).unwrap_or_else(fail);
                 let status = match &result {
                     Response::Json(status, _) => *status,
                     Response::Export(_) => Status::Ok,
                 };
-                log.record(start, &request.method, label, status);
+                log.record(start, &request.method, label, status, report);
                 started = None;
                 let wire = match result {
                     Response::Json(status, json) => {
