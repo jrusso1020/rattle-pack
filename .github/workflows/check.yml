@@ -87,7 +87,15 @@ jobs:
         if: github.event_name != 'push' && env.DB_EXAMPLE != 'dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: timeout 120 scripts/ci-seed restore || echo "No usable seed, building cold"
+        run: |
+          # The packages archive alone is about 2 GB compressed.
+          timeout 300 scripts/ci-seed restore || {
+            if [[ $? == 124 ]]; then
+              echo "::warning::Cache restore timed out after five minutes, building cold"
+            else
+              echo "No usable seed, building cold"
+            fi
+          }
       - name: Exercise the proved consumer against fresh PostgreSQL
         run: |
           dir="$RUNNER_TEMP/proof-cache"

@@ -22,6 +22,6 @@ The example splits an HTTP body across reads and immediately parses the followin
 
 ## Before opening a pull request
 
-Run `scripts/check` from the root with Bash, Python 3, stable Rust, rustfmt and Clippy. It checks generated files, formatting, package dependencies, tests, examples and replay offline. Run `scripts/showcase ci` for linked proofs and live examples if you have the [Docker prerequisites](README.md#see-it-work). The separate [Bazel build](docs/verification.md#separate-crates) exercises external consumers. Pull requests to main run all three jobs.
+Run `scripts/check` from the root with Bash, Python 3, stable Rust, rustfmt and Clippy. It checks generated files, formatting, package dependencies, tests, examples and replay offline. Run `scripts/showcase ci` for linked proofs and live examples if you have the [Docker prerequisites](README.md#see-it-work). The separate [Bazel build](docs/verification.md#separate-crates) exercises external consumers. Pull requests to main run all three gates across parallel jobs. See the [hosted measurements](docs/plans/2026-12-22-ci.md#hosted-results) and [cache policy](docs/verification.md#hosted-bazel-cache) when investigating slow runs.
 
 Describe the behavior and why it matters, list the checks you ran and name any you skipped. Include a reproduction or example for public changes. Keep unrelated refactors separate. Only contribute material you can distribute under the [MIT license](LICENSE). Follow the [code of conduct](CODE_OF_CONDUCT.md).
