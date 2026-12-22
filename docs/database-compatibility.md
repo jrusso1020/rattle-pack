@@ -1,0 +1,36 @@
+# Choosing a database feature
+
+Use [`pack_db`](../crates/db) for a Rattle application on a disposable PostgreSQL database. The driver connects to IPv4 loopback with trust authentication. It has no password authentication, verified TLS or remote connections. Keep real data and public traffic out of this setup.
+
+Start with [Notes](../examples/notes/src/model.rs) to follow one record from validated input through a typed insert, a version check and an appended revision. Then read [Dispatch](../examples/dispatch/src/store.rs) to see a ticket scoped by project, a status change and a history entry committed together. Both applications declare relationships with `associations!` and keep HTTP policy outside the library.
+
+## Coming from Ecto or Active Record
+
+| Familiar operation | How to do it in `pack_db` | Boundary to plan for |
+| --- | --- | --- |
+| [Declare associations](https://hexdocs.pm/ecto/Ecto.Schema.html) | [Declare both directions](database.md#typed-writes-and-associations) with `has_many` or `has_one`. Load explicitly with `preload` or a join. | Record access never fetches related data. A [through relationship](database.md#many-to-many-reads) uses an explicit join model. |
+| [Cast associated changes](https://hexdocs.pm/ecto/Ecto.Changeset.html#cast_assoc/3) | Use [nested changesets](database.md#nested-changesets) for a parent and one bounded collection. | Omitted children stay in place. Enable unlink or delete explicitly. |
+| [Protect an edit against concurrent changes](https://guides.rubyonrails.org/active_record_querying.html#optimistic-locking) | Use `optimistic_lock` with [`update_checked` or `delete_checked`](database.md#checked-writes). | A guarded miss uses a second statement to distinguish a visible conflict from a missing row. Keep visibility conditions in the key or `filter`. |
+| [Insert a collection](https://hexdocs.pm/ecto/Ecto.Repo.html#c:insert_all/3) | Give [`insert_all`](database.md#bulk-writes) typed inserts. Choose `insert_all_returning` to decode returned records. | Each statement has 16 binding slots. Three bound fields per row fit five rows per statement. |
+| [Reverse a schema change](https://guides.rubyonrails.org/active_record_migrations.html) | Supply the inverse with [`reversible_schema` or `with_down`](database.md#reverting-migrations). | The runner rejects a target that crosses a forward-only version. It never infers a destructive inverse. |
+| [Control connection demand](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/ConnectionPool.html) | Use [`PoolOptions`](database.md#connection-pooling) for capacity, checkout wait, queue size and idle retirement. | Each transaction owns a slot. Prepared statements are reused within that transaction and cleared on return. |
+
+A bounded read returns at most 64 rows and 64 fields per row. For example, requesting two children per parent fits 32 parents in [one preload](database.md#per-parent-limits). Use [keyset pages](database.md#keyset-pages-and-batch-reads) across transactions or [stream rows](database.md#streaming-inside-a-transaction) in one transaction for larger scans.
+
+## Behavior without a direct equivalent
+
+- **Multi-step relationships.** Use [explicit joins](database.md#joining-multiple-associations) for a path like activity → ticket → project. The declaration macro has no general [polymorphic association](https://guides.rubyonrails.org/association_basics.html#polymorphic-associations) that switches target tables by a type column.
+- **Search.** Dispatch combines [escaped substring matching](database.md#text-search) with a trigram index. The query builder has no typed [full-text search](https://guides.rubyonrails.org/active_record_postgresql.html#full-text-search) operators for `tsvector` and `tsquery`.
+- **Concurrent indexes.** [Ecto migrations](https://hexdocs.pm/ecto_sql/Ecto.Migration.html) offer concurrent index operations. The [migration runner](database.md#schema-migrations) wraps changes and history in a transaction. Keep `CREATE INDEX CONCURRENTLY` out of its scripts.
+- **Replica routing.** Pass the selected repository to the operation. The driver has no automatic [writer and replica switching](https://guides.rubyonrails.org/active_record_multiple_databases.html).
+
+## PostgreSQL versions
+
+| Environment | Evidence | Scope |
+| --- | --- | --- |
+| PostgreSQL 16 | [Pinned disposable database](../scripts/isolated-db), [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch) | Project target. Run `scripts/showcase notes` and `scripts/showcase dispatch` for native Rattle checks with SQL and HTTP clients. |
+| PostgreSQL 16.4 and 17.6 | Local release-mode Cargo runs of both applications on isolated loopback ports | Fresh install, repeat install, upgrade from populated version 1 to 5, reversal and reapplication of version 5, snapshot comparison, HTTP writes and recovery after a history insert failed. |
+
+PostgreSQL 17 has limited application coverage. The native suite, structure export and restore, and the full field and query examples still need verification on that major version. Compare snapshots using the same server version and settings as the database you target.
+
+SQLite and MySQL have no working adapters. The SQLite placeholder renderer exercises the [driver contract](database.md#adding-a-driver) with a test double. See the [database checklist](database-roadmap.md) for remaining work.

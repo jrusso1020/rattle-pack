@@ -2,6 +2,8 @@
 
 The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.pm/ecto/Ecto.Repo.html) and [Active Record](https://guides.rubyonrails.org/active_record_basics.html). Track observable behavior here. Check off a capability only with an independent consumer and appropriate regression tests. A working local demonstration does not establish production readiness. Expand this list as differences surface.
 
+See [how the API compares with Ecto and Active Record](database-compatibility.md) and [which PostgreSQL versions have been exercised](database-compatibility.md#postgresql-versions).
+
 ## PostgreSQL
 
 ### Records and relationships
@@ -125,7 +127,7 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 
 ## Release and subsequent drivers
 
-1. [ ] Reconcile the checklist with reference documentation, close gaps and publish explicit capability and compatibility tables. Verify all documented examples, concurrency, errors and upgrade paths on supported PostgreSQL versions.
+1. [ ] Review the [capability and compatibility tables](database-compatibility.md) against the release candidate. Close gaps, verify all documented examples, concurrency, errors and upgrade paths on each supported PostgreSQL version, and publish the verified tables.
 2. [ ] Run full Cargo, Rattle, Bazel and external consumer gates, complete the open-source release review and confirm publication authority before pushing or publishing.
 3. [ ] After PostgreSQL release, implement SQLite with the common behavioral suite and document SQLite-specific differences.
 4. [ ] Repeat for MySQL with real server tests for generated keys, locking, upserts, transaction boundaries and type behavior.

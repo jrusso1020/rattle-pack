@@ -2,6 +2,8 @@
 
 One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16. Use the local driver only with disposable data on isolated loopback.
 
+[Compare the API with Ecto and Active Record](../../docs/database-compatibility.md) or check [PostgreSQL version coverage](../../docs/database-compatibility.md#postgresql-versions).
+
 ## Add it to an application
 
 With sibling checkouts, add this to your Cargo manifest.
@@ -11,7 +13,7 @@ With sibling checkouts, add this to your Cargo manifest.
 pack_db = { path = "../rattle-pack/crates/db" }
 ```
 
-For Rattle, [configure the workspace](../../README.md#use-a-package) and depend on `@rattle_pack//crates/db:pack_db` and the standard library. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames.
+For Rattle, [configure the workspace](../../README.md#use-a-package) and depend on `@rattle_pack//crates/db:pack_db` and the standard library. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames and structured logging.
 
 ## Try a schema
 
@@ -101,6 +103,8 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) and [nullable and text keys](../../docs/database.md#nullable-and-text-cursors) |
+| Limit simultaneous workers and waiting callers | `postgres::PoolOptions`, `Postgres::with_pool_options`, `pool_stats` | [Connection pooling](../../docs/database.md#connection-pooling) |
+| Set a deadline on a statement | `PgTransaction::set_statement_timeout` | [Worker recovery](../../docs/database.md#statement-timeouts) |
 | [Reuse generated SQL in one transaction](../../docs/database.md#reusing-prepared-statements) | `Postgres::with_statement_cache` | [Inventory import](examples/bulk.rs) |
 | Count and time calls without SQL or values | `Postgres::with_query_log`, `postgres::QueryLog` | [Query events](../../docs/database.md#counting-and-timing-queries) |
 | Inspect a plan without running the read | `db.explain`, `tx.explain`, `QueryPlan` | [PostgreSQL 16+ plans](../../docs/database.md#inspecting-a-query-plan) |

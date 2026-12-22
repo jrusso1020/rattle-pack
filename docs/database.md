@@ -8,7 +8,7 @@ The first vertical slice is a notes application. A new note accepts only a body.
 
 ## Storage contract
 
-1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
+1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes. Keep generated IDs and relationships out of writable form fields.
 2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
 3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. The default opens a fresh connection. An opt-in [connection pool](#connection-pooling) resets the backend between uses.
 4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
@@ -3462,6 +3462,6 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 
 ## Further work
 
-Test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
+Client-initiated cancellation and reuse of prepared statements across transactions remain open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.
