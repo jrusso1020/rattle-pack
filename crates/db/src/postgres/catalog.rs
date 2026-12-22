@@ -235,7 +235,58 @@ ORDER BY t.relname::text COLLATE "C", m.section, m.pos, m.label COLLATE "C" LIMI
 const MAX_OBJECTS: usize = 8192;
 const MAX_BYTES: usize = 1024 * 1024;
 
+/// Extension control files belong to the server. Installation is per database.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExtensionStatus {
+    Unavailable,
+    Available {
+        default_version: Option<String>,
+    },
+    Installed {
+        schema: String,
+        version: String,
+        default_version: Option<String>,
+    },
+}
+
 impl Postgres<'_> {
+    /// Inspect one extension without installing or changing it. An installed
+    /// extension can outlive its server files, so its default version may be absent.
+    pub fn extension_status(&self, name: &str) -> Result<ExtensionStatus, Error> {
+        if name.is_empty() || name.len() > 63 || name.as_bytes().contains(&0) {
+            return Err(Error::InvalidInput);
+        }
+        let Some(fields) = self.0.query_one(
+            "SELECT a.default_version, e.extversion, n.nspname
+             FROM pg_catalog.pg_available_extensions a
+             FULL JOIN pg_catalog.pg_extension e ON a.name = e.extname
+             LEFT JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+             WHERE COALESCE(a.name, e.extname)::text = $1",
+            &[name.as_bytes()],
+        )?
+        else {
+            return Ok(ExtensionStatus::Unavailable);
+        };
+        let row = Row::new(&fields, 3).map_err(|_| Error::Protocol)?;
+        let text = |i| {
+            row.optional(i)
+                .map_err(|_| Error::Protocol)?
+                .map(|bytes| std::str::from_utf8(bytes).map(str::to_owned))
+                .transpose()
+                .map_err(|_| Error::Protocol)
+        };
+        let default_version = text(0)?;
+        match (text(1)?, text(2)?) {
+            (Some(version), Some(schema)) => Ok(ExtensionStatus::Installed {
+                schema,
+                version,
+                default_version,
+            }),
+            (None, None) => Ok(ExtensionStatus::Available { default_version }),
+            _ => Err(Error::Protocol),
+        }
+    }
+
     /// Inspect ordinary and partitioned tables, including untracked databases.
     pub fn inspect_schema(&self, namespace: &str) -> CatalogResult<SchemaInfo> {
         self.transaction_at(Isolation::ReadCommitted, |tx| {

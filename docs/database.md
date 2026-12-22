@@ -3039,11 +3039,31 @@ The queue index orders parcels within a stage and carries the room number for re
 - `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
 - `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
 - Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
-- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`.
+- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension` and `DropExtension`.
 
 ### Extensions and operator classes
 
-- Have an administrator provision any required extensions before the migration. Specify the schema that contains the operator class.
+[Dispatch](../examples/dispatch/src/schema.rs) already searches ticket titles with a bound `ILIKE` pattern. Version 5 gives PostgreSQL the option to use a [trigram index](https://www.postgresql.org/docs/16/pgtrgm.html) even when the pattern starts with `%`. Short or common terms can still favor a different plan. Check [the query plan](https://www.postgresql.org/docs/16/using-explain.html) with representative data.
+
+```rust
+pub fn title_search() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::schema::{Change, Index, IndexMethod, OperatorClass};
+    use pack_db::{Migration, PostgresSchema};
+
+    let titles = Index::new("tickets_by_title", "tickets")
+        .using(IndexMethod::Gin)
+        .key(OperatorClass::GinTrgm("public").on("title"));
+    Migration::reversible_schema(
+        5, "tickets_by_title", PostgresSchema,
+        &[Change::CreateExtension("pg_trgm"), Change::CreateIndex(titles)],
+        &[Change::DropIndex("tickets_by_title"), Change::DropExtension("pg_trgm")],
+    )
+}
+```
+
+- Call `db.extension_status("pg_trgm")?` to inspect `pack_db::postgres::catalog::ExtensionStatus`. An extension can be unavailable, available on the server, or installed in this database. Installed status includes the schema and installed version. The server default version can be absent. Check the schema before choosing the operator class.
+- [Creating an extension](https://www.postgresql.org/docs/16/sql-createextension.html) runs server-provided code. Use reviewed extensions and a target schema where only trusted roles can create objects. The administrator must supply the extension files and installation privileges. The migration uses the server default version and installs objects in the migration schema. Use a static identifier such as `pg_trgm` or hyphenated components such as `uuid-ossp`.
+- Extensions are database-wide. The example assumes exclusive ownership and fails if `pg_trgm` is already installed. For a shared installation, provision it separately and include only the index steps in both directions. [Dropping an extension](https://www.postgresql.org/docs/16/sql-dropextension.html) uses `RESTRICT`. A second dependent index aborts the reversal and preserves the first index and migration history.
 - Apply a class to one key using `.on(...)`. Use `GinTrgm(schema)` or `GistTrgm(schema)` for text, `TextPattern` for B-tree text patterns, or `JsonbPath` for [GIN containment and JSON path searches](https://www.postgresql.org/docs/16/datatype-json.html#JSON-INDEXING). Keep the default JSONB class when you need key existence. `OperatorClass::Named { schema, name }` quotes each identifier separately and leaves method and type checks to PostgreSQL.
 
 ### Named checks, unique keys and exclusions

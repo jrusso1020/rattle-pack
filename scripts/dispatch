@@ -27,10 +27,21 @@ INSERT INTO tickets(project_id,title,priority) VALUES (1,'Preserve history','nor
 INSERT INTO activity(ticket_id,version,status) VALUES (1,1,'open');
 SQL
   migrate_app "$dispatch_binary" examples/dispatch/schema.jsonl
-  # Preserve the UUID and legacy event while rolling back the board index.
+  # A second index depends on pg_trgm. RESTRICT must roll back the entire reversal.
   ticket_key=$(sql -Atc 'SELECT public_id FROM tickets WHERE id = 1')
+  sql -q -c 'CREATE INDEX project_search ON projects USING gin(name public.gin_trgm_ops)'
+  if docker exec "$client" /tmp/migrator --revert-to 4 >"$tmp/dependent" 2>&1; then
+    echo 'Unexpected success dropping a shared extension.' >&2
+    exit 1
+  fi
+  grep -Fq 'Revert { version: 5' "$tmp/dependent"
+  [[ $(sql -Atc "SELECT max(version) = 5 AND to_regclass('public.tickets_by_title') IS NOT NULL
+    AND to_regclass('public.project_search') IS NOT NULL FROM pack_migrations") == t ]]
+  sql -q -c 'DROP INDEX public.project_search'
   docker exec "$client" /tmp/migrator --revert-to 3
-  [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NULL") == t ]]
+  [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NULL
+    AND to_regclass('public.tickets_by_title') IS NULL
+    AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_trgm')") == t ]]
   check_structure_restore "$dispatch_binary" dispatch_app examples/dispatch/schema.jsonl
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc 'SELECT public_id FROM tickets WHERE id = 1') == "$ticket_key" ]]
@@ -130,6 +141,10 @@ SELECT has_column_privilege('dispatch_app', 'public.tickets', 'status', 'UPDATE'
   AND NOT has_column_privilege('dispatch_app', 'public.tickets', 'public_id', 'INSERT')
   AND NOT has_column_privilege('dispatch_app', 'public.tickets', 'public_id', 'UPDATE')
   AND NOT has_table_privilege('dispatch_app', 'public.pack_migrations', 'INSERT')
+  AND NOT has_schema_privilege('dispatch_app', 'public', 'CREATE')
+  AND EXISTS (SELECT FROM pg_index i JOIN pg_opclass c ON c.oid = i.indclass[0]
+    WHERE i.indexrelid = 'public.tickets_by_title'::regclass
+    AND c.opcnamespace = 'public'::regnamespace AND c.opcname = 'gin_trgm_ops')
   AND has_column_privilege('dispatch_app', 'public.activity', 'status', 'INSERT')
   AND NOT has_column_privilege('dispatch_app', 'public.activity', 'occurred_at', 'INSERT')
   AND NOT has_column_privilege('dispatch_app', 'public.activity', 'occurred_at', 'UPDATE')

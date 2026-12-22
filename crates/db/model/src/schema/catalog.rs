@@ -202,6 +202,8 @@ struct Catalog {
     declared: Vec<Name>,
     tables: Vec<Relation>,
     indexes: Vec<TrackedIndex>,
+    // Extension names are database-wide and independent of relation names.
+    extensions: Vec<(Name, bool)>,
     removed: Vec<Name>,
 }
 
@@ -641,6 +643,21 @@ impl Catalog {
                 )?;
                 for term in &index.keys {
                     self.index_key(index.table, *term, index.method)?;
+                }
+            }
+            Change::CreateExtension(name) | Change::DropExtension(name) => {
+                // Quoted extension names can also contain hyphens, as in uuid-ossp.
+                if name.len() > 63 || name.split('-').any(|part| identifier(part).is_err()) {
+                    return Err(SchemaError::InvalidIdentifier(name));
+                }
+                let create = matches!(change, Change::CreateExtension(_));
+                if let Some((_, installed)) = self.extensions.iter_mut().find(|(n, _)| n == name) {
+                    if *installed == create {
+                        return Err(SchemaError::Duplicate(name));
+                    }
+                    *installed = create;
+                } else {
+                    self.extensions.push((name, create));
                 }
             }
             Change::Sql(sql) => {

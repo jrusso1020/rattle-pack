@@ -421,6 +421,12 @@ impl SchemaDialect for InSchema {
                     index.predicate = *predicate;
                     sql.push_str(&index_sql(&namespace, &index));
                 }
+                Change::CreateExtension(name) => sql.push_str(&format!(
+                    "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace};\n"
+                )),
+                Change::DropExtension(name) => {
+                    sql.push_str(&format!("DROP EXTENSION \"{name}\" RESTRICT;\n"))
+                }
                 Change::Sql(raw) => {
                     sql.push_str(raw);
                     if !raw.ends_with('\n') {
@@ -615,11 +621,20 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
             1,
             "search",
             PostgresSchema::in_schema("addons"),
-            &[Change::CreateIndex(search), Change::CreateIndex(prefix)],
-            &[Change::DropIndex("prefix"), Change::DropIndex("search")],
+            &[
+                Change::CreateExtension("pg_trgm"),
+                Change::CreateIndex(search),
+                Change::CreateIndex(prefix),
+            ],
+            &[
+                Change::DropIndex("prefix"),
+                Change::DropIndex("search"),
+                Change::DropExtension("pg_trgm"),
+            ],
         )
         .unwrap();
         assert_eq!(migration.sql(), concat!(
+            "CREATE EXTENSION \"pg_trgm\" WITH SCHEMA \"addons\";\n",
             "CREATE INDEX search ON \"addons\".items USING gin (title \"addons\".\"gin_trgm_ops\", info \"pg_catalog\".\"jsonb_path_ops\");\n",
             "CREATE INDEX prefix ON \"addons\".items (lower(title COLLATE \"C\") \"pg_catalog\".\"text_pattern_ops\" ASC);\n"
         ));
@@ -628,6 +643,7 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
             Some(concat!(
                 "DROP INDEX \"addons\".prefix RESTRICT;\n",
                 "DROP INDEX \"addons\".search RESTRICT;\n",
+                "DROP EXTENSION \"pg_trgm\" RESTRICT;\n"
             ))
         );
     }

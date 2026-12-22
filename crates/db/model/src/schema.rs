@@ -416,6 +416,11 @@ mod constraint;
 pub use constraint::{Check, CheckExpr, Compare, Exclude, Exclusion, ExclusionMethod, Unique};
 
 pub enum Change {
+    /// Install a server-provided extension in this migration's schema.
+    /// Fail if the database already has an extension with this name.
+    CreateExtension(Name),
+    /// Remove a database-wide extension without cascading to dependent objects.
+    DropExtension(Name),
     AddCheck(Check),
     AddUnique(Unique),
     AddExclusion(Exclusion),
@@ -589,6 +594,27 @@ mod tests {
         validate(changes)
             .err()
             .expect("invalid declaration accepted")
+    }
+
+    #[test]
+    fn extension_names_and_lifecycle_are_checked_independently_of_tables() {
+        use Change::{CreateExtension, DropExtension};
+        for bad in ["", "pg.trgm", "pg--trgm", "pg_trgm\""] {
+            assert_eq!(
+                rejected(&[CreateExtension(bad)]),
+                SchemaError::InvalidIdentifier(bad)
+            );
+        }
+        assert_eq!(
+            rejected(&[CreateExtension("pg_trgm"), CreateExtension("pg_trgm")]),
+            SchemaError::Duplicate("pg_trgm")
+        );
+        assert!(validate(&[
+            CreateExtension("uuid-ossp"),
+            DropExtension("uuid-ossp"),
+            CreateExtension("uuid-ossp"),
+        ])
+        .is_ok());
     }
 
     #[test]
