@@ -143,6 +143,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
 | Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
 | Identify a failed step and roll back earlier writes | `plan`, `tap`, `then`, `run` | [Named steps](../../docs/database.md#named-transaction-steps) |
+| Test real writes and roll back successful results | `db.sandbox`, `db.sandbox_at`, `plan.sandbox`, `SandboxError` | [Testing with rollback](../../docs/database.md#testing-with-rollback) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
 
 Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts) and two writers competing for the same price. Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
@@ -159,9 +160,9 @@ Run `scripts/showcase notes` from the repository root with the [showcase prerequ
 
 1. Insert a note with a bound value and decode its ID and [creation time](../../docs/database.md#utc-timestamps). Bind that instant in a filter and verify the minimum and maximum agree.
 2. Run a typed SELECT through the same session. The transaction sees the new note. A second connection cannot see it.
-3. Return an application error and check the note is absent after rollback.
+3. Return the ID from `db.sandbox` and check the note is absent after rollback.
 4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.
-5. Start a [named transaction](../../docs/database.md#named-transaction-steps). Insert a note and revision, then attempt a duplicate. Check that the error identifies `duplicate_revision` and that both successful inserts rolled back.
+5. Test a [named transaction](../../docs/database.md#named-transaction-steps) with `plan.sandbox()`. Insert a note and revision and verify cleanup. Run the plan again with a duplicate revision step. Check that the error identifies `duplicate_revision` and that both successful inserts rolled back.
 6. Register an [after-commit callback](../../docs/database.md#transaction-callbacks) inside a savepoint. Check that a failed callback leaves one committed note and revision and the next callback still runs.
 
 Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgres::new(5432, "pack", "pack_app")` inside the isolated sandbox.

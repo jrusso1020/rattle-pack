@@ -115,7 +115,8 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [x] [Extension installation, inspection and restricted removal](database.md#extensions-and-operator-classes) with per-key operator classes, including qualified custom classes. [Dispatch](../examples/dispatch/src/migrations/v0005.rs) uses `pg_trgm` for title search and checks reversal with a dependent index.
 - [ ] Extension version selection and upgrades, additional defaults, association links beyond two columns and safe nontransactional operations.
 - [ ] Supported authenticated transport, verified TLS, pooling, cancellation, backpressure, timeouts and connection recovery.
-- [ ] Prepared statement reuse, transaction-aware test isolation, query instrumentation, redaction and performance baselines.
+- [x] [Rollback-only tests](database.md#testing-with-rollback) with a dedicated session, optional isolation level, named plans and deferred constraint checks. [Notes](../crates/db/examples/transaction.rs) returns results after rollback. [Booking tests](../crates/db/examples/constraints.rs) detect an overlap before cleanup.
+- [ ] Prepared statement reuse, query instrumentation, redaction and performance baselines.
 
 ## Release and subsequent drivers
 

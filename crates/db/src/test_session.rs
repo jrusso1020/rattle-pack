@@ -64,3 +64,9 @@ impl Session for Trace {
         self.event("rollback")
     }
 }
+
+impl SandboxSession for Trace {
+    fn check_constraints(&mut self) -> Result<(), Label> {
+        self.event("check")
+    }
+}

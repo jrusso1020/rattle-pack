@@ -2712,6 +2712,36 @@ pub mod note_plan {
 
 A plan never replays steps. Return an error to abort. For example, an `Ok(None)` from a scoped update counts as success until you convert it to a domain error. Run `scripts/showcase notes` for a [three-step example](../crates/db/examples/transaction.rs) that verifies a duplicate revision undoes both prior inserts.
 
+## Testing with rollback
+
+Use `db.sandbox` when a test needs real database behavior and should leave the original rows intact. It opens a dedicated transaction, runs your callback once, checks pending constraints, then rolls back. A successful test can return a value without inventing an application error to cancel a write.
+
+The [Notes plan above](#named-transaction-steps) can run unchanged in a test. Use a fresh instance of the plan each time. This example also shows how to test a single write directly.
+
+```rust
+pub fn test_note_writes(db: &pack_db::Postgres<'_>) {
+    use note_plan::Note;
+    use pack_db::{Database, PageLimit, Text, WriteSession};
+
+    let body = Text::parse(b"Test note", 256).unwrap();
+    let note = note_plan::create(db, body).sandbox().unwrap();
+    let mut lookup = Note::select(PageLimit::new(1).unwrap()).unwrap();
+    lookup.eq(&Note::id().unwrap(), &note.id).unwrap();
+    assert!(!db.exists(lookup).unwrap());
+
+    let change = Note::insert().unwrap().set(Note::body().unwrap(), &note.body).unwrap();
+    let saved = db.sandbox(|tx| tx.insert(change)).unwrap().unwrap();
+    assert_eq!(saved.body, note.body);
+}
+```
+
+- Keep all work that must roll back on the supplied `tx`. A released [savepoint](#savepoints) still belongs to the sandbox. A separate call on `db` uses another connection and can commit independently. Import `TransactionIsolation` to choose a level with `db.sandbox_at(Isolation::RepeatableRead, ...)`.
+- PostgreSQL checks deferred constraints with [`SET CONSTRAINTS ALL IMMEDIATE`](https://www.postgresql.org/docs/16/sql-set-constraints.html) after a successful callback. Run `scripts/showcase constraints` to see an [overlapping reservation](../crates/db/examples/constraints.rs) return a row and then fail validation. This also prevents an ignored statement rejection from passing the test on an aborted session.
+- `SandboxError::Begin` means the callback never ran. `Operation` retains the original error, including a failed plan step. Invalid plan names fail before opening a connection. `Check` identifies validation failure. For both `Operation` and `Check`, inspect `rollback` for a second error. `SandboxError::Rollback` means only cleanup failed. A panic drops the session without confirming rollback to the caller.
+- Use isolated test databases. Like [Ecto's sandbox](https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.Sandbox.html) and [Rails transactional tests](https://guides.rubyonrails.org/testing.html#transactions), this pattern scopes cleanup to the test transaction. Here ownership is explicit through a mutable borrow. Other processes and connections do not join automatically. [Sequence values](https://www.postgresql.org/docs/16/functions-sequence.html) can advance and external side effects survive. Use a disposable database with real commits to test after-commit callbacks, commit-time failures and cross-connection behavior.
+
+Run `scripts/showcase notes` for the [working example](../crates/db/examples/transaction.rs). The harness checks the final notes and revisions with an independent SQL connection.
+
 ## Transaction callbacks
 
 Suppose a search index needs the ID of a newly committed note. Save the note and its first revision together. Schedule indexing only after both writes commit. The callback can borrow an index client or move an ID into its closure. It cannot keep the transaction session.

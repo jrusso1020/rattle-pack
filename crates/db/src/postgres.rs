@@ -12,7 +12,8 @@ pub use schema::PostgresSchema;
 
 use super::savepoint;
 use pack_model::database::{
-    Database, SavepointError, SavepointSession, Session, StreamingSession, TransactionIsolation,
+    Database, SandboxSession, SavepointError, SavepointSession, Session, StreamingSession,
+    TransactionIsolation,
 };
 use pack_model::{
     BulkSession, BulkStatement, ConstraintKind, Dialect, PageLimit, RawRow, RawRows,
@@ -89,6 +90,12 @@ impl Session for PgTransaction {
     }
     fn rollback(self) -> Result<(), Error> {
         self.0.rollback()
+    }
+}
+
+impl SandboxSession for PgTransaction {
+    fn check_constraints(&mut self) -> Result<(), Error> {
+        self.0.check_constraints()
     }
 }
 

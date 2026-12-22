@@ -1,6 +1,8 @@
 //! Typed, named steps on a single borrowed transaction.
 use super::super::verified;
-use super::{Database, TransactionError, TransactionIsolation};
+use super::{
+    Database, SandboxError, SandboxResult, SandboxSession, TransactionError, TransactionIsolation,
+};
 
 type Name = &'static str;
 
@@ -155,6 +157,19 @@ impl<'db, D: Database, A: PlanSteps<D::Tx>> TransactionPlan<'db, D, A> {
             }
         }
         Ok(())
+    }
+
+    /// Validate names before opening a [Database::sandbox]. Return the final
+    /// value after rollback, retaining step names on operation failure.
+    pub fn sandbox(self) -> SandboxResult<A::Output, PlanError<A::Error>, D::Error>
+    where
+        D::Tx: SandboxSession,
+    {
+        self.validate().map_err(|error| SandboxError::Operation {
+            error,
+            rollback: None,
+        })?;
+        self.db.sandbox(|tx| self.steps.execute(tx))
     }
 
     /// Validate the plan and run it once. Only the final value crosses commit.

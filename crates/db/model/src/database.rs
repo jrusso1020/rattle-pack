@@ -282,6 +282,34 @@ pub trait SavepointSession: Session {
         F: FnOnce(&mut Self) -> Result<T, E>;
 }
 
+/// A driver that can validate outstanding constraints before test rollback.
+/// The check runs only after the callback succeeds, on its original session.
+pub trait SandboxSession: Session {
+    /// Force deferred checks and reject an aborted transaction. This may
+    /// change constraint timing for the remainder of the transaction.
+    fn check_constraints(&mut self) -> Result<(), Self::Error>;
+}
+
+/// A sandbox never commits. Operation and check failures retain any
+/// additional failure to confirm rollback.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SandboxError<E, D> {
+    Begin(D),
+    Operation {
+        error: E,
+        rollback: Option<Box<D>>,
+    },
+    Check {
+        error: D,
+        rollback: Option<Box<D>>,
+    },
+    /// The callback and checks succeeded, but rollback was not confirmed.
+    Rollback(D),
+}
+
+/// A successful result confirms both validation and rollback.
+pub type SandboxResult<T, E, D> = Result<T, SandboxError<E, D>>;
+
 /// A failed commit may have an unknown outcome. No operation is replayed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransactionError<E, D> {
@@ -592,6 +620,20 @@ pub trait Database {
         callbacks::run(self.begin(), op)
     }
 
+    /// Run a test on one dedicated session. On success, check deferred
+    /// constraints and return the value only after confirmed rollback.
+    /// Use only the supplied session. Other connections, sequence advances
+    /// and external effects are outside this scope. A panic drops the session.
+    fn sandbox<T, E>(
+        &self,
+        op: impl FnOnce(&mut Self::Tx) -> Result<T, E>,
+    ) -> SandboxResult<T, E, Self::Error>
+    where
+        Self::Tx: SandboxSession,
+    {
+        run_sandbox(self.begin(), op)
+    }
+
     /// Commit on success, explicitly roll back a callback error, preserve both
     /// errors if rollback fails. A failed commit is never followed by a retry.
     fn transaction<T, E, F>(&self, op: F) -> Result<T, TransactionError<E, Self::Error>>
@@ -619,6 +661,18 @@ pub trait TransactionIsolation: Database {
         callbacks::run(self.begin_at(level), op)
     }
 
+    /// Like [Database::sandbox] at a driver-supported isolation level.
+    fn sandbox_at<T, E>(
+        &self,
+        level: Self::Level,
+        op: impl FnOnce(&mut Self::Tx) -> Result<T, E>,
+    ) -> SandboxResult<T, E, Self::Error>
+    where
+        Self::Tx: SandboxSession,
+    {
+        run_sandbox(self.begin_at(level), op)
+    }
+
     /// Run once at the requested isolation level. The caller owns any retry.
     fn transaction_at<T, E, F>(
         &self,
@@ -630,6 +684,30 @@ pub trait TransactionIsolation: Database {
     {
         run_transaction(self.begin_at(level), op)
     }
+}
+
+fn run_sandbox<S: SandboxSession, T, E>(
+    session: Result<S, S::Error>,
+    op: impl FnOnce(&mut S) -> Result<T, E>,
+) -> SandboxResult<T, E, S::Error> {
+    let mut tx = session.map_err(SandboxError::Begin)?;
+    let value = match op(&mut tx) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(SandboxError::Operation {
+                error,
+                rollback: tx.rollback().err().map(Box::new),
+            })
+        }
+    };
+    if let Err(error) = tx.check_constraints() {
+        return Err(SandboxError::Check {
+            error,
+            rollback: tx.rollback().err().map(Box::new),
+        });
+    }
+    tx.rollback().map_err(SandboxError::Rollback)?;
+    Ok(value)
 }
 
 fn run_transaction<S: Session, T, E, F>(

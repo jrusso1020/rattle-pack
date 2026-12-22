@@ -702,8 +702,8 @@ pub mod postgres;
 mod savepoint;
 pub use pack_model::database::{
     CallbackError, CallbackTransaction, Database, LockingSession, PlanError, PlanResult, PlanSteps,
-    SavepointError, SavepointSession, Session, StreamingSession, TransactionError,
-    TransactionIsolation, TransactionPlan, TransactionReport,
+    SandboxError, SandboxResult, SandboxSession, SavepointError, SavepointSession, Session,
+    StreamingSession, TransactionError, TransactionIsolation, TransactionPlan, TransactionReport,
 };
 pub use pack_model::migration_modules;
 pub use pack_model::{

@@ -354,6 +354,19 @@ impl Transaction {
         Ok(())
     }
 
+    /// Make deferred constraint violations observable before a test rolls back.
+    /// PostgreSQL keeps constraints immediate for the rest of this transaction.
+    pub fn check_constraints(&mut self) -> Result<(), Error> {
+        if self.state != State::Active || self.depth != 0 {
+            return Err(Error::TransactionAborted);
+        }
+        let cycle = Cycle {
+            command: Some(b"SET CONSTRAINTS\0"),
+            ..QUERY
+        };
+        self.on_connection(|stream| control(stream, "SET CONSTRAINTS ALL IMMEDIATE", cycle))
+    }
+
     /// Commit once. If the reply cannot confirm the outcome, return
     /// [Error::UnknownOutcome]. The transaction cannot be reused.
     pub fn commit(mut self) -> Result<(), Error> {

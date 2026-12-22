@@ -1,9 +1,9 @@
 //! Run against the disposable Notes schema via scripts/showcase notes.
 use pack_db::postgres::{Constraint, Error, Postgres};
 use pack_db::{
-    associations, model, BuildError, CallbackError, Database, Id, Insert, Isolation, PageLimit,
-    Param, PlanError, Query, SavepointError, Select, Session, Text, Timestamp, TransactionError,
-    Uuid, WriteError, WriteSession,
+    associations, model, BuildError, CallbackError, Database, FetchError, Id, Insert, Isolation,
+    PageLimit, Param, PlanError, Query, SavepointError, Select, Session, Text, Timestamp,
+    TransactionError, Uuid, WriteError, WriteSession,
 };
 
 model! {
@@ -46,8 +46,8 @@ fn revision(note: &Note) -> Result<Insert<Revision>, BuildError> {
 // A duplicate revision must undo both successful inserts on this connection.
 fn named_rollback(db: &Postgres<'_>) {
     let body = Text::parse(b"Named rollback", 256).unwrap();
-    let plan = db
-        .plan("create_note", |tx| {
+    let create = || {
+        db.plan("create_note", |tx| {
             let insert = Note::insert()?.set(Note::body()?, &body)?;
             let note = tx.insert(insert)?.expect("plain insert returns a note");
             Ok::<_, WriteError<Error>>(note)
@@ -57,7 +57,12 @@ fn named_rollback(db: &Postgres<'_>) {
             assert_eq!(saved.note, note.id);
             Ok(())
         })
-        .then("duplicate_revision", |tx, note| tx.insert(revision(&note)?));
+    };
+
+    // Run the successful plan with a real child row, then discard both.
+    let trial = create().sandbox().unwrap();
+    assert!(!db.exists(by_id(trial.id)).unwrap());
+    let plan = create().then("duplicate_revision", |tx, note| tx.insert(revision(&note)?));
 
     assert_eq!(
         plan.names(),
@@ -133,28 +138,23 @@ fn callbacks(db: &Postgres<'_>) {
 fn main() {
     let db = Postgres::new(5432, "pack", "pack_app").unwrap();
     let body = Text::parse(b"Ada's $1", 256).unwrap();
-    let result = db.transaction(|tx| {
-        let mut rows = tx
-            .fetch(Query::<Note>::one(
-                "INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body, version, created_at, public_id",
-                &[Param::Text(body.as_bytes())],
-            ))
-            .unwrap();
+    let id = db.sandbox(|tx| {
+        let mut rows = tx.fetch(Query::<Note>::one(
+            "INSERT INTO public.notes (body) VALUES ($1) RETURNING id, body, version, created_at, public_id",
+            &[Param::Text(body.as_bytes())],
+        ))?;
         let note = rows.pop().unwrap();
         let id = note.id;
         let mut same = by_id(id);
-        same.eq(&Note::public_id().unwrap(), &note.public_id).unwrap();
-        same.eq(&Note::created_at().unwrap(), &note.created_at).unwrap();
-        let column = Note::created_at().unwrap();
-        let bounds = tx.aggregate_all(same, (column.min(), column.max())).unwrap();
+        same.eq(&Note::public_id()?, &note.public_id)?;
+        same.eq(&Note::created_at()?, &note.created_at)?;
+        let column = Note::created_at()?;
+        let bounds = tx.aggregate_all(same, (column.min(), column.max()))?;
         assert_eq!(bounds, (Some(note.created_at), Some(note.created_at)));
-        assert_eq!(tx.all(by_id(id)).unwrap()[0].id, id);
-        assert!(db.all(by_id(id)).unwrap().is_empty());
-        Err::<(), Id>(id)
-    });
-    let Err(TransactionError::Operation(id)) = result else {
-        panic!("expected rollback")
-    };
+        assert_eq!(tx.all(by_id(id))?[0].id, id);
+        assert!(db.all(by_id(id))?.is_empty());
+        Ok::<_, FetchError<Error>>(id)
+    }).unwrap();
     assert!(db.all(by_id(id)).unwrap().is_empty());
     let failed =
         db.transaction(|tx| tx.query("INSERT INTO public.notes (body) VALUES ($1)", &[b""], 0));
