@@ -58,6 +58,13 @@ impl<'a> Postgres<'a> {
         Ok(Self(self.0.with_statement_cache(capacity)?))
     }
 
+    /// Retain 1 to 64 generated statements per physical connection across
+    /// transactions on an existing pool. Use only with a stable, trusted
+    /// schema and role. Standalone operations clear retained statements.
+    pub fn with_pooled_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pooled_statement_cache(capacity)?))
+    }
+
     /// Return a client that reports a new [CancelToken] for each standalone
     /// operation or transaction. Clones share the listener and existing pool.
     /// The listener holds a checkout. Forward the token and return promptly.

@@ -1227,7 +1227,7 @@ Here four callers can use connections at once. Eight more can wait for up to 100
 - Use `with_pool_options` for optional limits. The default has no waiter count limit. With a positive wait, `max_waiters(0)` rejects overflow without queuing. A zero wait always returns `PoolTimeout` when busy. There is no ordering guarantee. The wait budget excludes network time. Socket operations still have their own three-second timeout.
 - A positive `idle_timeout` starts one maintenance thread per pool. Its clock starts when a clean socket returns. Even with no traffic, the worker closes expired idle sockets. Checkout also checks age before reuse. The last client or transaction to drop stops the worker. By default there is no worker or idle deadline.
 - `db.pool_stats()` returns `None` by default. A pooled client reports capacity, busy slots (including setup and cleanup), idle sockets, waiting callers and cumulative counts for checkout timeouts (`timeouts`), refused waiters (`queue_full`) and idle retirements (`retired`). Include `PoolTimeout` and `PoolQueueFull` in exhaustive matches on driver errors and `QueryOutcome`. The [query log](#counting-and-timing-queries) includes checkout and cleanup time in the operation that incurred it.
-- Before returning a socket, the driver requires an idle reply and a successful [DISCARD ALL](https://www.postgresql.org/docs/16/sql-discard.html). This clears settings, prepared statements, temporary tables and session advisory locks. A failed reset closes the socket and preserves the confirmed operation result. Dropping an open transaction closes the connection.
+- By default, returning a socket requires an idle reply and a successful [DISCARD ALL](https://www.postgresql.org/docs/16/sql-discard.html). This clears settings, prepared statements, temporary tables and session advisory locks. A failed reset closes the socket and preserves the confirmed operation result. Dropping an open transaction closes the connection.
 - On reuse the driver sends [Sync](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) and checks the idle state. It replaces a dead connection before sending application SQL. It never replays a query or commit. The two extra round trips for reset and checkout are a tradeoff. Measure before enabling pooling.
 - Use one pool per trusted role in a disposable local database. Session reset does not isolate untrusted tenants or clear arbitrary extension state. Limit worker concurrency separately.
 
@@ -1252,10 +1252,31 @@ Run `scripts/showcase bulk` for the [inventory import](../crates/db/examples/bul
 
 - Generated transactional reads, inserts, updates and deletes use exact SQL text as the key. Every execution binds fresh parameters, including SQL NULL. Returning records, affected counts and result limits are checked on every call. The cache holds SQL and internal statement names only. Keep data in bindings.
 - A hit skips Parse. On eviction, the driver closes the least recently used statement before parsing the new SQL in the same [protocol exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY). Every execution still makes a round trip. The [query log](#counting-and-timing-queries) records one event per operation. Prefer a single set-based query when possible.
-- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads use unnamed statements. Commit, rollback and disconnect discard the cache, even with pooling. Short transactions that use each statement once gain no reuse. Keep the default for those paths.
+- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads use unnamed statements. With `with_statement_cache`, commit, rollback and disconnect discard the cache, even with pooling. To retain statements on the same socket, [opt in on a pooled client](#reusing-statements-across-transactions).
 - Keep the schema, role and search path stable during a cached transaction. A rejected statement invalidates its cache entry. A [savepoint](#savepoints) can recover an ordinary rejection. The driver closes the uncertain statement name before reusing its slot. It never retries a rejected write automatically.
 
 [Ecto's PostgreSQL adapter](https://hexdocs.pm/ecto_sql/Ecto.Adapters.Postgres.html) offers named and unnamed preparation. [Active Record](https://guides.rubyonrails.org/configuring.html#configuring-a-postgresql-database) limits the number of prepared statements per connection. Choose a capacity that fits the recurring SQL in one transaction and measure your workload before enabling it broadly.
+
+### Reusing statements across transactions
+
+Use `with_pooled_statement_cache` when separate transactions repeatedly generate the same SQL on a stable schema. The [inventory example](../crates/db/examples/bulk.rs) counts stock in two depots and rebinds the same insert with a different depot and aisle after a rollback.
+
+```rust
+pub fn inventory_workers<'a>(
+    db: &pack_db::Postgres<'a>,
+) -> Result<pack_db::Postgres<'a>, pack_db::postgres::Error> {
+    db.with_pool(2, std::time::Duration::from_secs(1))?
+        .with_pooled_statement_cache(8)
+}
+```
+
+Each physical connection keeps its own 1 to 64 most recently used statements. Two connections with eight slots each can retain up to 16 statements in total. Keep values in bind parameters. Use a single trusted application role, keep schema resolution stable and replace the pool after schema changes. PostgreSQL can [replan statements](https://www.postgresql.org/docs/16/sql-prepare.html) and reject queries after result types change.
+
+- After a confirmed commit or rollback, the driver resets settings, session authorization, cursors, listeners, advisory locks, temporary objects and sequence state. It checks the names and SQL of every retained protocol statement against the server. Any failed reset or mismatch retires the socket. The original transaction result stands.
+- An empty cache or a slot still invalidated by a rejected statement triggers `DISCARD ALL`. Standalone operations, a different capacity or a client without this opt-in clear retained names before their first command. Calling `with_statement_cache` on the derived client restores transaction-only behavior.
+- Reuse avoids parsing, but cleanup and checking the server catalog take time. For short transactions those costs can exceed the savings. Leave caching off until you measure your own workload.
+
+Run `PACK_DB_BENCH=1 scripts/showcase bulk` to compare unnamed, transaction-only and pooled statements on a disposable database. The benchmark rotates through three single-connection pools. Each transaction counts both depots and commits. Each mode warms up for 10 transactions and reports median and 95th percentile latency for the next 100, including checkout and cleanup. PostgreSQL must confirm 220 uses of one statement on the pooled client. Compare repeated runs on the same machine and server version. Timing has no pass threshold.
 
 ## Counting and timing queries
 

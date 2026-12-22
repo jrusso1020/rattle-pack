@@ -107,6 +107,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Limit simultaneous workers and waiting callers | `postgres::PoolOptions`, `Postgres::with_pool_options`, `pool_stats` | [Connection pooling](../../docs/database.md#connection-pooling) |
 | Interrupt a read or write | `Postgres::with_cancel_listener`, `PgTransaction::cancel_token`, `CancelToken::cancel_query` | [Cancellation and rollback](../../docs/database.md#canceling-a-running-operation) |
 | Set a deadline on a statement | `PgTransaction::set_statement_timeout` | [Worker recovery](../../docs/database.md#statement-timeouts) |
+| [Reuse SQL across pooled transactions](../../docs/database.md#reusing-statements-across-transactions) | `Postgres::with_pooled_statement_cache` | [Stock counts and timing comparison](examples/bulk.rs) |
 | [Reuse generated SQL in one transaction](../../docs/database.md#reusing-prepared-statements) | `Postgres::with_statement_cache` | [Inventory import](examples/bulk.rs) |
 | Count and time calls without SQL or values | `Postgres::with_query_log`, `postgres::QueryLog` | [Query events](../../docs/database.md#counting-and-timing-queries) |
 | Inspect a plan without running the read | `db.explain`, `tx.explain`, `QueryPlan` | [PostgreSQL 16+ plans](../../docs/database.md#inspecting-a-query-plan) |

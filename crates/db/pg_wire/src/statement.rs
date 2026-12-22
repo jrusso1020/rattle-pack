@@ -1,4 +1,4 @@
-//! Prepared statements live only on the transaction's dedicated connection.
+//! Prepared statements belong to exactly one PostgreSQL connection.
 use super::{message, verified, Error, Phase};
 
 pub(super) const MAX_CAPACITY: usize = 64;
@@ -25,6 +25,30 @@ impl Cache {
             capacity,
             entries: Vec::new(),
         }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn reusable(&self) -> bool {
+        !self.entries.is_empty() && self.entries.iter().all(|e| !e.sql.is_empty())
+    }
+
+    // The server can return entries in any order. Require a one-to-one match
+    // even if the application used SQL functions that manage statements.
+    pub fn matches_inventory(&self, rows: &[super::Row]) -> bool {
+        if rows.len() != self.entries.len() {
+            return false;
+        }
+        self.entries.iter().all(|entry| {
+            let name = format!("pack_{}", entry.slot);
+            rows.iter().any(|row| {
+                matches!(row.as_slice(),
+                    [Some(key), Some(sql)] if key == name.as_bytes() && sql == entry.sql.as_bytes()
+                )
+            })
+        })
     }
 
     pub fn request(&mut self, sql: &str, params: &[Option<&[u8]>]) -> Result<Request, Error> {
@@ -125,6 +149,29 @@ fn encode(
 mod tests {
     use super::super::{receive_from, AUTOCOMMIT};
     use super::*;
+
+    #[test]
+    fn retention_requires_the_exact_protocol_statement_inventory() {
+        let mut cache = Cache::new(2);
+        assert!(!cache.reusable());
+        cache.request("SELECT 1", &[]).unwrap();
+        cache.request("SELECT 2", &[]).unwrap();
+        let row = |name: &str, sql: &str| {
+            vec![
+                Some(name.as_bytes().to_vec()),
+                Some(sql.as_bytes().to_vec()),
+            ]
+        };
+        let a = row("pack_0", "SELECT 1");
+        let b = row("pack_1", "SELECT 2");
+        assert!(cache.matches_inventory(&[b.clone(), a.clone()]));
+        assert!(!cache.matches_inventory(std::slice::from_ref(&a)));
+        assert!(!cache.matches_inventory(&[a.clone(), a.clone()]));
+        assert!(!cache.matches_inventory(&[a.clone(), row("pack_1", "SELECT 3")]));
+        assert!(!cache.matches_inventory(&[a.clone(), b, row("other", "SELECT 3")]));
+        cache.invalidate_last();
+        assert!(!cache.reusable());
+    }
 
     #[test]
     fn cache_rebinds_values_and_evicts_only_after_local_validation() {

@@ -108,6 +108,7 @@ pub struct LocalRepo<'a> {
     user: &'a str,
     trace: query_log::Trace,
     statement_capacity: usize,
+    retain_statements: bool,
     pool: Option<Arc<Pool>>,
     cancel_listener: Option<Arc<dyn Fn(CancelToken) + Send + Sync>>,
 }
@@ -123,6 +124,7 @@ impl<'a> LocalRepo<'a> {
             user,
             trace: query_log::Trace::default(),
             statement_capacity: 0,
+            retain_statements: false,
             pool: None,
             cancel_listener: None,
         })
@@ -176,8 +178,20 @@ impl<'a> LocalRepo<'a> {
         }
         Ok(Self {
             statement_capacity: capacity,
+            retain_statements: false,
             ..self.clone()
         })
+    }
+
+    /// Opt in to retaining up to 64 generated statements per pooled socket
+    /// across explicit transactions. Requires a pool and positive capacity.
+    pub fn with_pooled_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        if self.pool.is_none() || capacity == 0 {
+            return Err(Error::InvalidInput);
+        }
+        let mut db = self.with_statement_cache(capacity)?;
+        db.retain_statements = true;
+        Ok(db)
     }
 
     /// Use a fixed SQL statement with $1, $2, ... placeholders. Parameters
@@ -260,14 +274,24 @@ impl<'a> LocalRepo<'a> {
     fn begin_transaction(&self, level: Option<Isolation>) -> Result<Transaction, Error> {
         let trace = self.trace.transaction();
         let timer = trace.start(QueryKind::Begin);
+        let retain = if self.retain_statements {
+            self.statement_capacity
+        } else {
+            0
+        };
         let result = self
-            .connect()
+            .checkout(retain)
             .and_then(|stream| Transaction::begin(stream, level, trace, self.statement_capacity));
         timer.finish(result, |_| None)
     }
 
     fn connect(&self) -> Result<Connection, Error> {
+        self.checkout(0)
+    }
+
+    fn checkout(&self, retain: usize) -> Result<Connection, Error> {
         let mut conn = Connection::open(self.pool.as_ref(), || self.open_socket())?;
+        conn.configure_cache(retain)?;
         if let Some(listener) = &self.cancel_listener {
             listener(conn.cancel_token()?);
         }
@@ -288,7 +312,11 @@ impl<'a> LocalRepo<'a> {
             port: self.port,
             key,
         });
-        Ok(Socket { stream, backend })
+        Ok(Socket {
+            stream,
+            backend,
+            statements: None,
+        })
     }
 }
 
@@ -790,7 +818,7 @@ mod tests {
         assert_eq!(startup(&[b"too long!"]), Err(Error::Protocol));
     }
 
-    fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {
+    pub(super) fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {
         let mut wire = Vec::new();
         backend(&mut wire, b'1', b"");
         backend(&mut wire, b'2', b"");

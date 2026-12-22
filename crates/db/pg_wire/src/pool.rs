@@ -1,4 +1,5 @@
 //! One pool belongs to a single endpoint, database and role.
+use super::statement::Cache;
 use super::{
     exchange, prepare, read_message, terminate, verified, CancelToken, Cycle, Error, AUTOCOMMIT,
 };
@@ -64,6 +65,7 @@ pub struct PoolStats {
 pub(super) struct Socket {
     pub(super) stream: TcpStream,
     pub(super) backend: Option<super::Backend>,
+    pub(super) statements: Option<Cache>,
 }
 
 struct Idle {
@@ -248,6 +250,7 @@ pub(super) struct Connection {
     // This handle belongs to the checkout. It never enters the idle queue.
     pub(super) cancel: Option<CancelToken>,
     permit: Option<Permit>,
+    retain_statements: bool,
 }
 
 impl Connection {
@@ -266,7 +269,31 @@ impl Connection {
             socket,
             permit,
             cancel: None,
+            retain_statements: false,
         })
+    }
+
+    // A client sharing this pool may have opted out or selected a different
+    // bound. Flush incompatible names before any application work can run.
+    pub(super) fn configure_cache(&mut self, capacity: usize) -> Result<(), Error> {
+        if self
+            .socket
+            .statements
+            .as_ref()
+            .is_some_and(|cache| cache.capacity() != capacity)
+        {
+            reset(&mut self.socket.stream)?;
+            self.socket.statements = None;
+        }
+        self.retain_statements = capacity > 0;
+        Ok(())
+    }
+
+    pub(super) fn finish_transaction(mut self, result: &Result<(), Error>, cache: Cache) {
+        if self.retain_statements && cache.reusable() {
+            self.socket.statements = Some(cache);
+        }
+        self.finish(result);
     }
 
     pub(super) fn cancel_token(&mut self) -> Result<CancelToken, Error> {
@@ -299,7 +326,11 @@ impl Connection {
             return;
         }
         if let (Ok(_), Some(permit)) = (result, &mut self.permit) {
-            if reset(&mut self.socket.stream).is_ok() {
+            let clean = match &self.socket.statements {
+                Some(cache) => reset_preserving_statements(&mut self.socket.stream, cache),
+                None => reset(&mut self.socket.stream),
+            };
+            if clean.is_ok() {
                 permit.idle = Some(self.socket);
             }
         } else {
@@ -329,11 +360,71 @@ fn reset(stream: &mut (impl Read + Write)) -> Result<(), Error> {
     Ok(())
 }
 
+// Pipeline the session cleanup from DISCARD ALL, retaining only the named
+// statements and their plans. Each command still has its own Sync boundary.
+fn reset_preserving_statements(
+    stream: &mut (impl Read + Write),
+    cache: &Cache,
+) -> Result<(), Error> {
+    const CLEANUP: &[(&str, &[u8])] = &[
+        ("CLOSE ALL", b"CLOSE CURSOR ALL\0"),
+        ("SET SESSION AUTHORIZATION DEFAULT", b"SET\0"),
+        ("RESET ALL", b"RESET\0"),
+        ("UNLISTEN *", b"UNLISTEN\0"),
+        ("SELECT pg_catalog.pg_advisory_unlock_all()", b"SELECT 1\0"),
+        ("DISCARD TEMP", b"DISCARD TEMP\0"),
+        ("DISCARD SEQUENCES", b"DISCARD SEQUENCES\0"),
+    ];
+    const INVENTORY: &str = "SELECT name, CASE WHEN NOT from_sql THEN statement END
+                             FROM pg_catalog.pg_prepared_statements";
+    let mut packet = Vec::new();
+    for (sql, _) in CLEANUP {
+        packet.extend(prepare(sql, &[])?);
+    }
+    packet.extend(prepare(INVENTORY, &[])?);
+    stream.write_all(&packet).map_err(|_| Error::Unavailable)?;
+    for &(_, tag) in CLEANUP {
+        let cycle = Cycle {
+            command: Some(tag),
+            ..AUTOCOMMIT
+        };
+        let limit = usize::from(tag == b"SELECT 1\0");
+        let reply = super::receive_from(stream, cycle, limit, super::Phase::Parse)?;
+        if reply.rows.len() != limit {
+            return Err(Error::Protocol);
+        }
+    }
+    let reply = super::receive_from(stream, AUTOCOMMIT, cache.capacity(), super::Phase::Parse)?;
+    if reply.tag != format!("SELECT {}\0", reply.rows.len()).as_bytes()
+        || !cache.matches_inventory(&reply.rows)
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{LocalRepo, QueryLog, QueryOutcome};
     use super::*;
     use std::thread;
+
+    #[test]
+    fn pooled_statements_require_a_pool_and_a_bounded_capacity() {
+        let db = LocalRepo::new(1, "pack", "reader").unwrap();
+        assert!(matches!(
+            db.with_pooled_statement_cache(1),
+            Err(Error::InvalidInput)
+        ));
+        let pool = db.with_pool(1, Duration::ZERO).unwrap();
+        for n in [0, 65] {
+            assert!(matches!(
+                pool.with_pooled_statement_cache(n),
+                Err(Error::InvalidInput)
+            ));
+        }
+        assert!(pool.with_pooled_statement_cache(64).is_ok());
+    }
 
     #[test]
     fn shared_pool_bounds_checkout_and_recovers_after_connect_failure() {
@@ -415,6 +506,35 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_pooled_reset_retires_the_connection() {
+        use super::super::tests::command;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pool = Pool::new(PoolOptions::new(1, Duration::ZERO)).unwrap();
+        let mut conn = Connection::open(Some(&pool), || {
+            Ok(Socket {
+                stream: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                backend: None,
+                statements: None,
+            })
+        })
+        .unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // The first cleanup succeeded, the next never reached idle.
+        server
+            .write_all(&command(&[], b"CLOSE CURSOR ALL\0", b"I"))
+            .unwrap();
+        server.write_all(&command(&[], b"SET\0", b"T")).unwrap();
+        server.shutdown(std::net::Shutdown::Write).unwrap();
+        conn.configure_cache(1).unwrap();
+        let mut cache = Cache::new(1);
+        cache.request("SELECT 1", &[]).unwrap();
+        conn.finish_transaction(&Ok(()), cache);
+        assert_eq!(pool.stats().idle, 0);
+        assert_eq!(pool.stats().busy, 0);
+    }
+
+    #[test]
     fn cleanup_requires_exact_discard_tag_and_idle_confirmation() {
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -427,6 +547,7 @@ mod tests {
                 Ok(Socket {
                     stream: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
                     backend: None,
+                    statements: None,
                 })
             })
             .unwrap();

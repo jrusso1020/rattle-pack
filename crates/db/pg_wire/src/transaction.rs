@@ -112,12 +112,17 @@ impl Transaction {
             level.map_or("BEGIN", Isolation::begin_sql),
             BEGIN,
         )?;
+        let statements = conn
+            .socket
+            .statements
+            .take()
+            .unwrap_or_else(|| super::statement::Cache::new(statement_capacity));
         Ok(Self {
             connection: Some(conn),
             state: State::Active,
             depth: 0,
             trace,
-            statements: super::statement::Cache::new(statement_capacity),
+            statements,
         })
     }
 
@@ -484,7 +489,7 @@ impl Transaction {
         let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Commit);
         let result = commit_once(&mut conn.socket.stream);
-        conn.finish(&result);
+        conn.finish_transaction(&result, self.statements);
         timer.finish(result, |_| None)
     }
 
@@ -493,7 +498,7 @@ impl Transaction {
         let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Rollback);
         let result = control(&mut conn.socket.stream, "ROLLBACK", ROLLBACK);
-        conn.finish(&result);
+        conn.finish_transaction(&result, self.statements);
         timer.finish(result, |_| None)
     }
 }
@@ -961,6 +966,7 @@ mod tests {
                 Ok(Socket {
                     stream: TcpStream::connect(addr).unwrap(),
                     backend: None,
+                    statements: None,
                 })
             })
             .unwrap();
