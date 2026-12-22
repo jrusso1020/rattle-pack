@@ -23,9 +23,9 @@ def check_activity(event, version, status):
     assert event == {"ticket_id": 1, "version": version, "status": status, "occurred_at": stamp}
 
 
-def reject(code, path, fields=None):
+def reject(code, path, fields=None, *, as_json=False):
     try:
-        request(path, fields)
+        request(path, fields, as_json=as_json)
     except ResponseError as error:
         assert error.status == code, error
         return error.body
@@ -149,7 +149,10 @@ def tour():
     assert request(FIRST)["version"] == 2
     print("\nRejected stale revision 1 and an invalid transition. Revision 2 is intact.")
     reject(400, FIRST + "/move", {"version": 2, "status": "done", "occurred_at": "2000-01-01T00:00:00Z"})
-    saved = request(FIRST + "/move", {"version": 2, "status": "done"})
+    # JSON preserves scalar types. The rejected edit must leave version 2 usable.
+    invalid = reject(400, FIRST + "/move", {"version": "2", "status": "done"}, as_json=True)
+    assert invalid == {"errors": [{"field": "version", "code": "invalid_value"}]}
+    saved = request(FIRST + "/move", {"version": 2, "status": "done"}, as_json=True)
     assert saved["version"] == 3 and saved["status"] == "done"
     assert saved["public_id"] == key and request(lookup + key) == saved
     events = request(FIRST + "/history")
