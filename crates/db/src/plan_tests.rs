@@ -43,6 +43,12 @@ fn plan_name_errors_precede_begin_and_all_operations() {
             name: "create"
         }))
     );
+    assert_eq!(
+        plan("append").run(),
+        Err(TransactionError::Operation(PlanError::DuplicateName {
+            name: "append"
+        }))
+    );
     for name in ["", "request data", "1start", "a\nb"] {
         assert_eq!(
             plan(name).run_at("repeatable"),
