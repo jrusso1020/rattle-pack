@@ -4,8 +4,10 @@
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod cancel;
+pub use cancel::CancelToken;
 mod pool;
-use pool::{Connection, Pool};
+use pool::{Connection, Pool, Socket};
 pub use pool::{PoolOptions, PoolStats};
 mod query_log;
 pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
@@ -220,8 +222,8 @@ impl<'a> LocalRepo<'a> {
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
         let timer = self.trace.start(QueryKind::Statement);
         timer.rows(self.connect().and_then(|mut conn| {
-            let result =
-                exchange(&mut conn.stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
+            let result = exchange(&mut conn.socket.stream, &request, AUTOCOMMIT, max_rows)
+                .map(|reply| reply.rows);
             conn.finish(&result);
             result
         }))
@@ -250,17 +252,8 @@ impl<'a> LocalRepo<'a> {
         Connection::open(self.pool.as_ref(), || self.open_socket())
     }
 
-    fn open_socket(&self) -> Result<TcpStream, Error> {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
-        let timeout = io_timeout();
-        let mut stream =
-            TcpStream::connect_timeout(&addr, timeout).map_err(|_| Error::Unavailable)?;
-        stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|_| Error::Unavailable)?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|_| Error::Unavailable)?;
+    fn open_socket(&self) -> Result<Socket, Error> {
+        let mut stream = open_stream(self.port)?;
         let mut start = b"\0\x03\0\0user\0".to_vec();
         start.extend_from_slice(self.user.as_bytes());
         start.extend_from_slice(b"\0database\0");
@@ -269,9 +262,32 @@ impl<'a> LocalRepo<'a> {
         let mut packet = Vec::new();
         message(&mut packet, &start);
         stream.write_all(&packet).map_err(|_| Error::Unavailable)?;
-        authenticate(&mut stream)?;
-        Ok(stream)
+        let backend = authenticate(&mut stream)?.map(|key| Backend {
+            port: self.port,
+            key,
+        });
+        Ok(Socket { stream, backend })
     }
+}
+
+// Protocol 3.0 supplies a process ID and a private key, each four bytes.
+#[derive(Clone, Copy)]
+struct Backend {
+    port: u16,
+    key: [u8; 8],
+}
+
+fn open_stream(port: u16) -> Result<TcpStream, Error> {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let timeout = io_timeout();
+    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|_| Error::Unavailable)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|_| Error::Unavailable)?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|_| Error::Unavailable)?;
+    Ok(stream)
 }
 
 // Generic planning requires the original placeholders with no Bind values.
@@ -410,7 +426,7 @@ fn read_message<R: Read>(stream: &mut R) -> Result<(u8, Vec<u8>), Error> {
     Ok((head[0], body))
 }
 
-fn authenticate<R: Read>(stream: &mut R) -> Result<(), Error> {
+fn authenticate<R: Read>(stream: &mut R) -> Result<Option<[u8; 8]>, Error> {
     let (tag, body) = read_message(stream)?;
     if tag == b'E' {
         return Err(Error::Rejected);
@@ -418,12 +434,18 @@ fn authenticate<R: Read>(stream: &mut R) -> Result<(), Error> {
     if tag != b'R' || body.as_slice() != [0, 0, 0, 0] {
         return Err(Error::UnsupportedAuthentication);
     }
+    let mut key = None;
     for _ in 0..64 {
         let (tag, body) = read_message(stream)?;
         match tag {
             b'E' => return Err(Error::Rejected),
-            b'K' | b'S' | b'N' => {}
-            b'Z' if verified::ready_state(body.as_slice(), b'I') => return Ok(()),
+            b'K' if key.is_none() && body.len() == 8 => {
+                let mut bytes = [0; 8];
+                bytes.copy_from_slice(&body);
+                key = Some(bytes);
+            }
+            b'S' | b'N' => {}
+            b'Z' if verified::ready_state(body.as_slice(), b'I') => return Ok(key),
             _ => return Err(Error::Protocol),
         }
     }
@@ -725,6 +747,25 @@ mod tests {
     fn backend(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
         out.push(tag);
         message(out, body);
+    }
+
+    #[test]
+    fn startup_accepts_at_most_one_protocol_3_0_backend_key() {
+        let startup = |keys: &[&[u8]]| {
+            let mut wire = Vec::new();
+            backend(&mut wire, b'R', &[0; 4]);
+            for key in keys {
+                backend(&mut wire, b'K', key);
+            }
+            backend(&mut wire, b'Z', b"I");
+            authenticate(&mut wire.as_slice())
+        };
+        let key = b"12345678";
+        assert_eq!(startup(&[]), Ok(None));
+        assert_eq!(startup(&[key]), Ok(Some(*key)));
+        assert_eq!(startup(&[key, key]), Err(Error::Protocol));
+        assert_eq!(startup(&[b"short"]), Err(Error::Protocol));
+        assert_eq!(startup(&[b"too long!"]), Err(Error::Protocol));
     }
 
     fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {

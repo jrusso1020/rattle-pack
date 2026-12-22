@@ -159,6 +159,64 @@ fn idle_workers(db: &Postgres<'_>) {
     println!("Retired the idle backend while the other worker kept its transaction.");
 }
 
+fn wait_for_peer(owner: &mut PgTransaction) {
+    // Do not release the lock until the server observes the waiting session.
+    let start = Instant::now();
+    loop {
+        let rows = owner.query(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            &[], 1
+        ).unwrap();
+        if rows == [vec![Some(b"t".to_vec())]] {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "waiter never blocked"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// The owner holds one slot and a row lock. Reuse the other slot, then
+// cancel a blocked read without asking the pool for a third connection.
+fn cancel_waiter(db: &Postgres<'_>, owner: &mut PgTransaction, queue: Id) {
+    let pid = "SELECT pg_backend_pid()";
+    let mut previous = db.begin().unwrap();
+    let stale = previous.cancel_token().unwrap();
+    let backend = previous.query(pid, &[], 1).unwrap();
+    previous.commit().unwrap();
+
+    let mut peer = db.begin().unwrap();
+    assert_eq!(peer.query(pid, &[], 1).unwrap(), backend);
+    let cancel = peer.cancel_token().unwrap();
+    assert!(!cancel.cancel_query().unwrap());
+    let job = Job::insert()
+        .unwrap()
+        .set(Job::queue().unwrap(), &queue)
+        .unwrap();
+    peer.insert(job).unwrap().unwrap();
+    let waiting = std::thread::spawn(move || {
+        let result = peer.lock_first(pending(queue).unwrap(), RowLock::for_update());
+        assert!(matches!(
+            result,
+            Err(FetchError::Adapter(Error::QueryCanceled))
+        ));
+        assert_eq!(peer.query(pid, &[], 1), Err(Error::TransactionAborted));
+        peer.rollback().unwrap();
+    });
+    wait_for_peer(owner);
+    assert!(!stale.cancel_query().unwrap());
+    assert!(cancel.cancel_query().unwrap());
+    assert!(!cancel.cancel_query().unwrap());
+    waiting.join().unwrap();
+
+    assert_eq!(db.pool_stats().unwrap().idle, 0);
+    assert_ne!(db.select(pid, &[], 1).unwrap(), backend);
+    assert_eq!(db.count_all(pending(queue).unwrap()).unwrap(), 1);
+    println!("Canceled the blocked worker and rolled back its insert. The earlier handle stayed inactive.");
+}
+
 fn competing_workers(db: &Postgres<'static>, queue: Id) {
     let mut owner = db.begin().unwrap();
     let held = owner
@@ -225,6 +283,8 @@ fn competing_workers(db: &Postgres<'static>, queue: Id) {
     assert_eq!(db.count_all(pending(queue).unwrap()).unwrap(), 1);
     println!("Recovered from a timeout and claimed job 3 while job 2 was locked.");
 
+    cancel_waiter(db, &mut owner, queue);
+
     let peer = db.clone();
     let waiting = std::thread::spawn(move || {
         let mut tx = peer.begin().unwrap();
@@ -236,22 +296,7 @@ fn competing_workers(db: &Postgres<'static>, queue: Id) {
         tx.commit().unwrap();
         saved.id
     });
-    // Do not release the lock until the server observes the waiting session.
-    let start = Instant::now();
-    loop {
-        let rows = owner.query(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
-            &[], 1
-        ).unwrap();
-        if rows == [vec![Some(b"t".to_vec())]] {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "waiter never blocked"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_peer(&mut owner);
     owner.rollback().unwrap();
     assert_eq!(waiting.join().unwrap(), held.id);
     assert!(!db.exists(pending(queue).unwrap()).unwrap());

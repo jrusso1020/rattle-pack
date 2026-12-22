@@ -4,8 +4,8 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use super::{
-    exchange, prepare, query_log::Trace, query_request, synchronized, Connection, Cycle, Error,
-    QueryKind, Row,
+    exchange, prepare, query_log::Trace, query_request, synchronized, CancelToken, Connection,
+    Cycle, Error, QueryKind, Row,
 };
 
 const BEGIN: Cycle = Cycle {
@@ -75,6 +75,7 @@ impl Isolation {
 /// open transaction. An attempted commit consumes the value.
 pub struct Transaction {
     connection: Option<Connection>,
+    cancel: Option<CancelToken>,
     state: State,
     depth: u16,
     trace: Trace,
@@ -85,9 +86,9 @@ pub(super) fn read_only<T>(
     mut conn: Connection,
     read: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    control(&mut conn.stream, "BEGIN READ ONLY", BEGIN)?;
-    let result = read(&mut conn.stream)?;
-    let rollback = control(&mut conn.stream, "ROLLBACK", ROLLBACK);
+    control(&mut conn.socket.stream, "BEGIN READ ONLY", BEGIN)?;
+    let result = read(&mut conn.socket.stream)?;
+    let rollback = control(&mut conn.socket.stream, "ROLLBACK", ROLLBACK);
     conn.finish(&rollback);
     rollback.map(|_| result)
 }
@@ -108,17 +109,31 @@ impl Transaction {
         statement_capacity: usize,
     ) -> Result<Self, Error> {
         control(
-            &mut conn.stream,
+            &mut conn.socket.stream,
             level.map_or("BEGIN", Isolation::begin_sql),
             BEGIN,
         )?;
         Ok(Self {
             connection: Some(conn),
             state: State::Active,
+            cancel: None,
             depth: 0,
             trace,
             statements: super::statement::Cache::new(statement_capacity),
         })
+    }
+
+    /// Share a handle for the running operation in this transaction. Clones
+    /// share one request. A server omitting BackendKeyData cannot cancel.
+    pub fn cancel_token(&mut self) -> Result<CancelToken, Error> {
+        if self.state != State::Active {
+            return Err(Error::TransactionAborted);
+        }
+        let conn = self.connection.as_ref().ok_or(Error::TransactionAborted)?;
+        if conn.socket.backend.is_none() {
+            return Err(Error::Unavailable);
+        }
+        Ok(self.cancel.get_or_insert_with(CancelToken::new).clone())
     }
 
     /// Limit each lock wait for the rest of this transaction. Require a
@@ -242,8 +257,9 @@ impl Transaction {
         let cursor = Cursor::new(sql, params, size)?;
         let timer = self.trace.start(QueryKind::Stream);
         let mut visited = 0u64;
+        let cancel = self.cancel.clone();
         let result = self.on_connection(|stream| {
-            cursor.read(stream, |row| {
+            cursor.read(stream, cancel.as_ref(), |row| {
                 visited += 1;
                 visit(row)
             })
@@ -351,7 +367,20 @@ impl Transaction {
         // confirmed completion can make this transaction committable again.
         self.require_rollback();
         let conn = self.connection.as_mut().ok_or(Error::TransactionAborted)?;
-        match operation(&mut conn.stream) {
+        let result = if let Some(token) = &self.cancel {
+            let active = token.activate(conn.socket.backend.ok_or(Error::Unavailable)?)?;
+            let result = operation(&mut conn.socket.stream);
+            drop(active);
+            // Even if the query won the race, never commit or run another
+            // operation on a backend that a late request might still reach.
+            if token.requested() && synchronized(&result) {
+                return result.and(Err(Error::TransactionAborted));
+            }
+            result
+        } else {
+            operation(&mut conn.socket.stream)
+        };
+        match result {
             Ok(value) => {
                 self.state = State::Active;
                 Ok(value)
@@ -428,7 +457,7 @@ impl Transaction {
         self.require_rollback();
         let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(kind);
-        let result = timer.finish(control(&mut conn.stream, sql, cycle), |_| None);
+        let result = timer.finish(control(&mut conn.socket.stream, sql, cycle), |_| None);
         if synchronized(&result) {
             self.connection = Some(conn);
         }
@@ -461,7 +490,7 @@ impl Transaction {
         }
         let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Commit);
-        let result = commit_once(&mut conn.stream);
+        let result = commit_once(&mut conn.socket.stream);
         conn.finish(&result);
         timer.finish(result, |_| None)
     }
@@ -470,8 +499,10 @@ impl Transaction {
     pub fn rollback(mut self) -> Result<(), Error> {
         let mut conn = self.connection.take().ok_or(Error::TransactionAborted)?;
         let timer = self.trace.start(QueryKind::Rollback);
-        let result = control(&mut conn.stream, "ROLLBACK", ROLLBACK);
-        conn.finish(&result);
+        let result = control(&mut conn.socket.stream, "ROLLBACK", ROLLBACK);
+        if !self.cancel.as_ref().is_some_and(CancelToken::requested) {
+            conn.finish(&result);
+        }
         timer.finish(result, |_| None)
     }
 }
@@ -502,6 +533,7 @@ impl Cursor {
     fn read<B>(
         &self,
         stream: &mut (impl Read + Write),
+        cancel: Option<&CancelToken>,
         mut visit: impl FnMut(Row) -> ControlFlow<B>,
     ) -> Result<ControlFlow<B>, Error> {
         let open = Cycle {
@@ -514,9 +546,15 @@ impl Cursor {
         };
         exchange(stream, &self.open, open, 0)?;
         let result = 'scan: loop {
+            if cancel.is_some_and(CancelToken::requested) {
+                return Err(Error::TransactionAborted);
+            }
             let page = returned(exchange(stream, &self.fetch, QUERY, self.size)?, b"FETCH ")?;
             let last = page.len() < self.size;
             for row in page {
+                if cancel.is_some_and(CancelToken::requested) {
+                    return Err(Error::TransactionAborted);
+                }
                 if let ControlFlow::Break(value) = visit(row) {
                     break 'scan ControlFlow::Break(value);
                 }
@@ -809,7 +847,7 @@ mod tests {
             fail_write: false,
         };
         assert_eq!(
-            cursor.read(&mut wire, |_| ControlFlow::Break(7)),
+            cursor.read(&mut wire, None, |_| ControlFlow::Break(7)),
             Ok(ControlFlow::Break(7))
         );
         assert_eq!(
@@ -831,7 +869,7 @@ mod tests {
         let wrong_close = [open.as_slice(), page, open].concat();
         wire.reply = &wrong_close;
         assert_eq!(
-            cursor.read(&mut wire, |_| ControlFlow::Break(7)),
+            cursor.read(&mut wire, None, |_| ControlFlow::Break(7)),
             Err(Error::Protocol)
         );
         // Refuse to deliver a row if its FETCH count was inconsistent.
@@ -843,7 +881,7 @@ mod tests {
         wrong_count[n + 6] = b'0';
         wire.reply = &wrong_count;
         assert_eq!(
-            cursor.read::<()>(&mut wire, |_| panic!("unconfirmed row")),
+            cursor.read::<()>(&mut wire, None, |_| panic!("unconfirmed row")),
             Err(Error::Protocol)
         );
     }
@@ -921,10 +959,67 @@ mod tests {
     }
 
     #[test]
+    fn late_or_unconfirmed_cancellation_never_leaves_a_committable_write() {
+        use super::super::{Backend, Socket};
+        use std::net::TcpListener;
+
+        for unexpected_reply in [false, true] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let conn = Connection::open(None, || {
+                Ok(Socket {
+                    stream: TcpStream::connect(addr).unwrap(),
+                    backend: None,
+                })
+            })
+            .unwrap();
+            let (_original, _) = listener.accept().unwrap();
+            let mut tx = Transaction {
+                connection: Some(conn),
+                state: State::Active,
+                cancel: None,
+                depth: 0,
+                trace: Trace::default(),
+                statements: super::super::statement::Cache::new(0),
+            };
+            assert!(matches!(tx.cancel_token(), Err(Error::Unavailable)));
+            tx.connection.as_mut().unwrap().socket.backend = Some(Backend {
+                port: addr.port(),
+                key: *b"12345678",
+            });
+            let token = tx.cancel_token().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut packet = [0; 16];
+                socket.read_exact(&mut packet).unwrap();
+                assert_eq!(&packet, b"\0\0\0\x10\x04\xd2\x16\x2e12345678");
+                if unexpected_reply {
+                    socket.write_all(b"?").unwrap();
+                }
+            });
+            // The original write has already succeeded on the server when
+            // the request arrives, so it cannot yield SQLSTATE 57014.
+            let result = tx.on_connection(|_| {
+                let expected = if unexpected_reply {
+                    Err(Error::Protocol)
+                } else {
+                    Ok(true)
+                };
+                assert_eq!(token.cancel_query(), expected);
+                Ok(1)
+            });
+            server.join().unwrap();
+            assert_eq!(result, Err(Error::TransactionAborted));
+            assert_eq!(tx.commit(), Err(Error::TransactionAborted));
+        }
+    }
+
+    #[test]
     fn savepoint_errors_never_reactivate_a_lost_or_rollback_only_session() {
         let mut tx = Transaction {
             connection: None,
             state: State::Active,
+            cancel: None,
             depth: 0,
             trace: Trace::default(),
             statements: super::super::statement::Cache::new(0),
@@ -948,6 +1043,7 @@ mod tests {
         let mut tx = Transaction {
             connection: None,
             state: State::Active,
+            cancel: None,
             depth: 0,
             trace: Trace::default(),
             statements: super::super::statement::Cache::new(0),
@@ -985,6 +1081,7 @@ mod tests {
         let mut tx = Transaction {
             connection: None,
             state: State::Active,
+            cancel: None,
             depth: 0,
             trace: Trace::default(),
             statements: super::super::statement::Cache::new(0),

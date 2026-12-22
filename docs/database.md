@@ -2731,6 +2731,40 @@ The [worker example](../crates/db/examples/locks.rs) sets the timeout inside a s
 
 Each cursor fetch has a separate budget. Connection setup, client work and the overall transaction can take longer. Socket failure during commit can still leave the outcome unknown.
 
+### Canceling a running operation
+
+Use a statement timeout for a fixed deadline. If a caller may abandon work at any time, get a `CancelToken` from the open transaction. Give the handle to the thread that owns the cancellation decision. Keep the transaction on the worker.
+
+```rust
+pub fn cancellable_read<Q: pack_db::ReadQuery>(
+    db: &pack_db::Postgres<'_>,
+    query: Q,
+    register: impl FnOnce(pack_db::postgres::CancelToken),
+) -> Result<Vec<Q::Output>, pack_db::TransactionError<
+    pack_db::FetchError<pack_db::postgres::Error>, pack_db::postgres::Error,
+>> {
+    use pack_db::{Database, FetchError, Session};
+    db.transaction(|tx| {
+        register(tx.cancel_token().map_err(FetchError::Adapter)?);
+        tx.all(query)
+    })
+}
+```
+
+Have `register` pass the handle to the caller, who can use `token.cancel_query()` while the read is running. The transaction helper rolls back on a failed read.
+
+The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` before sending the worker to wait on a row lock. Both pool slots are busy. Cancellation uses a short-lived connection to the same loopback server and needs no pool slot.
+
+| Result from the requesting thread | What the worker should expect |
+| --- | --- |
+| `Ok(false)` | No request was sent. The transaction was idle, finished, handling transaction control or already targeted. A request made while idle does not queue up. |
+| `Ok(true)` | The [PostgreSQL cancellation exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS) completed. Check the worker's result for `QueryCanceled` to confirm interruption. |
+| `Err(error)` | Delivery was uncertain. The worker still needs to finish or time out. |
+
+**Roll back the entire transaction after a cancellation attempt.** A successful operation racing the request returns `TransactionAborted`. Other failures keep their original error. The driver refuses commit and retires the connection even after a successful rollback. For recovery inside a savepoint, use a [server deadline](#statement-timeouts).
+
+All handles from one transaction target whichever operation is running in it when the request arrives. Discard them when the transaction ends. They cannot reach a later borrower of the same socket. A stream visitor runs to the end of its current callback. The driver never interrupts commit, rollback or savepoint control. A server that omits its startup cancellation key returns `Error::Unavailable` from `cancel_token()`.
+
 ## Named transaction steps
 
 Use `db.plan` when several operations commit together and you need to know which one failed. [Notes](../examples/notes/src/model.rs) writes a note and appends a revision. [Dispatch](../examples/dispatch/src/store.rs) follows a ticket change with its activity. Both check the returned rows inside the same transaction.
@@ -3462,6 +3496,6 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 
 ## Further work
 
-Client-initiated cancellation and reuse of prepared statements across transactions remain open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
+Cancellation outside explicit transactions and reuse of prepared statements across transactions remain open. See the [compatibility guide](database-compatibility.md) for current limits and the [checklist](database-roadmap.md) for release work.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.

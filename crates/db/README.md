@@ -104,6 +104,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) and [nullable and text keys](../../docs/database.md#nullable-and-text-cursors) |
 | Limit simultaneous workers and waiting callers | `postgres::PoolOptions`, `Postgres::with_pool_options`, `pool_stats` | [Connection pooling](../../docs/database.md#connection-pooling) |
+| Interrupt a running transaction operation | `PgTransaction::cancel_token`, `CancelToken::cancel_query` | [Cancellation and rollback](../../docs/database.md#canceling-a-running-operation) |
 | Set a deadline on a statement | `PgTransaction::set_statement_timeout` | [Worker recovery](../../docs/database.md#statement-timeouts) |
 | [Reuse generated SQL in one transaction](../../docs/database.md#reusing-prepared-statements) | `Postgres::with_statement_cache` | [Inventory import](examples/bulk.rs) |
 | Count and time calls without SQL or values | `Postgres::with_query_log`, `postgres::QueryLog` | [Query events](../../docs/database.md#counting-and-timing-queries) |

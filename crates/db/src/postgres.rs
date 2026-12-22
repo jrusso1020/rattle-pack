@@ -20,8 +20,8 @@ use pack_model::{
     ReturningSession, WriteSession, WriteStatement,
 };
 pub use pack_pg_wire::{
-    Constraint, Error, Isolation, PoolOptions, PoolStats, QueryBatch, QueryEvent, QueryKind,
-    QueryLog, QueryOutcome, Violation,
+    CancelToken, Constraint, Error, Isolation, PoolOptions, PoolStats, QueryBatch, QueryEvent,
+    QueryKind, QueryLog, QueryOutcome, Violation,
 };
 use pack_pg_wire::{LocalRepo, Transaction};
 
@@ -69,6 +69,12 @@ impl<'a> Postgres<'a> {
 pub struct PgTransaction(Transaction);
 
 impl PgTransaction {
+    /// Obtain a handle for [CancelToken::cancel_query] on another thread.
+    /// A cancellation attempt requires full rollback and retires this socket.
+    pub fn cancel_token(&mut self) -> Result<CancelToken, Error> {
+        self.0.cancel_token()
+    }
+
     /// Set a transaction-local timeout for each attempted lock acquisition.
     /// Accepts whole milliseconds from 1 to 2999, below the driver's I/O timeout.
     pub fn set_lock_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {

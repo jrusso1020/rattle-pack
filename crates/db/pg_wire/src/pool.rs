@@ -58,8 +58,14 @@ pub struct PoolStats {
     pub retired: u64,
 }
 
+// Startup state follows the physical socket across borrows.
+pub(super) struct Socket {
+    pub(super) stream: TcpStream,
+    pub(super) backend: Option<super::Backend>,
+}
+
 struct Idle {
-    stream: TcpStream,
+    socket: Socket,
     since: Instant,
 }
 
@@ -191,7 +197,7 @@ impl Pool {
         let idle = if expired {
             None
         } else {
-            candidate.map(|i| i.stream)
+            candidate.map(|i| i.socket)
         };
         Ok(Permit {
             pool: self.clone(),
@@ -215,19 +221,19 @@ impl Drop for Pool {
 // empty until the borrower explicitly returns a confirmed clean connection.
 struct Permit {
     pool: Arc<Pool>,
-    idle: Option<TcpStream>,
+    idle: Option<Socket>,
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut state = self.pool.shared.lock();
         state.busy -= 1;
-        if let Some(stream) = self.idle.take() {
+        if let Some(socket) = self.idle.take() {
             if state.idle.is_empty() && self.pool.worker.is_some() {
                 self.pool.shared.changed.notify_one();
             }
             state.idle.push_back(Idle {
-                stream,
+                socket,
                 since: Instant::now(),
             });
         }
@@ -236,23 +242,23 @@ impl Drop for Permit {
 }
 
 pub(super) struct Connection {
-    pub(super) stream: TcpStream,
+    pub(super) socket: Socket,
     permit: Option<Permit>,
 }
 
 impl Connection {
     pub(super) fn open(
         pool: Option<&Arc<Pool>>,
-        connect: impl FnOnce() -> Result<TcpStream, Error>,
+        connect: impl FnOnce() -> Result<Socket, Error>,
     ) -> Result<Self, Error> {
         let mut permit = pool.map(Pool::reserve).transpose()?;
         let idle = permit.as_mut().and_then(|p| p.idle.take());
         // Replace a stale socket only before sending any application work.
-        let stream = match idle.and_then(|mut s| probe(&mut s).ok().map(|_| s)) {
-            Some(stream) => stream,
+        let socket = match idle.and_then(|mut s| probe(&mut s.stream).ok().map(|_| s)) {
+            Some(socket) => socket,
             None => connect()?,
         };
-        Ok(Self { stream, permit })
+        Ok(Self { socket, permit })
     }
 
     // Cleanup is separate from the caller's already confirmed outcome.
@@ -261,11 +267,11 @@ impl Connection {
             return;
         }
         if let (Ok(_), Some(permit)) = (result, &mut self.permit) {
-            if reset(&mut self.stream).is_ok() {
-                permit.idle = Some(self.stream);
+            if reset(&mut self.socket.stream).is_ok() {
+                permit.idle = Some(self.socket);
             }
         } else {
-            terminate(&mut self.stream);
+            terminate(&mut self.socket.stream);
         }
     }
 }
@@ -386,7 +392,10 @@ mod tests {
             &b"1\0\0\0\x042\0\0\0\x04C\0\0\0\x10DISCARD ALL\0Z\0\0\0\x05T"[..],
         ] {
             let conn = Connection::open(Some(&pool), || {
-                Ok(TcpStream::connect(listener.local_addr().unwrap()).unwrap())
+                Ok(Socket {
+                    stream: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                    backend: None,
+                })
             })
             .unwrap();
             let (mut server, _) = listener.accept().unwrap();
