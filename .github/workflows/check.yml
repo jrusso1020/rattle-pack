@@ -20,12 +20,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: scripts/check
 
   rattle:
+    strategy:
+      fail-fast: false
+      matrix:
+        proof: [ci-core, ci-models, ci-typed_query, ci-associations]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -46,11 +51,9 @@ jobs:
                  /^SwapFree:/ {print m, s-$2}' /proc/meminfo
             sleep 5
           done) > "$RUNNER_TEMP/pressure" 2>/dev/null < /dev/null &
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Check linked Rattle proofs, reject mutations and run examples
-        run: scripts/showcase ci-proofs
+        run: scripts/showcase ${{ matrix.proof }}
       - &pressure
         name: Report sampled memory and paging
         if: always() && runner.environment == 'github-hosted'
@@ -69,15 +72,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [ci-notes, dispatch, constraints, fields, migrations, bulk, upserts, nested, lending, isolation, locks]
+        group: [dispatch, constraints, fields, migrations, bulk, upserts, nested, lending, isolation, locks]
     steps:
       - *proof-memory
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Build native consumers and verify PostgreSQL state
         run: scripts/showcase ${{ matrix.group }}
       - *pressure
+
+  notes-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ci-server, ci-transaction]
+    steps:
+      - *proof-memory
+      - *checkout
+      - run: scripts/showcase ${{ matrix.group }} "$RUNNER_TEMP/clients"
+      - *pressure
+      - name: Pass proved clients to the shared Notes database
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes-${{ matrix.group }}
+          path: ${{ runner.temp }}/clients
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  notes:
+    needs: notes-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: notes-ci-*
+          path: ${{ runner.temp }}/clients
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Run Notes and both clients on the upgraded database
+        run: |
+          dir="$RUNNER_TEMP/clients"
+          chmod +x "$dir"/{notes,parameter,transaction}
+          PACK_TRANSACTION_EXAMPLE="$dir/transaction" scripts/notes "$dir/notes" "$dir/parameter"
 
   packages:
     permissions: &bazel-permissions
@@ -89,9 +129,7 @@ jobs:
       BAZEL_SCOPE: packages
     steps: &bazel-steps
       - *proof-memory
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Prepare the pinned compiler, library evidence and Bazel
         working-directory: ${{ runner.temp }}
         run: |
