@@ -55,18 +55,24 @@ expect_schema_drift() {
 # service role is cluster-level state and must be provisioned before restore.
 check_structure_restore() {
   local binary=$1 role=$2 expected=$3 tool=crates/db/tools/pack-db
-  local dump="$tmp/structure.sql" before="$tmp/before.jsonl"
+  local dump="$tmp/structure.sql" pinned="$tmp/pinned.sql" before="$tmp/before.jsonl"
   docker exec "$client" /tmp/migrator --schema-snapshot >"$before"
   docker cp "$binary" "$db:/tmp/exporter"
   "$tool" --container "$db" dump --app /tmp/exporter --output "$dump"
+  if [[ $role == dispatch_app ]]; then
+    # PostgreSQL 16 dumps omit VERSION and the target would install 1.6.
+    sql -q -c "CREATE EXTENSION pg_trgm WITH SCHEMA public VERSION '1.5'"
+    "$tool" --container "$db" dump --app /tmp/exporter --output "$pinned"
+    sql -q -c 'DROP EXTENSION pg_trgm RESTRICT'
+  fi
   (
     . scripts/isolated-db
     start_database
     restore() {
-      "$tool" --container "$db" load --input "$dump" --database pack --user postgres
+      "$tool" --container "$db" load --input "${1:-$dump}" --database pack --user postgres
     }
     reject_restore() {
-      if restore 2>"$tmp/restore-error"; then echo "Unexpected restore success" >&2; exit 1; fi
+      if restore "${2:-$dump}" 2>"$tmp/restore-error"; then echo "Unexpected restore success" >&2; exit 1; fi
       grep -Fq "SQLSTATE $1" "$tmp/restore-error" || { cat "$tmp/restore-error" >&2; exit 1; }
     }
     case "$role" in
@@ -85,6 +91,10 @@ check_structure_restore() {
         reject_restore PDB01
         [[ $(sql -Atc 'SELECT id FROM existing') == 7 ]]
         sql -q -c 'DROP TABLE existing'
+        reject_restore PDB02 "$pinned"
+        [[ $(sql -Atc "SELECT to_regclass('public.projects') IS NULL
+          AND to_regclass('public.pack_migrations') IS NULL
+          AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_trgm')") == t ]]
         empty='SELECT NOT EXISTS (SELECT FROM projects) AND NOT EXISTS (SELECT FROM tickets)
           AND NOT EXISTS (SELECT FROM activity)'
         write="SET ROLE dispatch_app; INSERT INTO projects(name) VALUES ('Restored') RETURNING id"

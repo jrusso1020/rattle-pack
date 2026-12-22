@@ -66,11 +66,13 @@ def run(argv, label, **streams):
         if error:
             code = error[1].decode("ascii")
             hint = {"PDB01": "use a new, empty database",
+                    "PDB02": "extension versions or schemas differ, replay the reviewed migrations",
                     "42704": "check required roles and extensions"}.get(code)
             reason = f"SQLSTATE {code}" + (f", {hint}" if hint else "")
         else:
             reason = f"exit {result.returncode}"
         raise ValueError(f"{label} failed ({reason})")
+    return result.stdout
 
 
 def handshake(stream):
@@ -92,11 +94,45 @@ def handshake(stream):
     raise ValueError("application did not provide a checked export")
 
 
+# pg_dump can omit VERSION when recreating extensions. Include a final check
+# in the load transaction so a different server default cannot silently win.
+EXTENSIONS = """SELECT pg_catalog.jsonb_object_agg(e.extname,
+                       pg_catalog.jsonb_build_array(n.nspname, e.extversion))
+                FROM pg_catalog.pg_extension e
+                JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace"""
+
+
+def extension_check(container, connection_args, snapshot):
+    # Import the same snapshot as both dumps. Bound the metadata on the server
+    # and carry only hex into the generated SQL, even for unusual object names.
+    query = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET TRANSACTION SNAPSHOT '{snapshot}';
+SELECT CASE WHEN pg_catalog.octet_length(data) <= 1048576
+            THEN pg_catalog.encode(data, 'hex') END
+FROM (SELECT pg_catalog.convert_to(COALESCE(({EXTENSIONS})::text, '{{}}'), 'UTF8') AS data) s;"""
+    argv = command(container, "psql", *connection_args, "-XqAt", "--set=ON_ERROR_STOP=1",
+                   "--set=VERBOSITY=sqlstate", "--command=" + query)
+    encoded = run(argv, "extension export", stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    if len(encoded) % 2 != 1 or not re.fullmatch(rb"[0-9a-f]{2,2097152}\n", encoded):
+        raise ValueError("invalid or oversized extension metadata")
+    expected = encoded[:-1].decode("ascii")
+    return f"""
+DO $extensions$
+BEGIN
+  IF COALESCE(({EXTENSIONS}), '{{}}'::jsonb) IS DISTINCT FROM
+     pg_catalog.convert_from(pg_catalog.decode('{expected}', 'hex'), 'UTF8')::jsonb
+  THEN RAISE EXCEPTION 'extension mismatch' USING ERRCODE = 'PDB02';
+  END IF;
+END $extensions$;
+""".encode("ascii")
+
+
 def write_structure(container, stream, out):
     number, database, user, version, snapshot = handshake(stream)
     if not version.isdecimal() or not re.fullmatch(r"[0-9a-fA-F-]{1,128}", snapshot):
         raise ValueError("invalid application snapshot")
-    argv = command(container, "pg_dump", *connection(database, user, number),
+    conn = connection(database, user, number)
+    argv = command(container, "pg_dump", *conn,
                    "--snapshot=" + snapshot, "--format=plain", "--encoding=UTF8",
                    "--no-owner", "--no-tablespaces", "--no-subscriptions",
                    "--no-publications", "--lock-wait-timeout=5s")
@@ -107,6 +143,7 @@ def write_structure(container, stream, out):
         run([*argv, "--data-only", "--table=public.pack_migrations",
              "--strict-names", "--column-inserts"], "migration export",
             stdout=out, stdin=subprocess.DEVNULL)
+    out.write(extension_check(container, conn, snapshot))
     return version
 
 
