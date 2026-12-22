@@ -19,6 +19,23 @@ Start with [Notes](../examples/notes/src/model.rs) to follow one record from val
 
 A bounded read returns at most 64 rows and 64 fields per row. For example, requesting two children per parent fits 32 parents in [one preload](database.md#per-parent-limits). Use [keyset pages](database.md#keyset-pages-and-batch-reads) across transactions or [stream rows](database.md#streaming-inside-a-transaction) in one transaction for larger scans.
 
+## Upgrading an existing project
+
+Use the application’s migration version to choose the upgrade path. The two examples have independent histories.
+
+| Starting schema | Run with the new binary | Returning to the previous binary |
+| --- | --- | --- |
+| [Notes at version 5](../examples/notes/src/migrations/v0005.rs) with `revisions_by_version` | `--migrate` applies zero changes. The typed index declaration renders the same SQL already in the ledger. | Keep version 5. Both binaries can read and append revisions. |
+| [Dispatch at version 4](../examples/dispatch/src/schema.rs) with `tickets_by_project_status` | In a disposable database dedicated to Dispatch, run `--migrate --from 4 --step 1`, then `--check-migrations`. [Version 5](../examples/dispatch/src/migrations/v0005.rs) installs `pg_trgm` and the title index. | Stop the service and use the **new** binary to run `--revert-to 4`. Confirm version 4 with `--migration-status` before switching back. The older migration runner rejects a version 5 ledger. |
+
+If `pg_trgm` is already installed, Dispatch rejects version 5 and leaves the existing extension in place. Keep shared installations intact. Use a fresh sandbox for the example. Reversal also fails if another index depends on the extension. [Dispatch’s upgrade exercise](../examples/dispatch/README.md) covers this case.
+
+When updating library consumers, check these source changes.
+
+- Prefer [`schema::Column::new`](database.md#typed-column-defaults) for typed DDL. Existing struct literals need `default: None` to preserve their behavior.
+- Custom drivers that override [`Database::optional`](database.md#looking-up-one-parent) can use the default implementation or accept `query: impl OptionalQuery<Output = M>`. Ordinary `db.optional(query)` calls still work.
+- Review exhaustive matches on `schema::Change`, `schema::DefaultValue`, `schema::SchemaError` and `migration::MigrationError`. The PostgreSQL driver adds `PoolTimeout`, `PoolQueueFull` and `QueryCanceled`. [Schema export](database.md#restoring-a-postgresql-structure) through a Unix proxy reports `DumpError::RequiresLoopback`.
+
 ## Behavior without a direct equivalent
 
 - **Multi-step relationships.** Use [explicit joins](database.md#joining-multiple-associations) for a path like activity → ticket → project. The declaration macro has no general [polymorphic association](https://guides.rubyonrails.org/association_basics.html#polymorphic-associations) that switches target tables by a type column.
