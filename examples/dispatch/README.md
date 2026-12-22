@@ -157,14 +157,24 @@ Malformed input returns 400. Missing records or mismatched projects return 404. 
 
 ## Read request logs
 
-The service writes one JSON line to stderr when it selects a response. For
-example, a stale edit produces a record like this one.
+Run `scripts/showcase dispatch` to print a real failed edit from the tour.
+The service uses [pack_log](../../crates/log) to write JSON lines to stderr.
+Filter by `request_id` to join the transaction, application decision and
+HTTP response. A failed history append looks like this (timings vary).
 
 ```json
-{"request_id":17,"method":"POST","route":"/projects/:project/tickets/:ticket/move","status":409,"duration_us":312}
+{"time_us":812,"level":"ERROR","component":"postgres","message":"transaction","request_id":17,"outcome":"rolled_back","step":"append_activity","duration_us":300}
+{"time_us":812,"level":"ERROR","component":"dispatch","message":"move_ticket","request_id":17,"accepted":false}
+{"time_us":812,"level":"ERROR","component":"http","message":"response","request_id":17,"method":"POST","route":"/projects/:project/tickets/:ticket/move","status":500,"duration_us":312}
 ```
 
-IDs count from 1 across connections and restart with the process. The monotonic
+Ticket creates and moves report the typed transaction plan result after
+the driver returns. The database duration covers the entire plan. A commit
+error does not establish rollback. Other requests emit just the HTTP event.
+All three timestamps use the response decision time in microseconds since
+the access logger started. No log write holds a database transaction open.
+
+IDs count from 1 across connections and restart with the process. The monotonic HTTP
 duration covers parsing from the first input chunk through response selection.
 It excludes idle time before that chunk and socket output. The status records
 the application decision even if delivery later fails. The same route reports
@@ -179,4 +189,4 @@ No request ID header or general middleware is required.
 
 The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and fifteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks the focus selection and all 22 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.
 
-Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the three packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.
+Run `cargo test --offline -p pack-dispatch` for fast local checks. The [application tests](src/tests.rs) use [pack_check](../../crates/check) and [pack_iotest](../../crates/iotest) to recover 128 seeded histories across interruptions and short reads. Those two packages are test dependencies. The [manifest](Cargo.toml) shows the packages needed by the running service. Projects, tickets, rules, SQL, and the client all live in this example.

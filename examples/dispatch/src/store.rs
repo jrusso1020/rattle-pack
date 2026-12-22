@@ -90,20 +90,41 @@ impl From<WriteError<Error>> for Problem {
 
 // Only validated returned records may cross the commit boundary.
 // An ambiguous commit is a storage failure. Never resend the write.
+pub struct WriteReport {
+    pub operation: &'static str,
+    pub outcome: &'static str,
+    pub step: &'static str,
+    pub duration_us: u64,
+}
+
 fn write_ticket(
+    report: &mut Option<WriteReport>,
     repo: &Postgres<'_>,
     name: &'static str,
     write: impl FnOnce(&mut PgTransaction) -> ResultOf<Ticket>,
 ) -> ResultOf<Ticket> {
-    repo.plan(name, write)
-        .tap("append_activity", record)
-        .run()
-        .map_err(|failure| match failure {
-            TransactionError::Operation(PlanError::Step { name: step, error }) if step == name => {
-                error
-            }
-            _ => Problem::Storage,
-        })
+    let start = std::time::Instant::now();
+    let result = repo.plan(name, write).tap("append_activity", record).run();
+    // Only a failed step followed by successful rollback is a rollback.
+    // Plan validation can fail before the driver even opens a connection.
+    let (outcome, step) = match &result {
+        Ok(_) => ("committed", "commit"),
+        Err(TransactionError::Operation(PlanError::Step { name, .. })) => ("rolled_back", *name),
+        Err(TransactionError::Operation(_)) => ("invalid_plan", "validate"),
+        Err(TransactionError::Begin(_)) => ("begin_failed", "begin"),
+        Err(TransactionError::Rollback { .. }) => ("rollback_failed", "rollback"),
+        Err(TransactionError::Commit(_)) => ("commit_error", "commit"),
+    };
+    *report = Some(WriteReport {
+        operation: name,
+        outcome,
+        step,
+        duration_us: start.elapsed().as_micros() as u64,
+    });
+    result.map_err(|failure| match failure {
+        TransactionError::Operation(PlanError::Step { name: step, error }) if step == name => error,
+        _ => Problem::Storage,
+    })
 }
 
 fn limit() -> PageLimit {
@@ -302,8 +323,13 @@ fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
     Ok(())
 }
 
-pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> ResultOf<Ticket> {
-    write_ticket(repo, "create_ticket", |tx| {
+pub fn create_ticket(
+    report: &mut Option<WriteReport>,
+    repo: &Postgres<'_>,
+    project: Id,
+    change: NewTicket,
+) -> ResultOf<Ticket> {
+    write_ticket(report, repo, "create_ticket", |tx| {
         let insert = Project::tickets()?
             .insert_by_key(project)?
             .set(Ticket::title()?, &change.title)?
@@ -321,8 +347,14 @@ pub fn create_ticket(repo: &Postgres<'_>, project: Id, change: NewTicket) -> Res
     })
 }
 
-pub fn move_ticket(repo: &Postgres<'_>, project: Id, id: Id, change: Move) -> ResultOf<Ticket> {
-    write_ticket(repo, "move_ticket", |tx| {
+pub fn move_ticket(
+    report: &mut Option<WriteReport>,
+    repo: &Postgres<'_>,
+    project: Id,
+    id: Id,
+    change: Move,
+) -> ResultOf<Ticket> {
+    write_ticket(report, repo, "move_ticket", |tx| {
         // Check the transition and the caller's version in the same UPDATE.
         let prior = match change.status {
             TicketStatus::Open => TicketStatus::Done,

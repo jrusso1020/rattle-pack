@@ -10,6 +10,7 @@ rattle_binary(
     deps = [
         "//crates/db:pack_db",
         "//crates/frame:pack_frame",
+        "//crates/log:pack_log",
         "//crates/http:pack_http",
         "//crates/http_server:pack_http_server",
         "@rattle//library/std",

@@ -168,16 +168,51 @@ docker logs "$app" 2>&1 | docker exec -i "$client" python -c '
 import json, sys
 moves = []
 rejections = []
-for i, line in enumerate(sys.stdin, 1):
+common = {"time_us", "level", "component", "message", "request_id"}
+pending = []
+request_id = 1
+rollback = None
+for line in sys.stdin:
     row = json.loads(line)
-    assert set(row) == {"request_id", "method", "route", "status", "duration_us"}
-    assert row["request_id"] == i and row["duration_us"] >= 0
+    assert row["request_id"] == request_id and row["time_us"] >= 0
+    if row["component"] == "postgres":
+        assert not pending and row["message"] == "transaction"
+        assert set(row) == common | {"step", "outcome", "duration_us"}
+        assert row["duration_us"] >= 0
+        assert row["step"] in {"move_ticket", "create_ticket", "append_activity", "commit"}
+        pending.append(row)
+        continue
+    if row["component"] == "dispatch":
+        assert len(pending) == 1 and row["message"] in {"move_ticket", "create_ticket"}
+        assert set(row) == common | {"accepted"}
+        pending.append(row)
+        continue
+    assert row["component"] == "http" and row["message"] == "response"
+    assert set(row) == common | {"method", "route", "status", "duration_us"}
+    assert row["duration_us"] >= 0
     assert row["method"] in ("GET", "HEAD", "POST", "unknown", "other")
     assert not any(c in row["route"] for c in "?0123456789")
+    status = row["status"]
+    level = "ERROR" if status >= 500 else "WARN" if status >= 400 else "INFO"
+    assert all(r["level"] == level and r["time_us"] == row["time_us"] for r in pending + [row])
+    if pending:
+        db, app = pending
+        assert app["accepted"] is (status < 400)
+        assert db["outcome"] == ("committed" if status < 400 else "rolled_back")
     if row["route"] == "/projects/:project/tickets/:ticket/move" and row["method"] == "POST":
-        moves.append(row["status"])
+        moves.append(status)
+        if status in (200, 409, 500):
+            assert len(pending) == 2 and app["message"] == "move_ticket"
+        if status == 500:
+            assert db["step"] == "append_activity"
+            rollback = pending + [row]
     if row["route"] == "unparsed":
-        rejections.append((row["method"], row["status"]))
+        rejections.append((row["method"], status))
+    pending = []
+    request_id += 1
+assert not pending and rollback
+for event in rollback:
+    print(json.dumps(event, separators=(",", ":")))
 assert moves.count(409) == 2 and moves[-2:] == [500, 200], moves
 assert rejections == [("unknown", 400)]
 print("Dispatch logged conflicting, rolled-back and successful edits with local request IDs.")
