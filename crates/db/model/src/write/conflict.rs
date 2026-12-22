@@ -189,7 +189,6 @@ impl<M: Model> Insert<M> {
         if self
             .protected_keys
             .iter()
-            .flatten()
             .any(|name| !spec.keys.contains(&IndexKey::Column(name)))
         {
             return Err(BuildError::ProtectedColumn);

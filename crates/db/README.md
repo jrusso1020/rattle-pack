@@ -73,7 +73,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | [Name and enforce database rules](../../docs/database.md#named-checks-unique-keys-and-exclusions) | `schema::Check`, `schema::Unique`, `schema::Exclusion` | [Studio swaps](examples/constraints.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
-| Scope reads and writes to a tenant | `model!` with `keys`, `associations!` | [Named and composite keys](../../docs/database.md#named-and-composite-keys) |
+| Scope reads and writes to a tenant | `model!` with `keys`, `associations!`, `insert_with_key` | [Named and composite keys](../../docs/database.md#named-and-composite-keys) |
 | Generate UUID keys and link child records | `Uuid`, `schema::Uuid`, `associations!` | [Editions and copies](../../docs/database.md#uuid-keys-and-relationships) |
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |

@@ -32,7 +32,7 @@ pub use crate::declare_model as model;
 #[doc(hidden)]
 pub use enumeration::label_width;
 pub use jsonb::Jsonb;
-pub use key::{CompositeBelongsTo, CompositeHasMany, KeyPair, RecordKey};
+pub use key::{CompositeBelongsTo, CompositeHasMany, KeyPair, KeyTriple, RecordKey};
 pub mod database;
 pub mod migration;
 pub mod schema;

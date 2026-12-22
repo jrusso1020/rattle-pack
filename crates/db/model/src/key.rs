@@ -1,11 +1,11 @@
 //! Named identities declared by model!. Uniqueness belongs to the database.
 use super::{
     association::MAX_CHILDREN, database::ChildGroups, verified, AssociationKey, BindValue,
-    BuildError, Column, Delete, Dialect, Entity, ForeignKey, Insert, JoinKeys, Loaded,
+    BuildError, Column, Conflict, Delete, Dialect, Entity, ForeignKey, Insert, JoinKeys, Loaded,
     LoadedParents, Model, PageLimit, Predicate, PreloadError, RawRows, Select, Table, Update,
 };
 
-/// One required ID or a pair of required IDs, in declaration order.
+/// One to eight required Id or Uuid components, in declaration order.
 /// Use a primary or unique constraint for each declared key.
 #[must_use]
 pub struct RecordKey<C>(C);
@@ -56,6 +56,16 @@ impl<M: Entity, A: AssociationKey> RecordKey<Column<M, A>> {
     pub fn select(&self, key: A) -> Result<Select<M>, BuildError> {
         lookup(self.predicate(key)?)
     }
+    /// Bind the identity on insert. Generated columns remain read-only.
+    pub fn insert(&self, key: A) -> Result<Insert<M>, BuildError> {
+        Ok(Insert::new(M::table()?)
+            .set(self.0, &key)?
+            .protect_identity(&[self.0.name]))
+    }
+    /// Target the declared unique column for an upsert.
+    pub fn conflict(&self) -> Result<Conflict<M>, BuildError> {
+        Ok(Conflict::on(self.0))
+    }
     /// Scope an update and prevent changes to the identity column.
     pub fn update(&self, key: A) -> Result<Update<M>, BuildError> {
         Ok(Update::new(M::table()?, self.0, &key)?.protect_keys(self.0.name, None))
@@ -73,46 +83,99 @@ impl<M: Entity, A: AssociationKey, B: AssociationKey> KeyPair<M, A, B> {
 
     /// Declare two distinct required columns.
     pub fn pair(first: Column<M, A>, second: Column<M, B>) -> Result<Self, BuildError> {
-        let table = M::table()?;
-        check(&table, &first)?;
-        check(&table, &second)?;
-        if first.name == second.name {
-            return Err(BuildError::DuplicateColumn);
-        }
-        Ok(Self((first, second)))
-    }
-    /// Read the ordered pair from a loaded record.
-    pub fn value(&self, row: &M) -> Result<(A, B), BuildError> {
-        let (first, second) = self.0;
-        Ok((value(&first, row)?, value(&second, row)?))
-    }
-    /// Match both components in the same predicate group.
-    pub fn predicate(&self, key: (A, B)) -> Result<Predicate<M>, BuildError> {
-        let (first, second) = self.0;
-        first.eq(&key.0).and(second.eq(&key.1))
-    }
-    /// Build a unique lookup for Database::optional.
-    pub fn select(&self, key: (A, B)) -> Result<Select<M>, BuildError> {
-        lookup(self.predicate(key)?)
-    }
-    /// Scope an update and prevent changes to either identity column.
-    pub fn update(&self, key: (A, B)) -> Result<Update<M>, BuildError> {
-        let (first, second) = self.0;
-        Ok(Update::new(M::table()?, first, &key.0)?
-            .filter(second, &key.1)?
-            .protect_keys(first.name, Some(second.name)))
-    }
-    /// Delete by both components.
-    pub fn delete(&self, key: (A, B)) -> Result<Delete<M>, BuildError> {
-        let (first, second) = self.0;
-        Delete::new(M::table()?, first, &key.0)?.filter(second, &key.1)
+        Self::composite((first, second))
     }
 }
+
+// Match the tuple widths accepted by the batch cursor. Each method walks
+// the same fields in declaration order, including the conflict protections.
+macro_rules! composite_key {
+    ($($ty:ident $i:tt),+) => {
+        impl<M: Entity, A: AssociationKey, $($ty: AssociationKey),+>
+            RecordKey<(Column<M, A>, $(Column<M, $ty>,)+)>
+        {
+            /// Check the record mapping before accepting a composite identity.
+            pub fn composite(columns: (Column<M, A>, $(Column<M, $ty>,)+)) -> Result<Self, BuildError> {
+                let table = M::table()?;
+                check(&table, &columns.0)?;
+                $(check(&table, &columns.$i)?;)+
+                let names = [columns.0.name, $(columns.$i.name,)+];
+                for (index, name) in names.iter().enumerate() {
+                    if names[..index].contains(name) {
+                        return Err(BuildError::DuplicateColumn);
+                    }
+                }
+                Ok(Self(columns))
+            }
+
+            /// Read the complete identity from a loaded record.
+            pub fn value(&self, row: &M) -> Result<(A, $($ty,)+), BuildError> {
+                let columns = &self.0;
+                Ok((value(&columns.0, row)?, $(value(&columns.$i, row)?,)+))
+            }
+
+            /// Match every component in a single predicate group.
+            pub fn predicate(&self, key: (A, $($ty,)+)) -> Result<Predicate<M>, BuildError> {
+                let columns = &self.0;
+                let predicate = columns.0.eq(&key.0);
+                $(let predicate = predicate.and(columns.$i.eq(&key.$i))?;)+
+                Ok(predicate)
+            }
+
+            /// Build a unique lookup for Database::optional.
+            pub fn select(&self, key: (A, $($ty,)+)) -> Result<Select<M>, BuildError> {
+                lookup(self.predicate(key)?)
+            }
+
+            /// Bind and protect every component. Generated columns remain read-only.
+            pub fn insert(&self, key: (A, $($ty,)+)) -> Result<Insert<M>, BuildError> {
+                let columns = &self.0;
+                Ok(Insert::new(M::table()?).set(columns.0, &key.0)?
+                    $(.set(columns.$i, &key.$i)?)+
+                    .protect_identity(&[columns.0.name, $(columns.$i.name,)+]))
+            }
+
+            /// Target a matching unique index without restating its columns.
+            pub fn conflict(&self) -> Result<Conflict<M>, BuildError> {
+                let columns = &self.0;
+                let target = Conflict::on(columns.0);
+                $(let target = target.and(columns.$i)?;)+
+                Ok(target)
+            }
+
+            /// Scope an update and prevent changes to the identity columns.
+            pub fn update(&self, key: (A, $($ty,)+)) -> Result<Update<M>, BuildError> {
+                let columns = &self.0;
+                Ok(Update::new(M::table()?, columns.0, &key.0)?
+                    $(.filter(columns.$i, &key.$i)?)+
+                    .protect_identity(&[columns.0.name, $(columns.$i.name,)+]))
+            }
+
+            /// Delete only the row matching every component.
+            pub fn delete(&self, key: (A, $($ty,)+)) -> Result<Delete<M>, BuildError> {
+                let columns = &self.0;
+                let delete = Delete::new(M::table()?, columns.0, &key.0)?;
+                $(let delete = delete.filter(columns.$i, &key.$i)?;)+
+                Ok(delete)
+            }
+        }
+    };
+}
+composite_key!(B 1);
+composite_key!(B 1, C 2);
+composite_key!(B 1, C 2, D 3);
+composite_key!(B 1, C 2, D 3, E 4);
+composite_key!(B 1, C 2, D 3, E 4, F 5);
+composite_key!(B 1, C 2, D 3, E 4, F 5, G 6);
+composite_key!(B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 type PairGroups<C, A, B, E> = Result<ChildGroups<C, (A, B)>, PreloadError<E>>;
 
 /// Two required columns in declaration order.
 pub type KeyPair<M, A, B> = RecordKey<(Column<M, A>, Column<M, B>)>;
+
+/// Three required columns in declaration order.
+pub type KeyTriple<M, A, B, C> = RecordKey<(Column<M, A>, Column<M, B>, Column<M, C>)>;
 
 /// A parent and its children linked by two columns.
 /// Back the link with a composite foreign key.
@@ -190,6 +253,23 @@ impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> CompositeHasMany<P,
             .set(first, &a)?
             .set(second, &b)?
             .protect_keys(first.name, Some(second.name)))
+    }
+
+    /// Insert a child whose key starts with the two owner columns, followed
+    /// by one local ID. The declared column order must match the association.
+    pub fn insert_with_key<T: AssociationKey>(
+        &self,
+        parent: &P,
+        key: &KeyTriple<C, A, B::Key, T>,
+        local: T,
+    ) -> Result<Insert<C>, BuildError> {
+        let (first, second) = self.foreign.0;
+        let (a, b, _) = key.0;
+        if a.name != first.name || b.name != second.name {
+            return Err(BuildError::ProtectedColumn);
+        }
+        let (owner, scope) = self.owner.value(parent)?;
+        key.insert((owner, scope, local))
     }
 
     /// Scope an edit by the parent pair and a locally unique child key. All three stay fixed.
