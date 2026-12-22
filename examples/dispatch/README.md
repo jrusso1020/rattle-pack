@@ -120,6 +120,26 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 
 Malformed input returns 400. Missing records or mismatched projects return 404. Duplicate names, stale revisions and illegal transitions return 409. The named unique constraint on the project insert maps a duplicate to `{"errors":[{"field":"name","code":"taken"}]}`. Storage errors return a generic 500. The sequential server allows 16 requests per connection, 8192 head bytes and 1024 body bytes. It has no authentication, TLS or production access controls.
 
+## Read request logs
+
+The service writes one JSON line to stderr when it selects a response. For
+example, a stale edit produces a record like this one.
+
+```json
+{"request_id":17,"method":"POST","route":"/projects/:project/tickets/:ticket/move","status":409,"duration_us":312}
+```
+
+IDs count from 1 across connections and restart with the process. The monotonic
+duration covers parsing from the first input chunk through response selection.
+It excludes idle time before that chunk and socket output. The status records
+the application decision even if delivery later fails. The same route reports
+200 on success and 500 on storage failure. The tour verifies rollback separately.
+
+Only fixed labels and numbers are emitted. Unknown method tokens become `other`.
+An observed parser rejection uses `unknown` and `unparsed`. Idle disconnects
+produce no record. The caller owns the sink and log failures are best effort.
+No request ID header or general middleware is required.
+
 ## Break the second write
 
 The [guided tour](acceptance.py) and [test harness](../../scripts/dispatch) check two projects and fifteen tickets. The harness removes the application's permission to append history. A valid move now fails on its second statement. A fresh read must show the ticket and its history at version 3. The harness restores the permission, reopens the ticket and independently checks the focus selection and all 22 activity rows with SQL. Finally it stops PostgreSQL and checks the HTTP error.

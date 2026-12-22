@@ -1,4 +1,5 @@
 //! A project board for isolated loopback development.
+mod access;
 mod input;
 mod output;
 mod schema;
@@ -7,6 +8,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use access::AccessLog;
 use output::{list, Json};
 use pack_db::Postgres;
 use pack_db::{FieldError, Id, Uuid};
@@ -43,22 +45,42 @@ fn id(bytes: &[u8]) -> Result<Id, Failure> {
     Id::parse(bytes).ok_or(Failure::Invalid)
 }
 
-fn route(repo: &Postgres<'_>, req: Request) -> Result<Response, Failure> {
+fn route(
+    repo: &Postgres<'_>,
+    req: &Request,
+    label: &mut &'static str,
+) -> Result<Response, Failure> {
     let mut target = req.target.splitn(2, |b| *b == b'?');
     let path = target.next().ok_or(Failure::Invalid)?;
     let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
     let query = target.next();
     let get = matches!(req.method.as_slice(), b"GET" | b"HEAD");
     let post = req.method == b"POST";
+    use input::Scope;
+    let (scope, template) = match parts.as_slice() {
+        [b"", b"projects", b"preview"] => (Scope::Preview, "/projects/preview"),
+        [b"", b"projects"] => (Scope::Projects, "/projects"),
+        [b"", b"projects", b"workload"] => (Scope::Cursor, "/projects/workload"),
+        [b"", b"tickets"] => (Scope::Tickets, "/tickets"),
+        [b"", b"projects", _, b"tickets"] => (Scope::Tickets, "/projects/:project/tickets"),
+        [b"", b"projects", _, b"tickets", tail @ ..] => {
+            let name = match tail {
+                [_] => "/projects/:project/tickets/:ticket",
+                [b"by-uuid", _] if get => "/projects/:project/tickets/by-uuid/:uuid",
+                [_, b"move"] => "/projects/:project/tickets/:ticket/move",
+                [_, b"events", _] => "/projects/:project/tickets/:ticket/events/:version",
+                [_, b"history"] => "/projects/:project/tickets/:ticket/history",
+                [_, b"export"] => "/projects/:project/tickets/:ticket/export",
+                _ => "unmatched",
+            };
+            (Scope::Cursor, name)
+        }
+        _ => (Scope::Cursor, "unmatched"),
+    };
+    *label = template;
     if get && !req.body.is_empty() || post && query.is_some() {
         return Err(Failure::Invalid);
     }
-    let scope = match parts.as_slice() {
-        [b"", b"projects", b"preview"] => input::Scope::Preview,
-        [b"", b"projects"] => input::Scope::Projects,
-        [b"", b"tickets"] | [b"", b"projects", _, b"tickets"] => input::Scope::Tickets,
-        _ => input::Scope::Cursor,
-    };
     let filters = input::filters(query, scope).ok_or(Failure::Invalid)?;
     let after = filters.after;
     let ok = Status::Ok;
@@ -153,10 +175,18 @@ fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
     let mut parser = RequestParser::new(8192, 1024);
     let mut buf = [0; 4096];
     let mut count = 0;
+    // Keep IDs local to this process across sequential connections.
+    use std::sync::atomic::AtomicU64;
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let mut log = AccessLog::new(std::io::stderr(), &NEXT_ID);
+    let mut started = None;
     loop {
         let size = match stream.read(&mut buf) {
             Ok(0) => {
                 if parser.finish().is_err() {
+                    if let Some(start) = started {
+                        log.record(start, b"", "unparsed", Status::BadRequest);
+                    }
                     stream.write_all(&encode_response(Status::BadRequest, b"", true, false))?;
                 }
                 return Ok(());
@@ -167,10 +197,12 @@ fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
         };
         let mut rest = &buf[..size];
         while !rest.is_empty() {
+            let start = *started.get_or_insert_with(std::time::Instant::now);
             let (used, next) = match parser.push(rest) {
                 Ok(pair) => pair,
                 Err(error) => {
-                    return stream.write_all(&encode_response(error.status(), b"", true, false))
+                    log.record(start, b"", "unparsed", error.status());
+                    return stream.write_all(&encode_response(error.status(), b"", true, false));
                 }
             };
             if used == 0 {
@@ -181,7 +213,14 @@ fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
                 count += 1;
                 let head = request.method == b"HEAD";
                 let mut close = request.close || count >= 16;
-                let result = route(repo, request).unwrap_or_else(fail);
+                let mut label = "unmatched";
+                let result = route(repo, &request, &mut label).unwrap_or_else(fail);
+                let status = match &result {
+                    Response::Json(status, _) => *status,
+                    Response::Export(_) => Status::Ok,
+                };
+                log.record(start, &request.method, label, status);
+                started = None;
                 let wire = match result {
                     Response::Json(status, json) => {
                         close |= status == Status::InternalServerError;
