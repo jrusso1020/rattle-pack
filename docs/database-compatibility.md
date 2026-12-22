@@ -1,6 +1,6 @@
 # Choosing a database feature
 
-Use [`pack_db`](../crates/db) for a Rattle application on a disposable PostgreSQL database. The driver connects to IPv4 loopback with trust authentication. It has no password authentication, verified TLS or remote connections. Keep real data and public traffic out of this setup.
+Use [`pack_db`](../crates/db) for a Rattle application on a disposable PostgreSQL database. The default driver uses IPv4 loopback with trust authentication. Unix clients can use a [local mutual TLS proxy](database.md#postgresql-through-a-mutual-tls-proxy) for certificate authentication. Direct remote connections and passwords are unsupported. Keep real data and public traffic out of this setup.
 
 Start with [Notes](../examples/notes/src/model.rs) to follow one record from validated input through a typed insert, a version check and an appended revision. Then read [Dispatch](../examples/dispatch/src/store.rs) to see a ticket scoped by project, a status change and a history entry committed together. Both applications declare relationships with `associations!` and keep HTTP policy outside the library.
 

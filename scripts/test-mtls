@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Exercise pack_db against a fresh loopback cluster. No existing service or keys.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then
+    cargo build --locked --offline -p pack_db --example mtls
+    client=${CARGO_TARGET_DIR:-target}/debug/examples/mtls
+else
+    [[ $# == 1 && -x $1 ]] || exit 2
+    client=$1
+fi
+for tool in openssl stunnel initdb pg_ctl psql python3; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+done
+umask 077
+dir=$(mktemp -d /tmp/pack-mtls.XXXXXXXX)
+proxy=
+cleanup() {
+    if [[ -n $proxy ]]; then
+        kill "$proxy" 2>/dev/null || true
+        wait "$proxy" || true
+    fi
+    if [[ -f $dir/data/postmaster.pid ]]; then
+        pg_ctl -D "$dir/data" -m fast -w stop >/dev/null || return 1
+    fi
+    rm -r -- "$dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Do not inherit libpq routing or service settings from the caller.
+export HOME="$dir"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSFILE PGPASSWORD
+
+# The CA and both identities exist only for this run.
+issue() {
+    local purpose=$1 cn=$2
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+        -subj "/CN=$cn" -keyout "$dir/$purpose.key" -out "$dir/$purpose.csr" 2>/dev/null
+    echo "extendedKeyUsage=${purpose}Auth" > "$dir/extensions"
+    if [[ $purpose == server ]]; then echo "subjectAltName=DNS:$cn" >> "$dir/extensions"; fi
+    openssl x509 -req -in "$dir/$purpose.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" \
+        -CAcreateserial -days 1 -extfile "$dir/extensions" -out "$dir/$purpose.crt"
+}
+for root in ca unrelated; do
+    openssl req -x509 -days 1 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+        -subj "/CN=$root" -addext basicConstraints=critical,CA:TRUE \
+        -keyout "$dir/$root.key" -out "$dir/$root.crt" 2>/dev/null
+done
+issue server db.pack.test
+issue client pack_worker
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+initdb -D "$dir/data" -U postgres --no-locale -E UTF8 -A trust >/dev/null
+cat > "$dir/data/pg_hba.conf" <<'HBA'
+local all all trust
+hostssl pack all 127.0.0.1/32 cert
+host all all 127.0.0.1/32 reject
+HBA
+cat >> "$dir/data/postgresql.conf" <<EOF
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = '$dir'
+ssl = on
+ssl_ca_file = '$dir/ca.crt'
+ssl_cert_file = '$dir/server.crt'
+ssl_key_file = '$dir/server.key'
+EOF
+pg_ctl -D "$dir/data" -l "$dir/server.log" -w start >/dev/null
+sql() { psql -X --no-password -qAt -h "$dir" -p "$port" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+sql -d postgres -c 'CREATE DATABASE pack'
+sql -d pack <<'SQL'
+CREATE ROLE pack_worker LOGIN;
+CREATE ROLE other_worker LOGIN;
+CREATE TABLE shipments(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, depot bigint NOT NULL);
+GRANT INSERT, SELECT ON shipments TO pack_worker;
+SQL
+"$client" "$dir/.s.PGSQL.$port" plaintext
+for mode in verified hostname issuer missing; do
+    name=db.pack.test
+    ca=ca
+    if [[ $mode == hostname ]]; then name=wrong.pack.test; fi
+    if [[ $mode == issuer ]]; then ca=unrelated; fi
+    sed -e "s|/run/pack-db|$dir|g" -e "s|postgres.sock|$mode.sock|" \
+        -e "s|db.pack.test:5432|127.0.0.1:$port|" -e "s|checkHost = .*|checkHost = $name|" \
+        -e "s|/ca.crt|/$ca.crt|" crates/db/examples/mtls/stunnel.conf > "$dir/$mode.conf"
+    if [[ $mode == missing ]]; then
+        sed '/^cert = /d; /^key = /d' "$dir/$mode.conf" > "$dir/no-client.conf"
+        mv "$dir/no-client.conf" "$dir/$mode.conf"
+    fi
+    stunnel "$dir/$mode.conf" > "$dir/$mode.log" 2>&1 &
+    proxy=$!
+    for ((i=0; i<100; i++)); do
+        [[ ! -S "$dir/$mode.sock" ]] || break
+        sleep 0.05
+    done
+    [[ -S "$dir/$mode.sock" ]] || { cat "$dir/$mode.log" >&2; exit 1; }
+    if [[ $mode == verified ]]; then
+        "$client" "$dir/$mode.sock"
+    elif [[ $mode == missing ]]; then
+        "$client" "$dir/$mode.sock" missing
+    else
+        "$client" "$dir/$mode.sock" untrusted
+        # A generic network failure alone must never pass a negative TLS test.
+        if [[ $mode == hostname ]]; then
+            grep -qi 'subject checks failed' "$dir/$mode.log"
+        else
+            grep -qi 'pre-verification error' "$dir/$mode.log"
+        fi
+    fi
+    kill "$proxy"
+    wait "$proxy" || true
+    proxy=
+done
+[[ $(sql -d pack -c 'SELECT depot FROM shipments') == 1 ]]
+echo 'Rejected plaintext, incorrect role, hostname, CA and missing client certificate. Only the committed shipment survived.'

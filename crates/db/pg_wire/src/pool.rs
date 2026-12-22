@@ -1,11 +1,11 @@
 //! One pool belongs to a single endpoint, database and role.
 use super::statement::Cache;
+use super::Stream;
 use super::{
     exchange, prepare, read_message, terminate, verified, CancelToken, Cycle, Error, AUTOCOMMIT,
 };
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -63,7 +63,7 @@ pub struct PoolStats {
 
 // Startup state follows the physical socket across borrows.
 pub(super) struct Socket {
-    pub(super) stream: TcpStream,
+    pub(super) stream: Stream,
     pub(super) backend: Option<super::Backend>,
     pub(super) statements: Option<Cache>,
 }
@@ -311,10 +311,12 @@ impl Connection {
     // already committed autocommit result stays authoritative in a race.
     pub(super) fn operation<T>(
         &mut self,
-        execute: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+        execute: impl FnOnce(&mut Stream) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let _active = match &self.cancel {
-            Some(token) => Some(token.activate(self.socket.backend.ok_or(Error::Unavailable)?)?),
+            Some(token) => {
+                Some(token.activate(self.socket.backend.clone().ok_or(Error::Unavailable)?)?)
+            }
             None => None,
         };
         execute(&mut self.socket.stream)
@@ -513,7 +515,9 @@ mod tests {
         let pool = Pool::new(PoolOptions::new(1, Duration::ZERO)).unwrap();
         let mut conn = Connection::open(Some(&pool), || {
             Ok(Socket {
-                stream: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                stream: Stream::Tcp(
+                    std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                ),
                 backend: None,
                 statements: None,
             })
@@ -545,7 +549,9 @@ mod tests {
         ] {
             let conn = Connection::open(Some(&pool), || {
                 Ok(Socket {
-                    stream: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                    stream: Stream::Tcp(
+                        std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+                    ),
                     backend: None,
                     statements: None,
                 })

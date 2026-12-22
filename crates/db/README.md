@@ -209,7 +209,7 @@ Custom session implementations provide `dialect` and `select` for generated read
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 
-Use only trusted generated SQL and static statements. For local workers, [share a bounded pool](../../docs/database.md#connection-pooling) with `db.with_pool(4, wait)?`. Passwords, TLS and remote connections remain unsupported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
+Use only trusted generated SQL and static statements. For local workers, [share a bounded pool](../../docs/database.md#connection-pooling) with `db.with_pool(4, wait)?`. On Unix, [connect through a local mutual TLS proxy](../../docs/database.md#postgresql-through-a-mutual-tls-proxy) with `Postgres::via_mtls_proxy`. Direct remote connections and passwords remain unsupported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
 
 See [typed writes and associations](../../docs/database.md#typed-writes-and-associations) for scope and rollback behavior. The [PostgreSQL checklist](../../docs/database-roadmap.md) tracks coverage and outstanding work.
 

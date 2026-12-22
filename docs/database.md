@@ -11,7 +11,7 @@ The first vertical slice is a notes application. A new note accepts only a body.
 1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes. Keep generated IDs and relationships out of writable form fields.
 2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
 3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. The default opens a fresh connection. An opt-in [connection pool](#connection-pooling) resets the backend between uses.
-4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
+4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. Notes and Dispatch use disposable loopback databases. To exercise client certificates, use the [mutual TLS example](#postgresql-through-a-mutual-tls-proxy). Production would need separate review of authentication, authorization, resource budgets, migration tooling and audit controls.
 
 ## Typed models
 
@@ -1204,6 +1204,30 @@ Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each 
 - `FrameExclusion::CurrentRow` removes only this row. `Group` also removes its ordering peers. `Ties` removes the other peers and keeps this row if it belongs to the frame. `NoOthers` keeps the original frame. Calling `exclude` alone uses the default frame.
 - Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
 - Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
+
+## PostgreSQL through a mutual TLS proxy
+
+On Unix, `Postgres::via_mtls_proxy` connects to a trusted local stunnel service through a private Unix socket. The service verifies PostgreSQL's certificate and presents a client certificate for one application role. The database client uses the same models, transaction methods, pool and cancellation API as the loopback examples.
+
+```rust
+#[cfg(unix)]
+pub fn shipment_worker() -> Result<pack_db::Postgres<'static>, pack_db::postgres::Error> {
+    pack_db::Postgres::via_mtls_proxy(
+        "/run/pack-db/postgres.sock", "pack", "pack_worker",
+    )?.with_pool(2, std::time::Duration::from_secs(1))
+}
+```
+
+**The Unix socket is a trust boundary.** The local leg carries plaintext. Anyone who can reach the socket can use the proxy's identity. Run a dedicated service per role, keep the socket in an application-owned directory with mode `0700` under a trusted parent, and restrict the client private key to its owner. Never take a socket path from a request. The driver cannot verify the local service's identity or inspect its configuration.
+
+1. Configure PostgreSQL for [certificate authentication](https://www.postgresql.org/docs/16/auth-cert.html). Supply a server certificate with the intended DNS name, trust the client issuer and require `hostssl` with `cert` for the application's database, role and source address. Check the order of the rules and reject unencrypted alternatives. The example's certificate common name matches `pack_worker`.
+2. Adapt the [stunnel profile](../crates/db/examples/mtls/stunnel.conf). Set the private socket, destination, server DNS name, CA and client identity paths. Keep `protocol = pgsql`, `verifyChain = yes`, `checkHost` and the TLS minimum. [Server verification](https://www.stunnel.org/auth.html) requires both a trusted issuer and a matching identity. Start stunnel separately.
+3. Pass the absolute socket path to the constructor. Connections open on demand. Before application work, each new session must report TLS 1.2 or 1.3 and a client certificate in [`pg_stat_ssl`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-SSL-VIEW). This catches a direct plaintext socket. Only stunnel can verify the server name, and only PostgreSQL enforces the certificate-to-role mapping.
+4. Keep the proxy pointed at one server for the pool's lifetime. Cancellation opens a separate connection through the same socket. Drain clients and recreate the pool when changing targets or rotating identities. The socket read and write deadlines apply after the Unix connection opens. Local connection backlog waits have no separate deadline.
+
+There is no TCP fallback, password negotiation or in-process TLS. The [structure export tool](#restoring-a-postgresql-structure) requires a loopback connection. Proxy, TLS and PostgreSQL behavior are outside the Rattle proofs.
+
+Run `scripts/test-mtls` as an unprivileged Unix user with Cargo, Bash, Python 3, PostgreSQL 16 server and client tools, OpenSSL 3 and stunnel on PATH. The script uses a fresh private directory, short-lived test certificates, a loopback database and no existing cluster. It checks [a typed insert, reuse and cancellation](../crates/db/examples/mtls/main.rs), rejects the wrong role, missing client certificate, incorrect server name, unrelated CA and plaintext connection, then verifies the surviving row with SQL. The script checks stunnel diagnostics for verification failures. It was tested with stunnel 5.82. To use a separately built Linux Rattle executable on the same host, pass its path as the sole argument.
 
 ## Connection pooling
 
@@ -2884,7 +2908,7 @@ On the receiving thread call `token.cancel_query()` while the operation is runni
 
 A standalone read or `explain` gets its own handle. An operation that performs multiple checkouts, such as a preload, delivers a new handle for each. A typed `db.update(...)` runs in its own transaction and rolls back on cancellation. If you already have a transaction, `tx.cancel_token()?` gives you the same handle the listener received.
 
-The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` before sending the worker to wait on a row lock. Both pool slots are busy. Cancellation uses a short-lived connection to the same loopback server and needs no pool slot.
+The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` before sending the worker to wait on a row lock. Both pool slots are busy. Cancellation uses a short-lived connection to the same endpoint and needs no pool slot.
 
 | Result from the requesting thread | What the worker should expect |
 | --- | --- |
@@ -3360,7 +3384,9 @@ tool=crates/db/tools/pack-db
 "$tool" --container "$target_db" load --database pack --user postgres --input structure.sql
 ```
 
-Without `--container`, provide a local binary and PostgreSQL 16 `pg_dump` and `psql` on PATH in a private sandbox. The app supplies the source port, user and database. Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
+Without `--container`, provide a local binary and PostgreSQL 16 `pg_dump` and `psql` on PATH in a private sandbox. Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
+
+For export, the host tools reconnect to `127.0.0.1` on the port supplied to `Postgres::new`, using the same database and user. A private proxy socket cannot be represented by that port. On a `via_mtls_proxy` client, `with_schema_dump` rejects the request with `DumpError::RequiresLoopback` before opening a connection or sharing a snapshot. The `--schema-export` command reports the error and exits with status 1.
 
 - **Scope.** Dump uses one snapshot for the structure across schemas, installed extensions and any verified `public.pack_migrations` rows. Application rows and current sequence values stay behind. Object grants are included. Provision roles, role settings, database permissions and required extension software separately. Original ownership, tablespace assignments, publications and subscriptions are omitted.
 - **Extensions.** Dump also uses `psql` to record installed extension names, schemas and versions (up to 1 MiB of JSON). PostgreSQL 16 can recreate an extension at the target server’s default version. If the installed set differs, load rolls back with `PDB02`. Replay the reviewed migrations on a fresh database to install pinned versions. Older exports lack this check. Regenerate them or verify versions separately.

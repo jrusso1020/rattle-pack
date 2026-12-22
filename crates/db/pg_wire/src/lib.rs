@@ -1,5 +1,4 @@
-//! Bounded PostgreSQL v3 queries and transactions for isolated loopback development.
-//! Only non-password authentication on a private loopback is supported.
+//! Bounded PostgreSQL v3 queries on private loopback or via a trusted local TLS proxy.
 
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
@@ -16,11 +15,12 @@ pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
 mod statement;
 use statement::unnamed as prepare_nullable;
 mod transaction;
+mod transport;
+use transport::{Endpoint, Stream};
 
 pub use transaction::{Isolation, Transaction};
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,7 +103,7 @@ fn io_timeout() -> Duration {
 /// Connection settings. Calls start fresh sessions unless pooling is enabled.
 #[derive(Clone)]
 pub struct LocalRepo<'a> {
-    port: u16,
+    endpoint: Endpoint,
     database: &'a str,
     user: &'a str,
     trace: query_log::Trace,
@@ -115,11 +115,38 @@ pub struct LocalRepo<'a> {
 
 impl<'a> LocalRepo<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
-        if port == 0 || !valid_name(user) || !valid_name(database) {
+        if port == 0 {
+            return Err(Error::InvalidInput);
+        }
+        Self::at(Endpoint::Loopback(port), database, user)
+    }
+
+    /// The configured TCP port for clients that reconnect on loopback.
+    /// A Unix proxy has no corresponding loopback endpoint.
+    pub fn loopback_port(&self) -> Option<u16> {
+        match &self.endpoint {
+            Endpoint::Loopback(port) => Some(*port),
+            #[cfg(unix)]
+            Endpoint::Proxy(_) => None,
+        }
+    }
+
+    /// The private Unix socket must belong to a trusted proxy configured for
+    /// PostgreSQL TLS, server name and chain verification and a client key.
+    #[cfg(unix)]
+    pub fn via_mtls_proxy(socket: &str, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        if !socket.starts_with('/') || socket.ends_with('/') || socket.as_bytes().contains(&0) {
+            return Err(Error::InvalidInput);
+        }
+        Self::at(Endpoint::Proxy(Arc::new(socket.to_owned())), database, user)
+    }
+
+    fn at(endpoint: Endpoint, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        if !valid_name(user) || !valid_name(database) {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
-            port,
+            endpoint,
             database,
             user,
             trace: query_log::Trace::default(),
@@ -299,7 +326,7 @@ impl<'a> LocalRepo<'a> {
     }
 
     fn open_socket(&self) -> Result<Socket, Error> {
-        let mut stream = open_stream(self.port)?;
+        let mut stream = self.endpoint.open()?;
         let mut start = b"\0\x03\0\0user\0".to_vec();
         start.extend_from_slice(self.user.as_bytes());
         start.extend_from_slice(b"\0database\0");
@@ -309,9 +336,13 @@ impl<'a> LocalRepo<'a> {
         message(&mut packet, &start);
         stream.write_all(&packet).map_err(|_| Error::Unavailable)?;
         let backend = authenticate(&mut stream)?.map(|key| Backend {
-            port: self.port,
+            endpoint: self.endpoint.clone(),
             key,
         });
+        #[cfg(unix)]
+        if matches!(self.endpoint, Endpoint::Proxy(_)) {
+            check_proxy_session(&mut stream)?;
+        }
         Ok(Socket {
             stream,
             backend,
@@ -321,23 +352,26 @@ impl<'a> LocalRepo<'a> {
 }
 
 // Protocol 3.0 supplies a process ID and a private key, each four bytes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Backend {
-    port: u16,
+    endpoint: Endpoint,
     key: [u8; 8],
 }
 
-fn open_stream(port: u16) -> Result<TcpStream, Error> {
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let timeout = io_timeout();
-    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|_| Error::Unavailable)?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|_| Error::Unavailable)?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|_| Error::Unavailable)?;
-    Ok(stream)
+// Catch an accidentally plaintext endpoint or a missing client certificate
+// before handing the socket to a caller. The proxy must verify the server.
+#[cfg(unix)]
+fn check_proxy_session(stream: &mut Stream) -> Result<(), Error> {
+    let query = prepare(
+        "SELECT ssl AND client_dn IS NOT NULL AND version IN ('TLSv1.2', 'TLSv1.3')
+         FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()",
+        &[],
+    )?;
+    let reply = exchange(stream, &query, AUTOCOMMIT, 1)?;
+    if reply.tag != b"SELECT 1\0" || reply.rows != [vec![Some(b"t".to_vec())]] {
+        return Err(Error::UnsupportedAuthentication);
+    }
+    Ok(())
 }
 
 // Generic planning requires the original placeholders with no Bind values.
@@ -352,7 +386,7 @@ fn plan_request(sql: &str) -> Result<Vec<u8>, Error> {
     Ok(packet)
 }
 
-fn explain(stream: &mut TcpStream, request: &[u8]) -> Result<Vec<u8>, Error> {
+fn explain(stream: &mut Stream, request: &[u8]) -> Result<Vec<u8>, Error> {
     stream.write_all(request).map_err(|_| Error::Unavailable)?;
     plan_response(stream)
 }
@@ -797,6 +831,23 @@ mod tests {
     fn backend(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
         out.push(tag);
         message(out, body);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proxy_requires_an_absolute_socket_path_and_valid_login() {
+        for path in ["", "app.sock", "/tmp/name\0.sock", "/"] {
+            assert!(matches!(
+                LocalRepo::via_mtls_proxy(path, "pack", "reader"),
+                Err(Error::InvalidInput)
+            ));
+        }
+        for (database, user) in [("", "reader"), ("pack", "bad user")] {
+            assert!(matches!(
+                LocalRepo::via_mtls_proxy("/run/pack/app.sock", database, user),
+                Err(Error::InvalidInput)
+            ));
+        }
     }
 
     #[test]

@@ -25,13 +25,22 @@ pub use pack_pg_wire::{
 };
 use pack_pg_wire::{LocalRepo, Transaction};
 
-/// Private IPv4 loopback, trust authentication only. Clones share any configured pool.
+/// Clones share any configured pool. The default constructor uses trusted loopback.
 #[derive(Clone)]
 pub struct Postgres<'a>(LocalRepo<'a>);
 
 impl<'a> Postgres<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
         Ok(Self(LocalRepo::new(port, database, user)?))
+    }
+
+    /// Connect through a trusted local PostgreSQL TLS proxy on an absolute,
+    /// private Unix socket path. The proxy must verify the server identity
+    /// and provide a client certificate. PostgreSQL must require cert auth.
+    /// No TLS runs on the local Unix socket. No TCP fallback is attempted.
+    #[cfg(unix)]
+    pub fn via_mtls_proxy(socket: &str, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        Ok(Self(LocalRepo::via_mtls_proxy(socket, database, user)?))
     }
 
     /// Create a client with its own lazy pool of 1 to 64 connections.

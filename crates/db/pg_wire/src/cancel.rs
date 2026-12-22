@@ -1,5 +1,5 @@
 //! Only the current checkout can make a backend available for cancellation.
-use super::{open_stream, Backend, Error};
+use super::{Backend, Error};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -34,11 +34,12 @@ impl CancelToken {
         // Hold only this token's lock through the bounded exchange. The
         // operation cannot move on to rollback while delivery is in flight.
         let mut state = self.lock();
-        let State::Running(backend) = *state else {
+        let State::Running(backend) = &*state else {
             return Ok(false);
         };
+        let backend = backend.clone();
         *state = State::Requested;
-        let mut stream = open_stream(backend.port)?;
+        let mut stream = backend.endpoint.open()?;
         // Protocol 3.0 CancelRequest, length 16, code 80877102, PID and key.
         let mut packet = [0u8; 16];
         packet[..8].copy_from_slice(b"\0\0\0\x10\x04\xd2\x16\x2e");

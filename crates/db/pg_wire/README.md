@@ -2,7 +2,7 @@
 
 For most applications, start with [pack_db](..). Choose this package for direct PostgreSQL protocol access.
 
-A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loopback and uses passwordless authentication inside a private test network with disposable data.
+A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loopback and uses passwordless authentication inside a private test network with disposable data. On Unix, `LocalRepo::via_mtls_proxy` uses a private socket and checks for a TLS session with a client certificate. The [trusted proxy](../../../docs/database.md#postgresql-through-a-mutual-tls-proxy) performs TLS and verifies the server.
 
 ## Queries
 

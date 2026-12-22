@@ -1,5 +1,5 @@
+use super::Stream;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -83,7 +83,7 @@ pub struct Transaction {
 
 pub(super) fn read_only<T>(
     mut conn: Connection,
-    read: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+    read: impl FnOnce(&mut Stream) -> Result<T, Error>,
 ) -> Result<T, Error> {
     control(&mut conn.socket.stream, "BEGIN READ ONLY", BEGIN)?;
     let result = conn.operation(read)?;
@@ -92,11 +92,7 @@ pub(super) fn read_only<T>(
     rollback.map(|_| result)
 }
 
-pub(super) fn select(
-    stream: &mut TcpStream,
-    request: &[u8],
-    limit: usize,
-) -> Result<Vec<Row>, Error> {
+pub(super) fn select(stream: &mut Stream, request: &[u8], limit: usize) -> Result<Vec<Row>, Error> {
     Ok(exchange(stream, request, QUERY, limit)?.rows)
 }
 
@@ -366,7 +362,7 @@ impl Transaction {
 
     fn on_connection<T>(
         &mut self,
-        operation: impl FnOnce(&mut TcpStream) -> Result<T, Error>,
+        operation: impl FnOnce(&mut Stream) -> Result<T, Error>,
     ) -> Result<T, Error> {
         // If a row visitor unwinds, the cursor may still be open. Only a
         // confirmed completion can make this transaction committable again.
@@ -964,7 +960,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let conn = Connection::open(None, || {
                 Ok(Socket {
-                    stream: TcpStream::connect(addr).unwrap(),
+                    stream: Stream::Tcp(std::net::TcpStream::connect(addr).unwrap()),
                     backend: None,
                     statements: None,
                 })
@@ -980,7 +976,7 @@ mod tests {
             };
             assert!(matches!(tx.cancel_token(), Err(Error::Unavailable)));
             tx.connection.as_mut().unwrap().socket.backend = Some(Backend {
-                port: addr.port(),
+                endpoint: super::super::Endpoint::Loopback(addr.port()),
                 key: *b"12345678",
             });
             let token = tx.cancel_token().unwrap();
