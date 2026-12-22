@@ -36,6 +36,8 @@ migrate_app() {
   local repeat
   repeat=$(docker exec "$client" /tmp/migrator --migrate)
   [[ $repeat == *"Applied 0, pending 0." ]] || { echo "$repeat" >&2; exit 1; }
+  docker exec "$client" /tmp/migrator --schema-snapshot | cmp - "$2"
+  echo "Live schema matches $2."
 }
 
 start_app() {

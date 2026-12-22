@@ -88,6 +88,19 @@ pub struct Applied {
 /// Optional capability of a transaction. The driver holds the lock until
 /// commit or rollback. Each method must run on that same connection.
 pub trait MigrationSession: Session {
+    /// Verify the installed prefix while holding the migration lock for
+    /// the remainder of this transaction. Does not prepare or install DDL.
+    fn migration_version(
+        &mut self,
+        changes: &[Migration],
+    ) -> Result<usize, MigrationError<Self::Error>>
+    where
+        Self: Sized,
+    {
+        validate(changes)?;
+        lock_and_check(self, changes)
+    }
+
     /// Serialize installers even when there is no history table yet.
     fn lock_migrations(&mut self) -> Result<(), Self::Error>;
     /// Return the next page strictly after this version. Empty means EOF.
@@ -194,10 +207,11 @@ fn validate<E>(changes: &[Migration]) -> Result<(), MigrationError<E>> {
     Ok(())
 }
 
-fn check_history<S: MigrationSession>(
+fn lock_and_check<S: MigrationSession>(
     session: &mut S,
     changes: &[Migration],
 ) -> Result<usize, MigrationError<S::Error>> {
+    session.lock_migrations().map_err(MigrationError::Lock)?;
     let mut current = 0;
     loop {
         let page = session
@@ -317,8 +331,7 @@ where
         }
     }
     db.transaction(|session| {
-        session.lock_migrations().map_err(MigrationError::Lock)?;
-        let previous = check_history(session, changes)?;
+        let previous = lock_and_check(session, changes)?;
         let current = target.unwrap_or(previous);
         execute(session, previous, current)?;
         let mut entries = Vec::with_capacity(latest);

@@ -2843,6 +2843,35 @@ Run `scripts/showcase migrations` for the [complete consumer](../crates/db/examp
 
 Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
 
+### Inspecting a live schema
+
+Use `db.inspect_schema("public")` for a typed view of the tables that exist now, including databases without a migration ledger. [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/SchemaStatements.html) offers similar inspection through its adapter. The [archive example](../crates/db/examples/migrations.rs) checks a composite foreign key and the timestamp default that PostgreSQL actually installed.
+
+```rust
+pub fn check_archive(
+    db: &pack_db::Postgres<'_>,
+    changes: &[pack_db::Migration],
+) -> pack_db::postgres::catalog::CatalogResult<bool> {
+    use pack_db::postgres::catalog::Generation;
+    let snapshot = db.schema_snapshot("archive", changes)?;
+    let Some(table) = snapshot.schema().table("publications") else {
+        return Ok(false);
+    };
+    Ok(table.columns.iter().any(|column| {
+        column.name == "recorded_at" && column.nullable
+            && matches!(&column.generation, Generation::Default(sql) if sql == "CURRENT_TIMESTAMP")
+    }))
+}
+```
+
+Use `schema_snapshot` when you also need a checked migration version. It holds the migration lock, checks the complete installed history and reads the catalog on the same connection. It leaves a missing ledger absent. A mismatched history returns an error. A matching history can still hide a manual change. Compare `snapshot.as_str()` with the reviewed snapshot to detect structural differences.
+
+Run `scripts/showcase notes` or `scripts/showcase dispatch`. Each app exposes `--schema-snapshot` on its administrative binary inside the isolated database sandbox. The harness compares the result with [Notes](../examples/notes/schema.jsonl) or [Dispatch](../examples/dispatch/schema.jsonl). To update a snapshot after an intentional change, capture stdout from that command on a freshly migrated disposable database, inspect the diff and check it in with the migration.
+
+- **Format 1** uses JSON Lines. The header records the namespace and installed migration version. Tables sort by name, columns follow physical order, and constraints and indexes sort by name within each table. No application rows, object IDs or migration bodies are included. **Review expressions before sharing.** A default, constraint or index can contain sensitive literals.
+- The [catalog API](../crates/db/src/postgres/catalog.rs) covers ordinary and partitioned tables and excludes the reserved `public.pack_migrations` table. It requires schema usage and table-level SELECT on every included table. An empty schema has no tables. A missing schema returns `MissingSchema`. One cursor reads up to 8,192 objects in pages of 64. Each JSON record is limited to 8,192 bytes and the full snapshot to 1 MiB. Failure returns no partial snapshot.
+- Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL dump, [Ecto](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Dump.html) and [Rails](https://guides.rubyonrails.org/active_record_migrations.html#schema-dumping-and-you) use `pg_dump`.
+
 ### Reverting migrations
 
 Use `db.revert_to(&changes, target)` to keep versions 1 through `target`. The runner checks the entire installed history under the migration lock. It refuses to move forward or cross a version without an explicit inverse. A matching target does nothing. Target zero leaves the empty ledger in place if one exists.

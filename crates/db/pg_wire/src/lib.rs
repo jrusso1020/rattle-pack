@@ -418,6 +418,16 @@ fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Rep
     receive_from(stream, cycle, max_rows, Phase::Parse)
 }
 
+// SET LOCAL can report both the new value and its restoration at commit.
+// Keep encoding changes and malformed ParameterStatus frames out of this path.
+fn format_notification(body: &[u8]) -> bool {
+    let value = body
+        .strip_prefix(b"DateStyle\0")
+        .or_else(|| body.strip_prefix(b"TimeZone\0"))
+        .and_then(|v| v.strip_suffix(b"\0"));
+    value.is_some_and(|v| !v.is_empty() && !v.contains(&0))
+}
+
 fn receive_from<R: Read>(
     stream: &mut R,
     cycle: Cycle,
@@ -427,7 +437,7 @@ fn receive_from<R: Read>(
     let mut rows = Vec::new();
     for _ in 0..(MAX_ROWS + 64) {
         let (tag, body) = read_message(stream)?;
-        if tag == b'N' {
+        if tag == b'N' || (tag == b'S' && format_notification(&body)) {
             continue;
         }
         phase = match (phase, tag) {
@@ -677,6 +687,29 @@ mod tests {
             .rows
             .is_empty());
         assert!(query_request("SELECT 1", &[], MAX_ROWS + 1) == Err(Error::InvalidInput));
+    }
+
+    #[test]
+    fn session_format_notifications_preserve_the_response_phase() {
+        let mut wire = Vec::new();
+        backend(&mut wire, b'1', b"");
+        backend(&mut wire, b'2', b"");
+        backend(&mut wire, b'S', b"TimeZone\0UTC\0");
+        backend(&mut wire, b'C', b"SELECT 0\0");
+        backend(&mut wire, b'S', b"DateStyle\0ISO, YMD\0");
+        backend(&mut wire, b'Z', b"I");
+        assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0).is_ok());
+        for invalid in [
+            b"TimeZone\0UTC".as_slice(),
+            b"TimeZone\0\0",
+            b"DateStyle\0ISO\0extra\0",
+            b"client_encoding\0LATIN1\0",
+        ] {
+            let mut wire = Vec::new();
+            backend(&mut wire, b'S', invalid);
+            wire.extend(command(&[], b"SELECT 0\0", b"I"));
+            assert!(receive(&mut wire.as_slice(), AUTOCOMMIT, 0) == Err(Error::Protocol));
+        }
     }
 
     #[test]

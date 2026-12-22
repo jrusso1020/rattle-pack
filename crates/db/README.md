@@ -78,6 +78,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
 | [Revert installed versions](../../docs/database.md#reverting-migrations) | `Migration::reversible_schema`, `Migration::with_down`, `Database::revert_to` | [Index rollback and recovery](examples/migrations.rs) |
+| [Inspect a live schema](../../docs/database.md#inspecting-a-live-schema) | `Postgres::inspect_schema`, `Postgres::schema_snapshot` | [Archive metadata](examples/migrations.rs) and [Notes snapshot](../../examples/notes/schema.jsonl) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
 | [Rename, alter or drop schema objects](../../docs/database.md#changing-an-existing-schema) | `schema::Change`, `schema::AlterColumn`, `schema::ColumnType`, `schema::DefaultValue` | [Archive upgrade](examples/migrations.rs) |
 | [Protect existing associations](../../docs/database.md#adding-a-foreign-key-to-existing-rows) | `schema::ForeignKey`, `schema::ForeignKeyAction`, `schema::Deferrable` | [Set lists and posters](examples/nested.rs) |

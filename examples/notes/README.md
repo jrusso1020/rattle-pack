@@ -26,6 +26,8 @@ The showcase checks the first four [typed schema changes](../../docs/database.md
 
 On a separate fresh cluster the showcase runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service.
 
+The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
+
 Run `scripts/test-migrations` to exercise the [shared database API](../../docs/database.md#schema-migrations) with a small standalone consumer, including concurrent installers and a failed upgrade. It uses the same Rattle and Docker prerequisites.
 
 The [custom field](../../docs/database.md#custom-fields) `NoteBody` gives notes and revisions one validation rule for external input, stored rows and projections.

@@ -9,6 +9,7 @@ A small PostgreSQL v3 adapter for isolated development. It connects to IPv4 loop
 [Bind a value](examples/parameter.rs) with `LocalRepo::query_one("SELECT $1::text", &[value])`. Use static statements and placeholders for values. PostgreSQL infers parameter types from the statement. The adapter sends Parse, Bind, Execute and Sync in a fresh session for ordinary standalone queries.
 
 - `query_one` returns zero or one row. `query_many` returns rows in wire order up to the supplied cap of 0 through 64. An additional row produces `TooManyRows` and closes the session. A cap of zero suits statements without a result set. Put a bounded `LIMIT` and a deterministic `ORDER BY` in list queries.
+- The response reader accepts [parameter notifications](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-ASYNC) when PostgreSQL changes or restores `DateStyle` and `TimeZone` during [schema inspection](../../../docs/database.md#inspecting-a-live-schema). Those messages count toward the frame limit. The command must still complete in the expected transaction state.
 - Fields are optional byte vectors in text format. SQL NULL and an empty field are distinct. Validate column count, encoding and application invariants when constructing a model.
 - SQL and each of up to 16 text parameters are limited to 8192 bytes and exclude NUL. Responses are bounded to 64 fields per row, 65536 bytes per message body, and 128 message frames per query. Timeouts apply per socket operation.
 

@@ -303,6 +303,7 @@ fn run() -> u8 {
     if let Some(flag) = args.next() {
         let mode = match flag.as_str() {
             "--migration-status" => schema::Mode::Status,
+            "--schema-snapshot" => schema::Mode::Snapshot,
             "--migrate" => schema::Mode::Apply,
             "--migrate-to" | "--revert-to" => {
                 let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
