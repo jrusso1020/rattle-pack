@@ -4,10 +4,47 @@ from pathlib import Path
 import argparse
 import runpy
 import socket
+import http.client
 
 helpers = runpy.run_path(str(Path(__file__).with_name("test-http-serving.py")))
 request, response = helpers["request"], helpers["response"]
 service, connect, stopped = helpers["service"], helpers["connect"], helpers["stopped"]
+
+
+def check_headers(binary):
+    with service(binary) as (process, address):
+        client = http.client.HTTPConnection(*address, timeout=3)
+        def exchange(method, fields, status, cors=False):
+            client.putrequest(method, "/private")
+            for name, value in fields:
+                client.putheader(name, value)
+            client.endheaders()
+            result = client.getresponse()
+            assert result.status == status
+            result.read()
+            assert result.getheader("Access-Control-Allow-Origin") == ("https://client.example" if cors else None)
+            assert result.getheader("Access-Control-Allow-Credentials") is None
+            assert "Origin" in result.getheader("Vary", "")
+            return result
+        exchange("GET", [], 401)
+        exchange("GET", [("authorization", "Bearer synthetic-demo")], 200)
+        exchange("GET", [("Authorization", "Bearer synthetic-demo"), ("AUTHORIZATION", "Bearer synthetic-demo")], 401)
+        exchange("GET", [("Origin", "https://client.example"), ("Authorization", "Bearer synthetic-demo")], 200, True)
+        exchange("GET", [("Origin", "https://denied.example")], 403)
+        exchange("GET", [("Origin", "https://client.example"), ("Origin", "https://client.example")], 403)
+        result = exchange("OPTIONS", [("Origin", "https://client.example"), ("Access-Control-Request-Method", "GET"), ("Access-Control-Request-Headers", "authorization")], 200, True)
+        assert result.getheader("Access-Control-Allow-Methods") == "GET"
+        assert result.getheader("Access-Control-Allow-Headers") == "Authorization"
+        exchange("OPTIONS", [("Origin", "https://client.example"), ("Access-Control-Request-Method", "DELETE")], 403)
+        client.request("POST", "/stop")
+        result = client.getresponse()
+        assert result.status == 200
+        result.read()
+        client.close()
+        output, error = process.communicate(timeout=5)
+        assert process.returncode == 0, error
+        assert "synthetic-demo" not in output + error
+    print("Header policies passed: duplicate authorization, allowlisted CORS/preflight, no credential output.")
 
 
 def check(binary, mounted=False):
@@ -79,3 +116,4 @@ if __name__ == "__main__":
     parser.add_argument("--mounted", action="store_true", help="add the focused mounted-group consumer flow")
     args = parser.parse_args()
     check(args.binary, mounted=args.mounted)
+    check_headers(args.binary)

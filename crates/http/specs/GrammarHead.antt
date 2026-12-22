@@ -9,7 +9,7 @@ from RattleOwnership.References use RefValue
 from native.Bool use eqb, leb
 from native.List use get_or, length, take
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 
 abbrev pub decoded_line : List ℕ → Result (List ℕ × List ℕ) Error
 decoded_line input = elim (split_once input 10) [
@@ -76,12 +76,12 @@ connection (suc fuel) value close = elim (split_once value 44) [
 ]
 
 abbrev pub empty_fields : State
-empty_fields = record { host = false; length_value = None; close = false }
+empty_fields = record { host = false; length_value = None; close = false; headers = [] }
 
 -- Field order controls which error is returned. Content-Length's decimal
 -- syntax and cap are checked only after all fields and the required Host.
-abbrev pub update_fields : State → List ℕ → Result State Error
-update_fields state line = elim (decoded_field line) [
+abbrev validate_fields : State → List ℕ → Result State Error
+validate_fields state line = elim (decoded_field line) [
   | Err error ↦ Err error
   | Ok pair ↦ let name = pair.0 in let value = pair.1 in
     cond (ascii_eq name [ 104, 111, 115, 116 ])
@@ -101,19 +101,28 @@ update_fields state line = elim (decoded_field line) [
                 (Ok state))))))
 ]
 
-abbrev pub finish_fields : State → ℕ → Result (ℕ × Bool) Error
+abbrev pub update_fields : State → List ℕ → Result State Error
+update_fields state line = elim (validate_fields state line) [
+  | Err error ↦ Err error
+  | Ok next ↦ elim (decoded_field line) [
+      | Err error ↦ Err error
+      | Ok pair ↦ Ok (record next { headers = next.headers ++ [ pair ] })
+    ]
+]
+
+abbrev pub finish_fields : State → ℕ → Result (ℕ × Bool × List (List ℕ × List ℕ)) Error
 finish_fields state max_body =
   cond state.host
     (elim state.length_value [
-      | None ↦ Ok (0, state.close)
+      | None ↦ Ok (0, state.close, state.headers)
       | Some text ↦ elim (decimal_length text.now max_body) [
-          | Ok size ↦ Ok (size, state.close)
+          | Ok size ↦ Ok (size, state.close, state.headers)
           | Err error ↦ Err error
         ]
     ])
     (Err Error.BadRequest)
 
-abbrev pub scan_fields : ℕ → State → List ℕ → ℕ → Result (ℕ × Bool) Error
+abbrev pub scan_fields : ℕ → State → List ℕ → ℕ → Result (ℕ × Bool × List (List ℕ × List ℕ)) Error
 scan_fields zero _ _ _ = Err Error.BadRequest
 scan_fields (suc fuel) state fields max_body = elim (decoded_line fields) [
   | Err error ↦ Err error
@@ -131,7 +140,7 @@ parse_head head max_body = elim (decoded_line head) [
       | Err error ↦ Err error
       | Ok request ↦ elim (scan_fields (length lines.1) empty_fields lines.1 max_body) [
           | Err error ↦ Err error
-          | Ok fields ↦ Ok (record { method = request.0; target = request.1; body = []; close = fields.1 }, fields.0)
+          | Ok fields ↦ Ok (record { method = request.0; target = request.1; body = []; close = fields.1; headers = fields.2 }, fields.0)
         ]
     ]
 ]

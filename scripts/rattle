@@ -87,6 +87,8 @@ contract() {
     '                Ok(number) => number > 0,' '                Ok(number) => number > 1,' grammar_atoms.rt
   mutate http update_fields-returns \
     '        if state.host || !valid_host(value) {' '        if !valid_host(value) {' syntax.rt
+  mutate http update_fields-returns \
+    '    state.headers.push((name.to_vec(), value.to_vec()));' '' syntax.rt
   mutate http append_body-returns-clause-bytes \
     '    body.extend_from_slice(input.split_at(count).0);' ''
   mutate pg_wire bind_text-returns-clause-accepted \

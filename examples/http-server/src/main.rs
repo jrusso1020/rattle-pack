@@ -1,8 +1,9 @@
 //! Small-app quickstart: only loopback, no database or framework dependencies.
 use pack_http::{Request, Status};
 use pack_http_server::{
-    body_text, param_text, request_query, Chain, Dispatcher, Fallback, Handler, HandlerFn,
-    LoopbackServer, MiddlewareFn, Mount, Param, Recover, Response, ServerLimits, Shutdown,
+    body_text, param_text, request_path, request_query, Chain, Dispatcher, Fallback, Handler,
+    HandlerFn, LoopbackServer, MiddlewareFn, Mount, Param, Recover, Response, ServerLimits,
+    Shutdown,
 };
 
 struct App {
@@ -28,6 +29,78 @@ fn audit(
     let result = next.handle(request, params, app);
     app.exited += 1;
     result
+}
+fn denied_origin() -> Response {
+    let mut response = Response::text(Status::Forbidden, "origin denied");
+    response
+        .append_header(
+            b"Vary",
+            b"Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+        )
+        .unwrap();
+    response
+}
+
+// Illustrative policy only: fixed synthetic token, no credentials in logs.
+fn header_policy(
+    request: &Request,
+    params: &[Param],
+    app: &mut App,
+    next: &dyn Handler<App, AppError>,
+) -> Result<Option<Response>, AppError> {
+    let origins = request.header_values(b"origin");
+    if origins.len() > 1 || (!origins.is_empty() && origins[0] != b"https://client.example") {
+        return Ok(Some(denied_origin()));
+    }
+    let private = request_path(request) == b"/private";
+    let mut response = if private && request.method == b"OPTIONS" {
+        let methods = request.header_values(b"access-control-request-method");
+        let fields = request.header_values(b"access-control-request-headers");
+        if origins.len() != 1
+            || methods != vec![b"GET".as_slice()]
+            || (fields.len() > 1
+                || (!fields.is_empty() && !fields[0].eq_ignore_ascii_case(b"authorization")))
+        {
+            return Ok(Some(denied_origin()));
+        }
+        let mut response = Response::text(Status::Ok, "");
+        response
+            .append_header(b"Access-Control-Allow-Methods", b"GET")
+            .unwrap();
+        response
+            .append_header(b"Access-Control-Allow-Headers", b"Authorization")
+            .unwrap();
+        Some(response)
+    } else if private
+        && request.header_values(b"authorization") != vec![b"Bearer synthetic-demo".as_slice()]
+    {
+        let mut response = Response::text(Status::Unauthorized, "authorization required");
+        response
+            .append_header(b"WWW-Authenticate", b"Bearer")
+            .unwrap();
+        Some(response)
+    } else {
+        next.handle(request, params, app)?
+    };
+    if let Some(ref mut response) = response {
+        response
+            .append_header(
+                b"Vary",
+                b"Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+            )
+            .unwrap();
+        if private {
+            response
+                .append_header(b"Cache-Control", b"no-store")
+                .unwrap();
+        }
+        if !origins.is_empty() {
+            response
+                .append_header(b"Access-Control-Allow-Origin", b"https://client.example")
+                .unwrap();
+        }
+    }
+    Ok(response)
 }
 fn group_audit(
     request: &Request,
@@ -87,6 +160,7 @@ fn main() {
     assert!(routes.route(b"POST", b"/echo", HandlerFn(echo)));
     assert!(routes.route(b"GET", b"/error", HandlerFn(sample_error)));
     assert!(routes.route(b"POST", b"/stop", HandlerFn(stop)));
+    assert!(routes.route(b"GET", b"/private", HandlerFn(health)));
     let mut api = Dispatcher::http();
     assert!(api.route(b"GET", b"/", HandlerFn(health)));
     assert!(api.route(b"GET", b"/hello/:name", HandlerFn(hello)));
@@ -94,7 +168,10 @@ fn main() {
     assert!(api.route(b"GET", b"/query", HandlerFn(query)));
     let group = Mount::new(b"/api/v1", Chain::new(MiddlewareFn(group_audit), api)).unwrap();
     let handler = Recover::new(
-        Chain::new(MiddlewareFn(audit), Fallback::new(group, routes)),
+        Chain::new(
+            MiddlewareFn(audit),
+            Chain::new(MiddlewareFn(header_policy), Fallback::new(group, routes)),
+        ),
         recover,
     );
     let shutdown = Shutdown::new();

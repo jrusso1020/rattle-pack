@@ -1,7 +1,7 @@
 #![dialect(Rust)]
 
 use super::grammar_atoms::{decimal_length, is_token, request_line, valid_host};
-use super::{ParseError, Request};
+use super::{HeaderFields, ParseError, Request};
 
 /// Split at the first occurrence of the separator and omit that byte.
 #[total]
@@ -26,13 +26,14 @@ pub(super) fn parse_head(head: &[u8], max_body: usize) -> Result<(Request, usize
 {
     let (line, fields) = take_line(head)?;
     let (method, target) = request_line(line)?;
-    let (size, close) = parse_fields(fields, max_body)?;
+    let (size, close, headers) = parse_fields(fields, max_body)?;
     Ok((
         Request {
             method: method.to_vec(),
             target: target.to_vec(),
             body: Vec::new(),
             close,
+            headers,
         },
         size,
     ))
@@ -42,13 +43,14 @@ pub(super) struct HeaderState<'a> {
     host: bool,
     length_value: Option<&'a [u8]>,
     close: bool,
+    headers: HeaderFields,
 }
 
 #[total]
-fn parse_fields(mut fields: &[u8], max_body: usize) -> Result<(usize, bool), ParseError>
+fn parse_fields(mut fields: &[u8], max_body: usize) -> Result<(usize, bool, HeaderFields), ParseError>
     ensures { result ≡ specs.scan_fields (length fields.now) specs.empty_fields fields.now max_body }
 {
-    let mut state = HeaderState { host: false, length_value: None, close: false };
+    let mut state = HeaderState { host: false, length_value: None, close: false, headers: Vec::new() };
     // Every successful line consumes at least its CRLF.
     let mut fuel = fields.len();
     while fuel > 0 {
@@ -64,7 +66,7 @@ fn parse_fields(mut fields: &[u8], max_body: usize) -> Result<(usize, bool), Par
 }
 
 #[total]
-fn finish_fields(state: HeaderState<'_>, max_body: usize) -> Result<(usize, bool), ParseError>
+fn finish_fields(state: HeaderState<'_>, max_body: usize) -> Result<(usize, bool, HeaderFields), ParseError>
     ensures { result ≡ specs.finish_fields state max_body }
 {
     if !state.host {
@@ -74,7 +76,7 @@ fn finish_fields(state: HeaderState<'_>, max_body: usize) -> Result<(usize, bool
         Some(value) => decimal_length(value, max_body)?,
         None => 0,
     };
-    Ok((size, state.close))
+    Ok((size, state.close, state.headers))
 }
 
 #[total]
@@ -99,6 +101,7 @@ fn update_fields<'a>(mut state: HeaderState<'a>, line: &'a [u8]) -> Result<Heade
     } else if ascii_eq(name, b"connection") {
         state.close = connection_closes(value, state.close)?;
     }
+    state.headers.push((name.to_vec(), value.to_vec()));
     Ok(state)
 }
 

@@ -521,3 +521,16 @@ fn empty_query(r: &Request, p: &[Param], c: &mut Recorder) -> Result<Option<Resp
     assert_eq!(request_query(r), Some(b"".as_slice()));
     reply(r, p, c)
 }
+
+#[test]
+fn response_header_rejection_is_atomic() {
+    let mut response = Response::text(Status::Ok, "ok");
+    response.append_header(b"X-App", b"one").unwrap();
+    assert!(response.append_header(b"Content-Length", b"99").is_err());
+    assert!(response.append_header(b"X-App", b"bad\r\n").is_err());
+    assert_eq!(response.headers().len(), 1);
+    assert!(response
+        .encode(false, false)
+        .unwrap()
+        .ends_with(b"X-App: one\r\n\r\nok"));
+}

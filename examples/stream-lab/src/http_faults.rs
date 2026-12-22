@@ -57,7 +57,10 @@ fn reference(mut wire: &[u8]) -> (Vec<Request>, Result<(), ParseError>) {
         let target = request_line.next().unwrap().as_bytes().to_vec();
         let mut size = 0;
         let mut close = false;
+        let mut headers = Vec::new();
         for line in lines {
+            let (name, value) = line.split_once(':').unwrap();
+            headers.push((name.as_bytes().to_vec(), value.trim().as_bytes().to_vec()));
             if let Some(length) = line.strip_prefix("Content-Length: ") {
                 size = length.parse::<usize>().unwrap();
             } else if line == "Connection: close" {
@@ -69,6 +72,7 @@ fn reference(mut wire: &[u8]) -> (Vec<Request>, Result<(), ParseError>) {
             return (requests, Err(ParseError::TruncatedBody));
         }
         requests.push(Request {
+            headers,
             method,
             target,
             body: data[..size].to_vec(),

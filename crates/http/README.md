@@ -8,7 +8,7 @@ A bounded byte parser and response encoder for a strict HTTP/1.1 origin-server s
 - Lines end with CRLF. Each header contains a token field name, an immediate colon, and a value of visible ASCII bytes, spaces, or horizontal tabs. Optional whitespace around values is stripped. Field names are case insensitive. A blank line ends the head.
 - One nonempty `Host` is required. This subset accepts dot-separated ASCII labels composed of letters, digits, and internal hyphens, optionally followed by a decimal port from 1 through 65535.
 - At most one `Content-Length` is allowed. It must contain one or more decimal digits and specifies exactly that many raw body bytes. With no length field, the body is empty.
-- Transfer coding, protocol upgrades, CONNECT, and expectations are rejected. A `Connection` field is a comma-separated list of tokens. A case-insensitive `close` token requests connection closure. Other field values remain outside application routing.
+- Transfer coding, protocol upgrades, CONNECT, and expectations are rejected. A `Connection` field is a comma-separated list of tokens. A case-insensitive `close` token requests connection closure. All validated fields are retained for application access.
 
 See [RFC 9112 message syntax and framing](https://www.rfc-editor.org/rfc/rfc9112.html#name-message-format).
 
@@ -59,3 +59,24 @@ one-digit percent escape, rejecting port 1, and accepting a second Host.
 cargo test -p pack_http
 bazel test //crates/http:http_test
 ```
+
+## Application headers
+
+`Request.headers` owns original field-name bytes and OWS-trimmed values in wire
+order, including Host and framing fields. `header_values(name)` matches ASCII
+case-insensitively and returns every value without comma joining. Applications
+must define duplicate policy (the authorization example requires exactly one).
+Retention happens in the validated grammar walk, not a handler-side reparse.
+The inclusive parser head cap bounds total copied name/value bytes and field count;
+a field consumes at least four head bytes. Vec metadata adds bounded per-field cost.
+Manually constructed Requests are caller-owned and are not parser-bounded.
+Request debug output is redacted; deliberate logging of its public data needs care.
+Adding `headers` changes Request struct literals in this experimental API.
+
+`encode_response_headers` extends typed encoding with up to 32 application fields
+and 4096 serialized field bytes (name + value + four delimiter bytes each).
+Token names and ASCII values are validated; CR/LF, controls except HTAB, and non-ASCII
+are rejected. Framing, hop-by-hop, Host and encoder-owned fields are reserved,
+case-insensitively. Repeated permitted fields retain order. Validation fails before
+encoding. Existing serializers remain byte-compatible. These serialization checks
+are runtime evidence, separate from the grammar contract's retained-field model.

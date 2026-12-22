@@ -48,13 +48,13 @@ Prefixes contain nonempty ASCII alphanumeric/underscore/hyphen/dot segments, exc
 query/fragment markers and empty segments are rejected. Matching is raw and case-sensitive
 at a segment boundary: `/api/v1` excludes `/api/v10`. Exact mount and mount plus `/`
 both become child `/`; other suffix slashes stay significant. Query delimiter/bytes,
-method, body and close are preserved. The original caller Request is unchanged.
+method, body, headers and close are preserved. The original caller Request is unchanged.
 
 Mount starts an empty parameter scope. Only child-route captures are passed to leaf
 handlers; inherited params and dynamic mount captures are not supported. Middleware
 inside Mount sees the relative target and runs for every selected prefix, even a child
 decline or 405; outside Mount it sees all original requests. Wrap a leaf for captures.
-The owned child Request copies its parser-bounded target/method/body for this additive
+The owned child Request copies its parser-bounded target/method/body/headers for this additive
 API; deeply nested mounts repeat that cost. No original-target field is added.
 
 Fallback calls the next handler only on None, with the original request/params. A
@@ -89,7 +89,10 @@ intentional struct-literal source-shape change in this local experimental API.
 `Response::encode(close, head_only)` delegates typed fields to `pack_http` and retains
 metadata. Keep the full representation for HEAD until encoding omits its bytes.
 The legacy wire serializers remain byte-compatible; 405/Allow requires the new typed
-fields encoder. There is no arbitrary response-header API. Invalid fields return an
+fields encoder. `append_header(name, value)` adds bounded validated application fields;
+`headers()` views them in append order. Failed appends leave the response unchanged.
+The wire encoder revalidates before writing; framing and hop-by-hop fields are reserved.
+See the wire crate for the fixed 32-field/4096-byte caps. Response Debug is redacted. Invalid fields return an
 explicit error before writing a response; no free-form error message is serialized.
 
 ## Serving, limits and shutdown
@@ -153,3 +156,9 @@ routing, middleware, encoding or sockets. Parser contracts are unchanged.
 
 Bounded query helpers and concurrency remain separate work.
 Production transport, TLS, upgrades, streaming and deployment are outside this slice.
+
+The quickstart also demonstrates a fixed synthetic authorization-header check on
+`/private` and allowlisted CORS. It rejects duplicate Authorization/Origin values,
+never reflects an unchecked Origin or grants credentials, and restricts preflight
+to GET and Authorization. This is a policy example, not an authentication system.
+The [service plan](../../docs/plans/http-services.md) tracks the remaining slices.
