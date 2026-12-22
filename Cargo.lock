@@ -20,6 +20,7 @@ dependencies = [
  "pack_db",
  "pack_frame",
  "pack_http",
+ "pack_http_server",
  "pack_iotest",
 ]
 

@@ -443,5 +443,5 @@ mod tests;
 mod serving;
 pub use serving::{
     serve_connection, ConnectionEnd, ConnectionLimits, ConnectionReport, LoopbackServer,
-    ServeError, ServerEnd, ServerLimits, ServerReport, Shutdown,
+    RequestStream, ServeError, ServerEnd, ServerLimits, ServerReport, Shutdown,
 };

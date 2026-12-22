@@ -25,6 +25,19 @@ The administrative `--schema-snapshot` command prints [versioned table metadata]
 
 The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 3 in an empty cluster with the `dispatch_app` role. The example checks that projects, tickets and activity are empty, upgrades to version 4 and creates a project as `dispatch_app`.
 
+## Limit request time
+
+The service defaults to a five-second cap per socket operation. Start the compiled
+service with `--request-timeout-ms 3000` to also limit each request to three
+seconds of elapsed time. The upgrade exercise in `scripts/showcase dispatch`
+uses that flag. The ordinary tour uses the default.
+
+The [request budget](../../crates/http_server/README.md#optional-request-deadline)
+includes idle time and resets after a response flush. Expiry closes that
+connection and the listener continues. It cannot preempt a synchronous handler
+or cancel a database write. After a missing or partial response, read the ticket
+and its history before deciding whether to retry.
+
 ## Try an edit conflict
 
 The console starts with three tickets. An exclamation mark indicates high priority.
@@ -141,6 +154,26 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | GET /projects/P/tickets/T/export | Optional cursor | Same events as framed JSON |
 
 Malformed input returns 400. Missing records or mismatched projects return 404. Duplicate names, stale revisions and illegal transitions return 409. The named unique constraint on the project insert maps a duplicate to `{"errors":[{"field":"name","code":"taken"}]}`. Storage errors return a generic 500. The sequential server allows 16 requests per connection, 8192 head bytes and 1024 body bytes. It has no authentication, TLS or production access controls.
+
+## Read request logs
+
+The service writes one JSON line to stderr when it selects a response. For
+example, a stale edit produces a record like this one.
+
+```json
+{"request_id":17,"method":"POST","route":"/projects/:project/tickets/:ticket/move","status":409,"duration_us":312}
+```
+
+IDs count from 1 across connections and restart with the process. The monotonic
+duration covers parsing from the first input chunk through response selection.
+It excludes idle time before that chunk and socket output. The status records
+the application decision even if delivery later fails. The same route reports
+200 on success and 500 on storage failure. The tour verifies rollback separately.
+
+Only fixed labels and numbers are emitted. Unknown method tokens become `other`.
+An observed parser rejection uses `unknown` and `unparsed`. Idle disconnects
+produce no record. The caller owns the sink and log failures are best effort.
+No request ID header or general middleware is required.
 
 ## Break the second write
 

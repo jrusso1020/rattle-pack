@@ -17,7 +17,9 @@ fn stop(_: &Request, _: &[Param], shutdown: &mut Shutdown) -> Result<Option<Resp
     Ok(Some(Response::new(Status::Ok, b"stopping".to_vec())))
 }
 fn main() {
-    let budget = std::env::args().nth(1).as_deref() == Some("budget");
+    let mode = std::env::args().nth(1);
+    let budget = mode.as_deref() == Some("budget");
+    let deadline = mode.as_deref() == Some("deadline");
     let mut mux = Dispatcher::new();
     assert!(mux.route(b"GET", b"/hello", HandlerFn(hello)));
     assert!(mux.route(b"POST", b"/echo", HandlerFn(echo)));
@@ -32,11 +34,26 @@ fn main() {
             max_requests: 2,
         },
         max_connections: if budget { 1 } else { 5 },
-        io_timeout: Duration::from_secs(1),
+        io_timeout: Duration::from_secs(if deadline { 10 } else { 1 }),
         accept_poll: Duration::from_millis(5),
     };
     let server = LoopbackServer::bind(0).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
+    if deadline {
+        let result = server.serve_with_request_timeout(
+            &mux,
+            &mut context,
+            limits,
+            &shutdown,
+            Duration::from_millis(400),
+        );
+        assert!(
+            matches!(result, Err(pack_http_server::ServeError::Io(error))
+            if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+        println!("Request timed out");
+        return;
+    }
     let result = server.serve(&mux, &mut context, limits, &shutdown).unwrap();
     println!(
         "Stopped {:?} connections={} requests={}",

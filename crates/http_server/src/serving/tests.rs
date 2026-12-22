@@ -14,6 +14,9 @@ struct Wire {
     flush_fault: Option<ErrorKind>,
     flushes: usize,
     stop_on_read: Option<Shutdown>,
+    resets: Vec<usize>,
+    checks: usize,
+    expire_at: usize,
 }
 impl Wire {
     fn new(input: Vec<u8>) -> Self {
@@ -29,6 +32,9 @@ impl Wire {
             flush_fault: None,
             flushes: 0,
             stop_on_read: None,
+            resets: Vec::new(),
+            checks: 0,
+            expire_at: 0,
         }
     }
 }
@@ -478,6 +484,17 @@ fn invalid_listener_limits_release_the_bound_port() {
         ));
         assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err());
     }
+    let server = LoopbackServer::bind(0).unwrap();
+    assert!(matches!(
+        server.serve_with_request_timeout(
+            &HandlerFn(sample),
+            &mut Context::default(),
+            defaults,
+            &Shutdown::new(),
+            Duration::ZERO,
+        ),
+        Err(ServeError::InvalidLimits)
+    ));
 }
 
 #[test]
@@ -492,4 +509,84 @@ fn flush_failure_stops_before_another_pipeline_dispatch() {
     );
     assert_eq!(context.calls, 1);
     assert_eq!(wire.flushes, 1);
+}
+
+#[test]
+fn whole_request_budget_caps_without_resetting() {
+    let ms = Duration::from_millis;
+    for (elapsed, per_op, expected) in [
+        (0, 40, Some(40)),
+        (60, 80, Some(40)),
+        (99, 80, Some(1)),
+        (100, 80, None),
+        (101, 80, None),
+    ] {
+        let result = remaining(ms(100), ms(elapsed), ms(per_op));
+        match expected {
+            Some(value) => assert_eq!(result.unwrap(), ms(value)),
+            None => assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut),
+        }
+    }
+}
+
+impl RequestIo for Wire {
+    fn check(&mut self) -> io::Result<()> {
+        self.checks += 1;
+        if self.checks == self.expire_at {
+            Err(ErrorKind::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
+    fn next_request(&mut self) {
+        self.resets.push(self.flushes);
+    }
+}
+#[test]
+fn reset_only_after_flushed_response_before_next_pipeline_or_read() {
+    for chunk in [1, 4096] {
+        let mut input = get("GET", "/hello", false);
+        input.extend(post(b"body"));
+        let mut wire = Wire::new(input);
+        wire.chunk = chunk;
+        let result = connection(
+            &mut wire,
+            &HandlerFn(sample),
+            &mut Context::default(),
+            ConnectionLimits::default(),
+            &Shutdown::new(),
+        )
+        .unwrap();
+        assert_eq!(result, report(2, ConnectionEnd::RequestedClose));
+        assert_eq!(wire.resets, vec![1]);
+    }
+    let mut wire = Wire::new(get("GET", "/hello", false));
+    wire.flush_fault = Some(ErrorKind::BrokenPipe);
+    assert!(connection(
+        &mut wire,
+        &HandlerFn(sample),
+        &mut Context::default(),
+        ConnectionLimits::default(),
+        &Shutdown::new(),
+    )
+    .is_err());
+    assert!(wire.resets.is_empty());
+}
+
+#[test]
+fn expired_dispatch_or_response_does_not_write_or_continue() {
+    for (expire_at, calls) in [(1, 0), (2, 1)] {
+        let mut input = get("GET", "/hello", false);
+        input.extend(get("GET", "/hello", true));
+        let mut wire = Wire::new(input);
+        wire.expire_at = expire_at;
+        let mut context = Context::default();
+        assert!(matches!(connection(
+            &mut wire, &HandlerFn(sample), &mut context,
+            ConnectionLimits::default(), &Shutdown::new(),
+        ), Err(ServeError::Io(error)) if error.kind() == ErrorKind::TimedOut));
+        assert_eq!(context.calls, calls);
+        assert!(wire.output.is_empty());
+        assert!(wire.resets.is_empty());
+    }
 }
