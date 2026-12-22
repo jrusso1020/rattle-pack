@@ -1,4 +1,5 @@
 //! Version-local facts only. Prior versions and raw SQL are checked by the database.
+use super::super::{Jsonb, PgArray};
 use super::*;
 
 struct Field {
@@ -42,6 +43,25 @@ impl Field {
                     Some(ColumnType::FixedDecimal { precision, scale }) => n.fits(precision, scale),
                     _ => false,
                 }
+            }
+            DefaultValue::Jsonb(text) => {
+                Jsonb::parse(text.as_bytes()).map_err(|_| SchemaError::InvalidColumn(self.name))?;
+                self.storage.is_none_or(|ty| ty == ColumnType::Jsonb)
+            }
+            DefaultValue::EmptyArray(element) => self
+                .storage
+                .is_none_or(|ty| ty == ColumnType::Array(element)),
+            DefaultValue::TextArray(values) => {
+                PgArray::from_values(values.iter().map(|s| (*s).to_owned()).collect())
+                    .map_err(|_| SchemaError::InvalidColumn(self.name))?;
+                self.storage
+                    .is_none_or(|ty| ty == ColumnType::Array(ArrayType::Text))
+            }
+            DefaultValue::BigIntArray(values) => {
+                PgArray::from_values(values.to_vec())
+                    .map_err(|_| SchemaError::InvalidColumn(self.name))?;
+                self.storage
+                    .is_none_or(|ty| ty == ColumnType::Array(ArrayType::BigInt))
             }
             DefaultValue::Boolean(_) => self.storage.is_none_or(|ty| ty == ColumnType::Boolean),
             DefaultValue::RandomUuid => self.storage.is_none_or(|ty| ty == ColumnType::Uuid),
@@ -179,12 +199,31 @@ impl Relation {
         if primary && self.fields.iter().any(|f| f.primary) {
             return Err(SchemaError::InvalidKey(self.name));
         }
-        self.fields.push(Field {
+        let field = Field {
             name: c.name,
             declaration: Some(c.kind),
             storage: Some(c.kind.column_type()),
             primary,
-        });
+        };
+        if let Some(value) = c.default {
+            match c.kind {
+                Kind::Text(Text {
+                    default: Some(_), ..
+                })
+                | Kind::BigInt(BigInt {
+                    default: Some(_), ..
+                })
+                | Kind::Boolean(Some(_))
+                | Kind::Uuid(Uuid {
+                    default_random: true,
+                    ..
+                })
+                | Kind::Timestamp { default_now: true }
+                | Kind::StatementTimestamp => return Err(SchemaError::InvalidColumn(c.name)),
+                _ => field.default(value)?,
+            }
+        }
+        self.fields.push(field);
         Ok(())
     }
 }

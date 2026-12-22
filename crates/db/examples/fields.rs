@@ -1,5 +1,8 @@
 //! Run scripts/showcase fields against a fresh disposable PostgreSQL database.
-use pack_db::schema::{ArrayType, Change, Column, Index, IndexMethod, Kind, Table};
+use pack_db::schema::{
+    AlterColumn::SetDefault, ArrayType, Change, Column, DefaultValue, Index, IndexMethod, Kind,
+    Table,
+};
 use pack_db::{
     db_enum, embed, model, validate, BindValue, BuildError, CastValue, CustomField, Database,
     EmbedSegment, Embedded, EmbeddedRecord, FetchError, FieldCode, Id, Jsonb, Migration, Order,
@@ -449,16 +452,93 @@ fn search_indexes() -> Migration {
     .unwrap()
 }
 
+// The existing route keeps its labels and stages. ADD COLUMN supplies
+// preferences to that route before SET DEFAULT changes future inserts.
+fn route_defaults() -> Migration {
+    let reminders = Column::new("reminder_minutes", Kind::Array(ArrayType::BigInt))
+        .default_value(DefaultValue::BigIntArray(&[60, 15]));
+    let preferences = Column::new("preferences", Kind::Jsonb)
+        .nullable()
+        .default_value(DefaultValue::Jsonb("{}"));
+    Migration::schema(
+        5,
+        "route_defaults",
+        PostgresSchema,
+        &[
+            Change::AddColumn("routes", reminders),
+            Change::AddColumn("routes", preferences),
+            Change::AlterColumn(
+                "routes",
+                "preferences",
+                SetDefault(DefaultValue::Jsonb(r#"{"copy":"driver's"}"#)),
+            ),
+            Change::AlterColumn(
+                "routes",
+                "labels",
+                SetDefault(DefaultValue::EmptyArray(ArrayType::Text)),
+            ),
+            Change::AlterColumn(
+                "routes",
+                "stages",
+                SetDefault(DefaultValue::TextArray(&["owner's hold"])),
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+model! {
+    pub struct RouteSetup("routes") {
+        #[generated]
+        pub id: Id,
+        pub labels: PgArray<String>,
+        pub stages: PgArray<Stage>,
+        pub reminder_minutes: PgArray<i64>,
+        pub preferences: Option<Jsonb>,
+    }
+}
+
+fn start_routes(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let setup = db
+        .insert(RouteSetup::insert()?.default_values()?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(setup.labels, PgArray::new(vec![]).unwrap());
+    assert_eq!(
+        setup.stages,
+        PgArray::from_values(vec![Stage::OnHold]).unwrap()
+    );
+    assert_eq!(
+        setup.reminder_minutes,
+        PgArray::from_values(vec![60, 15]).unwrap()
+    );
+    assert_eq!(
+        setup.preferences,
+        Some(Jsonb::parse(br#"{"copy":"driver's"}"#).unwrap())
+    );
+
+    let opt_out = RouteSetup::insert()?.set_null(RouteSetup::preferences()?)?;
+    assert_eq!(db.insert(opt_out).unwrap().unwrap().preferences, None);
+    println!(
+        "Started two routes with default reminders. Only the second opted out of preferences."
+    );
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    db.migrate(&[
+    let changes = [
         Migration::new(1, "parcels", SCHEMA),
         routes(),
         route_details(),
         search_indexes(),
-    ])
-    .unwrap();
+        route_defaults(),
+    ];
+    db.migrate_to(&changes, 4).unwrap();
     receive(&db).unwrap();
     unknown_stage(&db).unwrap();
     plan_route(&db).unwrap();
+    assert_eq!(db.migrate(&changes).unwrap().applied().len(), 1);
+    assert!(db.migrate(&changes).unwrap().applied().is_empty());
+    start_routes(&db).unwrap();
 }

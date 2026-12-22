@@ -63,25 +63,38 @@ fn storage(kind: ColumnType) -> String {
     .to_owned()
 }
 
+fn default_sql(value: DefaultValue) -> String {
+    match value {
+        DefaultValue::Text(text) => literal(text),
+        DefaultValue::Decimal(number) => format!("{}::numeric", literal(number)),
+        DefaultValue::BigInt(n) => n.to_string(),
+        DefaultValue::Boolean(true) => "TRUE".into(),
+        DefaultValue::Boolean(false) => "FALSE".into(),
+        DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
+        DefaultValue::StatementTimestamp => "statement_timestamp()".into(),
+        DefaultValue::RandomUuid => "gen_random_uuid()".into(),
+        DefaultValue::Jsonb(text) => format!("{}::jsonb", literal(text)),
+        DefaultValue::EmptyArray(element) => {
+            format!("ARRAY[]::{}", storage(ColumnType::Array(element)))
+        }
+        DefaultValue::TextArray(values) => {
+            let items = values.iter().map(|s| literal(s)).collect::<Vec<_>>();
+            format!("ARRAY[{}]::text[]", items.join(", "))
+        }
+        DefaultValue::BigIntArray(values) => {
+            let items = values.iter().map(i64::to_string).collect::<Vec<_>>();
+            format!("ARRAY[{}]::bigint[]", items.join(", "))
+        }
+    }
+}
+
 fn alteration(action: AlterColumn) -> String {
     match action {
         AlterColumn::SetNotNull => "SET NOT NULL".into(),
         AlterColumn::DropNotNull => "DROP NOT NULL".into(),
         AlterColumn::DropDefault => "DROP DEFAULT".into(),
         AlterColumn::Type(ty) => format!("TYPE {}", storage(ty)),
-        AlterColumn::SetDefault(value) => {
-            let sql = match value {
-                DefaultValue::Text(text) => literal(text),
-                DefaultValue::Decimal(number) => format!("{}::numeric", literal(number)),
-                DefaultValue::BigInt(n) => n.to_string(),
-                DefaultValue::Boolean(true) => "TRUE".into(),
-                DefaultValue::Boolean(false) => "FALSE".into(),
-                DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
-                DefaultValue::StatementTimestamp => "statement_timestamp()".into(),
-                DefaultValue::RandomUuid => "gen_random_uuid()".into(),
-            };
-            format!("SET DEFAULT {sql}")
-        }
+        AlterColumn::SetDefault(value) => format!("SET DEFAULT {}", default_sql(value)),
     }
 }
 
@@ -98,6 +111,10 @@ fn column(namespace: &str, c: &Column) -> String {
     }
     if c.unique {
         sql.push_str(" UNIQUE");
+    }
+    if let Some(value) = c.default {
+        sql.push_str(" DEFAULT ");
+        sql.push_str(&default_sql(value));
     }
     match c.kind {
         Kind::Binary(max) => sql.push_str(&format!(" CHECK (octet_length({name}) <= {max})")),
@@ -500,6 +517,34 @@ mod tests {
                 "CREATE TABLE public.samples (\n    current_values {sql}[] NOT NULL,\n    previous_values {sql}[]\n);\n"
             ));
         }
+    }
+
+    #[test]
+    fn column_and_alter_defaults_share_literal_quoting() {
+        let tags = DefaultValue::TextArray(&["O'Brien", r"A\B", "NULL", "", "x,y"]);
+        let table = Table::new("items")
+            .column(Column::new("tags", Kind::Array(ArrayType::Text)).default_value(tags))
+            .column(
+                Column::new("body", Kind::Jsonb)
+                    .default_value(DefaultValue::Jsonb(r#"{"owner":"O'Brien"}"#)),
+            );
+        let migration = Migration::schema(
+            1,
+            "items",
+            PostgresSchema,
+            &[
+                Change::CreateTable(table),
+                Change::AlterColumn("items", "tags", AlterColumn::SetDefault(tags)),
+            ],
+        )
+        .unwrap();
+        let sql = migration.sql();
+        assert_eq!(
+            sql.matches(r"DEFAULT ARRAY['O''Brien', E'A\\B', 'NULL', '', 'x,y']::text[]")
+                .count(),
+            2
+        );
+        assert!(sql.contains(r#"body jsonb NOT NULL DEFAULT '{"owner":"O''Brien"}'::jsonb"#));
     }
 
     #[test]

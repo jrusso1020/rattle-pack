@@ -3534,6 +3534,38 @@ pub fn poster_versions() -> Result<[pack_db::Migration; 2], pack_db::schema::Sch
 
 Run `scripts/showcase nested` to see a partial pair rejected, an old poster repaired and a song move rolled back at commit.
 
+### Typed column defaults
+
+Set a database default on the column when all writers should get the same value on omission. The [fields example](../crates/db/examples/fields.rs) upgrades a populated table and starts two routes. One accepts every default with `RouteSetup::insert()?.default_values()?`. The other uses `set_null(RouteSetup::preferences()?)` to opt out.
+
+```rust
+pub fn route_defaults() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::schema::{AlterColumn, ArrayType, Change, Column, DefaultValue, Kind};
+    use pack_db::{Migration, PostgresSchema};
+
+    let reminders = Column::new("reminder_minutes", Kind::Array(ArrayType::BigInt))
+        .default_value(DefaultValue::BigIntArray(&[60, 15]));
+    let preferences = Column::new("preferences", Kind::Jsonb).nullable()
+        .default_value(DefaultValue::Jsonb("{}"));
+    Migration::schema(5, "route_defaults", PostgresSchema, &[
+        Change::AddColumn("routes", reminders),
+        Change::AddColumn("routes", preferences),
+        Change::AlterColumn("routes", "preferences",
+            AlterColumn::SetDefault(DefaultValue::Jsonb(r#"{"copy":"driver's"}"#))),
+        Change::AlterColumn("routes", "labels",
+            AlterColumn::SetDefault(DefaultValue::EmptyArray(ArrayType::Text))),
+        Change::AlterColumn("routes", "stages",
+            AlterColumn::SetDefault(DefaultValue::TextArray(&["owner's hold"]))),
+    ])
+}
+```
+
+[PostgreSQL](https://www.postgresql.org/docs/16/ddl-alter.html) gives existing routes the initial reminders and `{}` for the new preferences column. Changing the default afterward leaves those preferences in place. Future inserts that omit preferences get `{"copy":"driver's"}`. SQL NULL and JSON `null` are distinct.
+
+- For a new table pass the same column to `Table::column`. Use one default per column. A kind that already supplies a default or identity generator rejects another.
+- `EmptyArray` accepts any supported element type. `TextArray` and `BigIntArray` accept one-dimensional lists of present values. The same size and encoding checks as `PgArray` and `Jsonb` apply. PostgreSQL checks types inherited from earlier versions. Your application still needs to validate custom enums and embedded record shapes.
+- Migration SQL is recorded in history. Use static values suitable for disclosure and append a version to change a default. Existing builders retain their SQL. If constructing `schema::Column` with a struct literal, add `default: None` or use `Column::new`. Custom renderers matching `DefaultValue` must handle the new variants and the column default.
+
 ### Changing an existing schema
 
 Append a version and use the new names as soon as each rename takes effect. Suppose version 1 created `items` with an index `items_by_name`, a populated `name` column, an integer `cost` with a default, and an obsolete `legacy_code`. After checking that every name is present, costs fit the new precision and the old codes can be discarded, install this as version 2.

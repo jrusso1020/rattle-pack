@@ -216,6 +216,13 @@ pub enum DefaultValue {
     BigInt(i64),
     Boolean(bool),
     Decimal(&'static str),
+    /// A complete document, including JSON null.
+    Jsonb(&'static str),
+    /// An empty array with an explicit PostgreSQL element type.
+    EmptyArray(ArrayType),
+    /// A one-dimensional list of present values.
+    TextArray(&'static [&'static str]),
+    BigIntArray(&'static [i64]),
     CurrentTimestamp,
     StatementTimestamp,
     RandomUuid,
@@ -237,6 +244,7 @@ pub enum AlterColumn {
 pub struct Column {
     pub name: Name,
     pub kind: Kind,
+    pub default: Option<DefaultValue>,
     pub nullable: bool,
     pub unique: bool,
 }
@@ -246,9 +254,17 @@ impl Column {
         Self {
             name,
             kind: kind.into(),
+            default: None,
             nullable: false,
             unique: false,
         }
+    }
+
+    /// Supply a typed default for CREATE TABLE or ADD COLUMN. A kind with
+    /// its own default or identity generator cannot take a second one.
+    pub fn default_value(mut self, value: DefaultValue) -> Self {
+        self.default = Some(value);
+        self
     }
 
     pub fn nullable(mut self) -> Self {
@@ -869,6 +885,53 @@ mod tests {
                 )]),
                 SchemaError::InvalidIdentifier("bad name")
             );
+        }
+    }
+
+    #[test]
+    fn column_defaults_check_type_constraints_and_existing_generators() {
+        use DefaultValue as D;
+        let add = |kind, value| {
+            Change::AddColumn("items", Column::new("data", kind).default_value(value))
+        };
+        for (kind, value) in [
+            (Kind::Identity, D::BigInt(1)),
+            (Kind::BigInt(BigInt::new().positive()), D::BigInt(0)),
+            (Kind::Text(Text::new().one_of(&["new"])), D::Text("old")),
+            (Kind::Boolean(Some(false)), D::Boolean(true)),
+            (Kind::Uuid(Uuid::new().generated()), D::RandomUuid),
+            (Kind::StatementTimestamp, D::CurrentTimestamp),
+            (Kind::Jsonb, D::Text("{}")),
+            (Kind::Text(Text::new()), D::Jsonb("{}")),
+            (Kind::Array(ArrayType::Text), D::BigIntArray(&[1])),
+            (Kind::Array(ArrayType::Uuid), D::EmptyArray(ArrayType::Text)),
+            (Kind::Array(ArrayType::BigInt), D::TextArray(&["1"])),
+        ] {
+            assert_eq!(
+                rejected(&[add(kind, value)]),
+                SchemaError::InvalidColumn("data")
+            );
+        }
+        let table = Table::new("items").add("data", Kind::Jsonb);
+        assert_eq!(
+            rejected(&[
+                Change::CreateTable(table),
+                Change::AlterColumn("items", "data", AlterColumn::SetDefault(D::TextArray(&[])))
+            ]),
+            SchemaError::InvalidColumn("data")
+        );
+    }
+
+    #[test]
+    fn inherited_defaults_validate_values_without_a_local_declaration() {
+        for value in [
+            DefaultValue::Jsonb("{"),
+            DefaultValue::Jsonb(r#""\u0000""#),
+            DefaultValue::TextArray(&["x\0y"]),
+            DefaultValue::BigIntArray(&[i64::MIN; 500]),
+        ] {
+            let change = Change::AlterColumn("items", "data", AlterColumn::SetDefault(value));
+            assert_eq!(rejected(&[change]), SchemaError::InvalidColumn("data"));
         }
     }
 
