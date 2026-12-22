@@ -75,13 +75,27 @@ GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;",
             Column::new("public_id", Uuid::new().generated()).unique(),
         )],
     )?;
-    Ok(vec![create, time, identifiers])
+    let lookup = Migration::reversible_schema(
+        4,
+        "tickets_by_project_status",
+        PostgresSchema,
+        &[Change::Index {
+            name: "tickets_by_project_status",
+            table: "tickets",
+            columns: &["project_id", "status", "id"],
+            unique: false,
+            predicate: None,
+        }],
+        &[Change::DropIndex("tickets_by_project_status")],
+    )?;
+    Ok(vec![create, time, identifiers, lookup])
 }
 
 pub enum Mode {
     Status,
     Apply,
     Through(usize),
+    RevertTo(usize),
 }
 
 pub fn run(mode: Mode) -> u8 {
@@ -97,6 +111,7 @@ pub fn run(mode: Mode) -> u8 {
         Mode::Status => db.migration_status(&changes),
         Mode::Apply => db.migrate(&changes),
         Mode::Through(version) => db.migrate_to(&changes, version),
+        Mode::RevertTo(version) => db.revert_to(&changes, version),
     };
     match result {
         Ok(report) => {
@@ -106,6 +121,9 @@ pub fn run(mode: Mode) -> u8 {
                 report.applied().len(),
                 report.pending().len()
             );
+            for entry in report.reverted().iter().rev() {
+                println!("Reverted {} {}", entry.version, entry.name);
+            }
             for entry in report.pending() {
                 println!("Pending {} {}", entry.version, entry.name);
             }

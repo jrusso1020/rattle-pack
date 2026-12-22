@@ -21,6 +21,8 @@ run_example
 [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2,3,4,5,6,7,8,9}' ]]
 [[ $(sql -At <<'SQL'
 SELECT count(*) = 2
+   AND to_regclass('public.books_by_author') IS NULL
+   AND to_regclass('public.by_author') IS NULL
    AND count(*) FILTER (WHERE id = 1 AND author IS NULL) = 1
    AND count(*) FILTER (WHERE id = 2 AND author = 'Ada''s name; $2') = 1
 FROM public.books;

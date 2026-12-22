@@ -445,6 +445,15 @@ pub trait Database {
         migration::run(self, changes, Some(target))
     }
 
+    /// Undo installed versions newer than the inclusive target, newest first.
+    /// Only explicit reverse scripts can run. The entire batch is atomic.
+    fn revert_to(&self, changes: &[Migration], target: usize) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: migration::ReversibleMigrationSession,
+    {
+        migration::revert(self, changes, target)
+    }
+
     read_methods!();
 
     /// Look up a unique record. Fetch up to two matches regardless of the
@@ -1070,6 +1079,48 @@ mod tests {
         }
     }
 
+    impl migration::ReversibleMigrationSession for Fake {
+        fn revert(&mut self, change: &Migration) -> Result<(), Self::Error> {
+            assert_eq!(self.0, "reverse");
+            assert_eq!(change.version, 2);
+            assert_eq!(change.down_sql(), Some("SELECT 2"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn migration_reversal_preflights_the_whole_range_before_preparation() {
+        let mut steps = changes();
+        steps[1] = Migration::new(2, "two", "SELECT 1").with_down("SELECT 2");
+        let db = Fake("inspect");
+        assert_eq!(db.revert_to(&steps, 2), db.migration_status(&steps));
+        assert_eq!(
+            db.revert_to(&steps, 0),
+            Err(TransactionError::Operation(MigrationError::Irreversible {
+                version: 1
+            }))
+        );
+        assert_eq!(
+            db.revert_to(&steps, 3),
+            Err(TransactionError::Operation(MigrationError::Forward {
+                current: 2,
+                target: 3
+            }))
+        );
+        assert_eq!(
+            Fake("gap").revert_to(&steps, 1),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 1
+            }))
+        );
+        let report = Fake("reverse").revert_to(&steps, 1).unwrap();
+        assert!(report.applied().is_empty());
+        assert_eq!(report.installed()[0].name, "one");
+        assert_eq!(report.reverted(), &report.pending()[..1]);
+        assert_eq!(report.reverted()[0].name, "two");
+        assert_eq!(report.pending()[1].name, "three");
+    }
+
     fn changes() -> [Migration; 3] {
         [
             Migration::new(1, "one", "SELECT 1"),
@@ -1131,7 +1182,14 @@ mod tests {
                     version: 1
                 }))
             );
-            changes[0].name = bad;
+            changes[0] = Migration::new(1, "one", "SELECT 1").with_down(bad);
+            assert_eq!(
+                Fake("begin").migrate(&changes),
+                Err(TransactionError::Operation(
+                    MigrationError::InvalidDownSql { version: 1 }
+                ))
+            );
+            changes[0] = Migration::new(1, bad, "SELECT 1");
             assert_eq!(
                 Fake("begin").migrate(&changes),
                 Err(TransactionError::Operation(MigrationError::InvalidName {

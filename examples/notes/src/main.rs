@@ -304,10 +304,16 @@ fn run() -> u8 {
         let mode = match flag.as_str() {
             "--migration-status" => schema::Mode::Status,
             "--migrate" => schema::Mode::Apply,
-            "--migrate-to" => match args.next().and_then(|s| s.parse::<usize>().ok()) {
-                Some(version) => schema::Mode::Through(version),
-                None => return 2,
-            },
+            "--migrate-to" | "--revert-to" => {
+                let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
+                    return 2;
+                };
+                if flag == "--revert-to" {
+                    schema::Mode::RevertTo(version)
+                } else {
+                    schema::Mode::Through(version)
+                }
+            }
             _ => return 2,
         };
         if args.next().is_some() {

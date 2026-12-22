@@ -102,7 +102,8 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 ### Schema and operations
 - [x] Forward migration history, status, targets, locking, drift detection, typed creation, add-column and indexes. [Migration example](../crates/db/examples/migrations.rs)
 - [x] [Typed forward changes](database.md#changing-an-existing-schema) for table, column and index renames, storage types, defaults, nullability and restricted drops. The [archive upgrade](../crates/db/examples/migrations.rs) retries after a rejected constraint and preserves historical data.
-- [ ] Reversible migrations, schema dumps, introspection, versioned snapshots and migration tooling.
+- [x] [Explicit reversible migrations](database.md#reverting-migrations) with typed or static reverse scripts, locked preflight and atomic history removal. The [migration example](../crates/db/examples/migrations.rs) checks a failed reversal and recovery. Notes and Dispatch revert and reinstall an index.
+- [ ] Schema dumps, introspection, versioned snapshots and migration tooling.
 - [x] [Named single and composite foreign keys](database.md#adding-a-foreign-key-to-existing-rows), full and simple matching, referential actions, deferral, staged validation and restricted removal. [Set lists](../crates/db/examples/nested.rs) and [independent SQL](../scripts/test-nested) check repair and rollback.
 - [x] [Named checks, unique keys and exclusions](database.md#named-checks-unique-keys-and-exclusions) with staged check validation, NULL handling, partial exclusions and deferrable unique and exclusion constraints. [Booking swaps](../crates/db/examples/constraints.rs) and [independent SQL](../scripts/test-constraints) check committed identities and rollback.
 - [ ] PostgreSQL-specific extensions, further index types, additional defaults, composite-key support beyond pairs and safe nontransactional operations.
