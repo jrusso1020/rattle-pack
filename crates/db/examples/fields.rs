@@ -1,9 +1,9 @@
 //! Run scripts/showcase fields against a fresh disposable PostgreSQL database.
-use pack_db::schema::{ArrayType, Change, Column, Kind, Table};
+use pack_db::schema::{ArrayType, Change, Column, Index, IndexMethod, Kind, Table};
 use pack_db::{
     db_enum, embed, model, validate, BindValue, BuildError, CastValue, CustomField, Database,
-    EmbedSegment, Embedded, EmbeddedRecord, FetchError, FieldCode, Id, Jsonb, Migration, PageLimit,
-    PgArray, Postgres, PostgresSchema, RowError, Session, TransactionError, WriteError,
+    EmbedSegment, Embedded, EmbeddedRecord, FetchError, FieldCode, Id, Jsonb, Migration, Order,
+    PageLimit, PgArray, Postgres, PostgresSchema, RowError, Session, TransactionError, WriteError,
     WriteSession,
 };
 
@@ -431,12 +431,31 @@ fn dispatch_route(db: &Postgres<'_>, route: &Route) -> Result<(), BuildError> {
     edit_stops(db, route.id)
 }
 
+fn search_indexes() -> Migration {
+    let routes = Index::new("routes_search", "routes")
+        .using(IndexMethod::Gin)
+        .key("labels")
+        .key("details");
+    let queue = Index::new("parcels_by_stage", "parcels")
+        .key("stage")
+        .order_by("service_code", Order::DescNullsLast)
+        .include(&["room_number"]);
+    Migration::schema(
+        4,
+        "search_indexes",
+        PostgresSchema,
+        &[Change::CreateIndex(routes), Change::CreateIndex(queue)],
+    )
+    .unwrap()
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     db.migrate(&[
         Migration::new(1, "parcels", SCHEMA),
         routes(),
         route_details(),
+        search_indexes(),
     ])
     .unwrap();
     receive(&db).unwrap();

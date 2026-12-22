@@ -2,8 +2,11 @@
 use pack_model::schema::{
     identifier, AlterColumn, ArrayType, Change, CheckExpr, Column, ColumnType, Compare,
     DefaultValue, Deferrable, Exclude, Exclusion, ExclusionMethod, ForeignKey, ForeignKeyAction,
-    IndexKey, IndexPredicate, Kind, RangeType, Schema, SchemaDialect, SchemaError,
+    Index, IndexKey, IndexMethod, IndexPredicate, IndexTerm, Kind, OperatorClass, RangeType,
+    Schema, SchemaDialect, SchemaError,
 };
+
+use pack_model::Order;
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
 pub struct PostgresSchema;
@@ -230,20 +233,62 @@ fn foreign_key_sql(namespace: &str, fk: &ForeignKey) -> String {
     sql
 }
 
-fn index_sql(
-    namespace: &str,
-    name: &str,
-    table: &str,
-    columns: &str,
-    unique: bool,
-    predicate: Option<IndexPredicate>,
-) -> String {
-    let prefix = if unique { "UNIQUE " } else { "" };
-    let condition = match predicate {
-        None => String::new(),
-        Some(test) => format!(" WHERE {}", predicate_sql(test)),
+fn index_sql(namespace: &str, index: &Index) -> String {
+    let prefix = if index.unique { "UNIQUE " } else { "" };
+    let method = match index.method {
+        // Preserve the exact text of existing B-tree migrations.
+        IndexMethod::BTree => "",
+        IndexMethod::Hash => " USING hash",
+        IndexMethod::Gin => " USING gin",
+        IndexMethod::Gist => " USING gist",
+        IndexMethod::SpGist => " USING spgist",
+        IndexMethod::Brin => " USING brin",
     };
-    format!("CREATE {prefix}INDEX {name} ON {namespace}.{table} ({columns}){condition};\n")
+    let mut sql = format!(
+        "CREATE {prefix}INDEX {} ON {namespace}.{}{method} (",
+        index.name, index.table
+    );
+    for (i, term) in index.keys.iter().enumerate() {
+        if i > 0 {
+            sql.push_str(", ");
+        }
+        match term.key {
+            IndexKey::Column(name) => sql.push_str(name),
+            IndexKey::Lower(name) => sql.push_str(&format!(r#"lower({name} COLLATE "C")"#)),
+        }
+        if let Some(class) = term.opclass {
+            let (schema, name) = match class {
+                OperatorClass::TextPattern => ("pg_catalog", "text_pattern_ops"),
+                OperatorClass::JsonbPath => ("pg_catalog", "jsonb_path_ops"),
+                OperatorClass::GinTrgm(schema) => (schema, "gin_trgm_ops"),
+                OperatorClass::GistTrgm(schema) => (schema, "gist_trgm_ops"),
+                OperatorClass::Named { schema, name } => (schema, name),
+            };
+            sql.push_str(&format!(r#" "{schema}"."{name}""#));
+        }
+        if let Some(order) = term.order {
+            sql.push_str(match order {
+                Order::Asc => " ASC",
+                Order::Desc => " DESC",
+                Order::AscNullsFirst => " ASC NULLS FIRST",
+                Order::AscNullsLast => " ASC NULLS LAST",
+                Order::DescNullsFirst => " DESC NULLS FIRST",
+                Order::DescNullsLast => " DESC NULLS LAST",
+            });
+        }
+    }
+    sql.push(')');
+    if !index.include.is_empty() {
+        sql.push_str(&format!(" INCLUDE ({})", index.include.join(", ")));
+    }
+    if index.nulls_not_distinct {
+        sql.push_str(" NULLS NOT DISTINCT");
+    }
+    if let Some(test) = index.predicate {
+        sql.push_str(&format!(" WHERE {}", predicate_sql(test)));
+    }
+    sql.push_str(";\n");
+    sql
 }
 
 struct InSchema(&'static str);
@@ -349,6 +394,7 @@ impl SchemaDialect for InSchema {
                 Change::DropIndex(name) => {
                     sql.push_str(&format!("DROP INDEX {namespace}.{name} RESTRICT;\n"))
                 }
+                Change::CreateIndex(index) => sql.push_str(&index_sql(&namespace, index)),
                 Change::Index {
                     name,
                     table,
@@ -356,14 +402,11 @@ impl SchemaDialect for InSchema {
                     unique,
                     predicate,
                 } => {
-                    sql.push_str(&index_sql(
-                        &namespace,
-                        name,
-                        table,
-                        &columns.join(", "),
-                        *unique,
-                        *predicate,
-                    ));
+                    let mut index = Index::new(name, table);
+                    index.keys = columns.iter().copied().map(IndexTerm::from).collect();
+                    index.unique = *unique;
+                    index.predicate = *predicate;
+                    sql.push_str(&index_sql(&namespace, &index));
                 }
                 Change::ExpressionIndex {
                     name,
@@ -372,21 +415,11 @@ impl SchemaDialect for InSchema {
                     unique,
                     predicate,
                 } => {
-                    let columns: Vec<_> = keys
-                        .iter()
-                        .map(|key| match key {
-                            IndexKey::Column(name) => name.to_string(),
-                            IndexKey::Lower(name) => format!(r#"lower({name} COLLATE "C")"#),
-                        })
-                        .collect();
-                    sql.push_str(&index_sql(
-                        &namespace,
-                        name,
-                        table,
-                        &columns.join(", "),
-                        *unique,
-                        *predicate,
-                    ));
+                    let mut index = Index::new(name, table);
+                    index.keys = keys.iter().copied().map(IndexTerm::from).collect();
+                    index.unique = *unique;
+                    index.predicate = *predicate;
+                    sql.push_str(&index_sql(&namespace, &index));
                 }
                 Change::Sql(raw) => {
                     sql.push_str(raw);
@@ -565,6 +598,63 @@ mod tests {
 );
 CREATE UNIQUE INDEX items_by_label ON public.items (label);
 "
+        );
+    }
+
+    #[test]
+    fn extension_indexes_qualify_each_class_before_key_ordering() {
+        let search = Index::new("search", "items")
+            .using(IndexMethod::Gin)
+            .key(OperatorClass::GinTrgm("addons").on("title"))
+            .key(OperatorClass::JsonbPath.on("info"));
+        let prefix = Index::new("prefix", "items").order_by(
+            OperatorClass::TextPattern.on(IndexKey::Lower("title")),
+            Order::Asc,
+        );
+        let migration = Migration::reversible_schema(
+            1,
+            "search",
+            PostgresSchema::in_schema("addons"),
+            &[Change::CreateIndex(search), Change::CreateIndex(prefix)],
+            &[Change::DropIndex("prefix"), Change::DropIndex("search")],
+        )
+        .unwrap();
+        assert_eq!(migration.sql(), concat!(
+            "CREATE INDEX search ON \"addons\".items USING gin (title \"addons\".\"gin_trgm_ops\", info \"pg_catalog\".\"jsonb_path_ops\");\n",
+            "CREATE INDEX prefix ON \"addons\".items (lower(title COLLATE \"C\") \"pg_catalog\".\"text_pattern_ops\" ASC);\n"
+        ));
+        assert_eq!(
+            migration.down_sql(),
+            Some(concat!(
+                "DROP INDEX \"addons\".prefix RESTRICT;\n",
+                "DROP INDEX \"addons\".search RESTRICT;\n",
+            ))
+        );
+    }
+
+    #[test]
+    fn ordered_expression_index_distinguishes_keys_from_included_values() {
+        let index = Index::new("active_code", "listings")
+            .key("shop")
+            .order_by(IndexKey::Lower("code"), Order::DescNullsLast)
+            .include(&["code", "price"])
+            .unique()
+            .nulls_not_distinct()
+            .predicate(IndexPredicate::IsNull("retired"));
+        let change = Migration::schema(
+            1,
+            "listings",
+            PostgresSchema::in_schema("shop"),
+            &[Change::CreateIndex(index)],
+        )
+        .unwrap();
+        assert_eq!(
+            change.sql(),
+            concat!(
+                "CREATE UNIQUE INDEX active_code ON \"shop\".listings ",
+                "(shop, lower(code COLLATE \"C\") DESC NULLS LAST) ",
+                "INCLUDE (code, price) NULLS NOT DISTINCT WHERE retired IS NULL;\n"
+            )
         );
     }
 
