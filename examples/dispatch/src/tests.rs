@@ -268,8 +268,14 @@ fn log_failure_consumes_an_id_and_unknown_method_is_redacted() {
     let mut sink = ScriptedWriter::new(&steps);
     use std::time::Instant;
     let mut log = AccessLog::new(&mut sink);
-    log.record(Instant::now(), b"POST", "/projects", Status::Created);
-    log.record(Instant::now(), b"PRIVATE", "unmatched", Status::NotFound);
+    log.record(Instant::now(), b"POST", "/projects", Status::Created, None);
+    log.record(
+        Instant::now(),
+        b"PRIVATE",
+        "unmatched",
+        Status::NotFound,
+        None,
+    );
     let line = std::str::from_utf8(sink.written()).unwrap();
     assert!(line.contains(r#""request_id":2,"method":"other""#));
     assert!(!line.contains("PRIVATE"));
