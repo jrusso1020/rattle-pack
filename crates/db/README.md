@@ -6,14 +6,43 @@ One database dependency for Rattle applications. Define a schema, validate input
 
 ## Add it to an application
 
-With sibling checkouts, add this to your Cargo manifest.
+Save the [schema example](#try-a-schema) as `src/main.rs` in a new application. Both routes below print SQL beginning with `CREATE TABLE public.books (` without connecting to PostgreSQL.
+
+### Native Rattle
+
+With a [built Rattle checkout](../../docs/verification.md#separate-crates) and `rattle-pack` next to your application, copy the [module configuration](../../README.md#use-a-package) into `MODULE.bazel`. Create `BUILD.bazel` alongside it.
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "database",
+    crate_edition = "2021",
+    deps = [
+        "@rattle_pack//crates/db:pack_db",
+        "@rattle//library/std",
+    ],
+)
+```
+
+Run `bazel run //:database` from your application directory.
+
+### Cargo compatibility
+
+In a new Cargo binary project next to `rattle-pack`, add `pack_db` to the existing dependencies table in `Cargo.toml`.
 
 ```toml
 [dependencies]
 pack_db = { path = "../rattle-pack/crates/db" }
 ```
 
-For Rattle, [configure the workspace](../../README.md#use-a-package) and depend on `@rattle_pack//crates/db:pack_db` and the standard library. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames and structured logging.
+Without a local checkout, set `REV` to the full Git commit of the guide you're following and run this instead of adding the path dependency.
+
+```sh
+cargo add pack_db --git https://github.com/jrusso1020/rattle-pack.git --rev "$REV"
+```
+
+Run `cargo run --offline`. Cargo resolves the model and PostgreSQL wire crates through `pack_db`. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames and structured logging.
 
 ## Try a schema
 
@@ -64,7 +93,7 @@ fn main() {
 }
 ```
 
-Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key, an optional subtitle, a parent lookup and a conditional checkout. Read about [model types](../../docs/database.md#typed-models), [reusable filters](../../docs/database.md#grouped-filters) and [text patterns](../../docs/database.md#text-search).
+From the Rattle Pack root, run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs). It declares an author’s books with `associations!`, binds the author on insert and checks availability on update. Read about [model types](../../docs/database.md#typed-models), [reusable filters](../../docs/database.md#grouped-filters) and [text patterns](../../docs/database.md#text-search).
 
 Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
 
