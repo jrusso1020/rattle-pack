@@ -1,6 +1,7 @@
 //! A project board for isolated loopback development.
 mod access;
 mod input;
+mod migrations;
 mod output;
 mod schema;
 mod store;
@@ -251,41 +252,23 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
-    let mut args = std::env::args().skip(1);
-    if let Some(flag) = args.next() {
-        if flag == "--request-timeout-ms" {
-            let Some(ms) = args.next().and_then(|s| s.parse::<u64>().ok()) else {
-                return 2;
-            };
-            if ms == 0 || args.next().is_some() {
-                return 2;
-            }
-            serve_local(Some(Duration::from_millis(ms)));
-            return 0;
-        }
-        let mode = match flag.as_str() {
-            "--migration-status" => schema::Mode::Status,
-            "--schema-snapshot" => schema::Mode::Snapshot,
-            "--schema-export" => schema::Mode::Export,
-            "--migrate" => schema::Mode::Apply,
-            "--migrate-to" | "--revert-to" => {
-                let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    return 2;
-                };
-                if flag == "--revert-to" {
-                    schema::Mode::RevertTo(version)
-                } else {
-                    schema::Mode::Through(version)
-                }
-            }
-            _ => return 2,
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--request-timeout-ms")
+    {
+        let Some(ms) = args.get(1).and_then(|s| s.parse::<u64>().ok()) else {
+            return 2;
         };
-        if args.next().is_some() {
+        if ms == 0 || args.len() != 2 {
             return 2;
         }
-        return schema::run(mode);
+        serve_local(Some(Duration::from_millis(ms)));
+    } else if args.is_empty() {
+        serve_local(None);
+    } else {
+        return schema::run(&args);
     }
-    serve_local(None);
     0
 }
 

@@ -705,6 +705,7 @@ pub use pack_model::database::{
     SavepointError, SavepointSession, Session, StreamingSession, TransactionError,
     TransactionIsolation, TransactionPlan, TransactionReport,
 };
+pub use pack_model::migration_modules;
 pub use pack_model::{
     associations, cast, count_rows, db_enum, embed, migration, model, schema, validate, Aggregate,
     Aggregates, ArrayElement, AssociationKey, AtDepth, BatchCursor, BelongsTo, Binary, BindValue,

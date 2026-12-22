@@ -4,6 +4,21 @@ use super::database::{Database, Session, TransactionError};
 use super::schema::{self, Change, SchemaDialect, SchemaError};
 use super::verified;
 
+/// Register reviewed sibling modules in execution order. Each module defines
+/// `pub(super) fn migration() -> Result<Migration, SchemaError>`. The generated
+/// `append_to` function extends an existing manifest or starts an empty one.
+#[macro_export]
+macro_rules! declare_migration_modules {
+    ($($module:ident),* $(,)?) => {
+        $(mod $module;)*
+        pub fn append_to(changes: &mut Vec<$crate::Migration>) -> Result<(), $crate::schema::SchemaError> {
+            let pending: Vec<$crate::Migration> = vec![$($module::migration()?),*];
+            changes.extend(pending);
+            Ok(())
+        }
+    };
+}
+
 /// A reviewed script embedded by the consumer. Versions start at one.
 /// Identity includes the exact name and forward SQL, including whitespace.
 /// An optional reverse script belongs to the current trusted manifest.
@@ -182,6 +197,12 @@ pub enum MigrationError<E> {
 }
 
 pub type MigrationResult<E> = Result<MigrationReport, TransactionError<MigrationError<E>, E>>;
+
+/// Check version order, names and script bodies offline using the same
+/// preflight as the installer. This cannot check installed history or execute SQL.
+pub fn validate_manifest(changes: &[Migration]) -> Result<(), MigrationError<()>> {
+    validate(changes)
+}
 
 fn validate<E>(changes: &[Migration]) -> Result<(), MigrationError<E>> {
     for (index, change) in changes.iter().enumerate() {

@@ -1,4 +1,5 @@
 //! A sequential HTTP/1.1 notes service for a disposable loopback environment.
+mod migrations;
 mod model;
 mod schema;
 
@@ -299,29 +300,9 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
-    let mut args = std::env::args().skip(1);
-    if let Some(flag) = args.next() {
-        let mode = match flag.as_str() {
-            "--migration-status" => schema::Mode::Status,
-            "--schema-snapshot" => schema::Mode::Snapshot,
-            "--schema-export" => schema::Mode::Export,
-            "--migrate" => schema::Mode::Apply,
-            "--migrate-to" | "--revert-to" => {
-                let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    return 2;
-                };
-                if flag == "--revert-to" {
-                    schema::Mode::RevertTo(version)
-                } else {
-                    schema::Mode::Through(version)
-                }
-            }
-            _ => return 2,
-        };
-        if args.next().is_some() {
-            return 2;
-        }
-        return schema::run(mode);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return schema::run(&args);
     }
     serve_local();
     0

@@ -19,7 +19,9 @@ The [second migration](src/migrations/002_activity_time.sql) adds a nullable `oc
 
 The [third migration](src/migrations/003_public_id.sql) assigns a unique [UUID](../../docs/database.md#uuid-keys-and-relationships) to every ticket, including existing rows. Ticket JSON includes `public_id`. PostgreSQL generates it and the service preserves it through every move. Identifiers alone grant no access.
 
-Version 4 adds [an index](src/schema.rs) for project boards filtered by status and paged by ticket ID. Version 5 installs [`pg_trgm` and a GIN index](../../docs/database.md#extensions-and-operator-classes) for case-insensitive title searches. The pinned PostgreSQL image supplies the extension. This disposable database owns it exclusively.
+Version 4 adds [an index](src/schema.rs) for project boards filtered by status and paged by ticket ID. [Version 5](src/migrations/v0005.rs) installs [`pg_trgm` and a GIN index](../../docs/database.md#extensions-and-operator-classes) for case-insensitive title searches. The pinned PostgreSQL image supplies the extension. This disposable database owns it exclusively.
+
+Run `cargo run --locked --offline -p pack-dispatch -- --migration-sql 5 --down` to see why the index must be removed first. The [authoring guide](../../docs/database.md#authoring-a-migration) shows how to draft a nullable ticket column and register it in [the manifest](src/migrations.rs).
 
 The sandbox adds a second index that depends on `pg_trgm` and checks that a failed reversal preserves both indexes and version 5. After removing that dependency it uses [`--revert-to 3`](../../docs/database.md#reverting-migrations) to remove both migrations and `--migrate` to restore them. The legacy ticket keeps its UUID and activity. Versions 1 through 3 have no reverse steps.
 

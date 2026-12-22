@@ -79,6 +79,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Generate UUID keys and link child records | `Uuid`, `schema::Uuid`, `associations!` | [Editions and copies](../../docs/database.md#uuid-keys-and-relationships) |
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
+| [Draft a typed migration and preview SQL](../../docs/database.md#authoring-a-migration) | `postgres::cli::Draft`, `migration_modules!`, `postgres::cli::run` | [Notes registry](../../examples/notes/src/migrations.rs) and [Dispatch index](../../examples/dispatch/src/migrations/v0005.rs) |
 | [Revert installed versions](../../docs/database.md#reverting-migrations) | `Migration::reversible_schema`, `Migration::with_down`, `Database::revert_to` | [Index rollback and recovery](examples/migrations.rs) |
 | [Inspect a live schema](../../docs/database.md#inspecting-a-live-schema) | `Postgres::inspect_schema`, `Postgres::schema_snapshot` | [Archive metadata](examples/migrations.rs) and [Notes snapshot](../../examples/notes/schema.jsonl) |
 | [Restore a PostgreSQL structure](../../docs/database.md#restoring-a-postgresql-structure) | `Postgres::with_schema_dump`, `Postgres::export_schema` | [pack-db](tools/pack-db) and [both showcases](../../scripts/isolated-db) |

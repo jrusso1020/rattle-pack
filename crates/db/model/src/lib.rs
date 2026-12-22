@@ -28,6 +28,7 @@ mod enumeration;
 mod jsonb;
 mod key;
 pub use crate::declare_db_enum as db_enum;
+pub use crate::declare_migration_modules as migration_modules;
 pub use crate::declare_model as model;
 #[doc(hidden)]
 pub use enumeration::label_width;

@@ -20,6 +20,13 @@ notes_binary="$tmp/notes"
   . scripts/isolated-db
   start_database
   docker cp "$notes_binary" "$client:/tmp/migrator"
+  # Two different drafts for the same next version must never overwrite one another.
+  docker exec "$client" mkdir /tmp/drafts
+  docker exec "$client" /tmp/migrator --generate-migration /tmp/drafts notes_by_created --index notes created_at id
+  if docker exec "$client" /tmp/migrator --generate-migration /tmp/drafts another_change; then exit 1; fi
+  docker cp "$client:/tmp/drafts" "$tmp/"
+  grep -Fq 'Index::new("notes_by_created", "notes")' "$tmp"/drafts/v*.rs
+  docker exec "$client" /tmp/migrator --migration-sql 1 | cmp - examples/notes/src/migrations/001_notes.sql
   docker exec "$client" /tmp/migrator --migrate-to 1
   sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
   docker exec "$client" /tmp/migrator --migrate-to 2

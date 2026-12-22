@@ -2886,7 +2886,47 @@ Run `scripts/showcase migrations` for the [complete consumer](../crates/db/examp
 - PostgreSQL parses whole bound scripts via a temporary invoker-rights function on the migration connection. Keep each script and name within the driver's 8192-byte parameter limit. Use trusted, transactional PostgreSQL SQL only. Exclude client commands, explicit transaction boundaries and nontransactional operations. Sequence increments and external effects may survive rollback.
 - An install error identifies the version. A failed rollback preserves the original error. On a commit error with an unknown outcome, inspect durable state before deciding what to do. The library never retries a migration automatically.
 
-Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
+Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype requires tracked schemas and trusted local connections. Reversal requires an explicit script in the compiled manifest.
+
+### Authoring a migration
+
+Use the application's own binary to draft a change. Generation and SQL preview work offline. Like [Ecto's generator](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Gen.Migration.html) and [Rails migrations](https://guides.rubyonrails.org/active_record_migrations.html), the workflow starts with a named source file. Here the next version follows the compiled manifest so it fits the existing consecutive history check.
+
+Try this from the root of a **scratch checkout**. The first command writes one file in the Notes source tree.
+
+```sh
+cargo run --locked --offline -p pack-notes -- --generate-migration examples/notes/src/migrations notes_by_created --index notes created_at id
+```
+
+1. Review `examples/notes/src/migrations/v0006.rs`. The index uses the supplied key order and the migration name. Its reverse drops just that index.
+2. In [the Notes registry](../examples/notes/src/migrations.rs), change `db::migration_modules!(v0005);` to `db::migration_modules!(v0005, v0006);`. Only registered modules enter the manifest. Rebuild before generating another draft.
+3. Inspect both directions. These commands rebuild automatically and print the exact SQL, including its original whitespace. Treat the output as sensitive if the migration contains literals.
+
+```sh
+cargo run --locked --offline -p pack-notes -- --migration-sql 6
+cargo run --locked --offline -p pack-notes -- --migration-sql 6 --down
+```
+
+Run `--migration-status` and `--migrate` only inside your disposable database environment. Preview cannot verify live history, privileges or whether the referenced tables exist. Review any [snapshot](#inspecting-a-live-schema) changes before updating the expected schema. The checked-in showcase expects version 5.
+
+- For a nullable column, try `--generate-migration examples/dispatch/src/migrations add_resolution --add-column tickets resolution text` with `pack-dispatch`. See `--help` for supported types. Column removal could discard data, so this template has no reverse step.
+- For custom changes, omit the template flags. Fill in the empty change list before registration. An empty list fails schema validation. [Dispatch version 5](../examples/dispatch/src/migrations/v0005.rs) shows a custom index with an extension dependency.
+- Use lowercase ASCII names, digits and underscores, up to 63 bytes, with a letter or underscore first. Choose a trusted existing directory. The generator creates the version file exclusively, even when two drafts have different names. If interrupted, inspect any partial file before continuing. Resolve competing versions in source control before applying either one. Preserve every installed version.
+
+**Integrate with your own app.** Declare `mod migrations;` at the crate root, create `src/migrations/` and put `use pack_db as db;` and `db::migration_modules!();` in `src/migrations.rs`. Start with an empty vector or keep existing inline versions as [Notes](../examples/notes/src/schema.rs) does. Call `migrations::append_to(&mut changes)?` before passing the manifest to the command handler. A module that fails to build its schema leaves the vector unchanged.
+
+```rust
+pub fn migration_command(
+    db: &pack_db::Postgres<'_>,
+    changes: &[pack_db::Migration],
+    args: &[String],
+) -> u8 {
+    // Only call from a trusted administrative entry point. Omit argv[0].
+    pack_db::postgres::cli::run(db, changes, args)
+}
+```
+
+For custom tooling, use [`postgres::cli::Draft`](../crates/db/src/postgres/cli.rs) to render source in memory, `write_new` to create the file and `preview` to inspect a compiled version. Keep HTTP request data out of the administrative command handler.
 
 ### Inspecting a live schema
 
@@ -3039,11 +3079,11 @@ The queue index orders parcels within a stage and carries the room number for re
 - `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
 - `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
 - Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
-- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension` and `DropExtension`.
+- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/migrations/v0005.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension` and `DropExtension`.
 
 ### Extensions and operator classes
 
-[Dispatch](../examples/dispatch/src/schema.rs) already searches ticket titles with a bound `ILIKE` pattern. Version 5 gives PostgreSQL the option to use a [trigram index](https://www.postgresql.org/docs/16/pgtrgm.html) even when the pattern starts with `%`. Short or common terms can still favor a different plan. Check [the query plan](https://www.postgresql.org/docs/16/using-explain.html) with representative data.
+[Dispatch](../examples/dispatch/src/migrations/v0005.rs) already searches ticket titles with a bound `ILIKE` pattern. Version 5 gives PostgreSQL the option to use a [trigram index](https://www.postgresql.org/docs/16/pgtrgm.html) even when the pattern starts with `%`. Short or common terms can still favor a different plan. Check [the query plan](https://www.postgresql.org/docs/16/using-explain.html) with representative data.
 
 ```rust
 pub fn title_search() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {

@@ -1,6 +1,7 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{BigInt, Change, Column, Index, Kind, SchemaError, Table, Text, Uuid};
-use pack_db::{Database, Migration, Postgres, PostgresSchema};
+use pack_db::postgres::cli;
+use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text, Uuid};
+use pack_db::{Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
     let notes = Table::new("notes")
@@ -55,86 +56,21 @@ GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
             Column::new("public_id", Uuid::new().generated()).unique(),
         )],
     )?;
-    let lookup = Migration::reversible_schema(
-        5,
-        "revisions_by_version",
-        PostgresSchema,
-        &[Change::CreateIndex(
-            Index::new("revisions_by_version", "note_revisions")
-                .key("version")
-                .key("note_id"),
-        )],
-        &[Change::DropIndex("revisions_by_version")],
-    )?;
-    Ok(vec![create, date, history, identifiers, lookup])
+    let mut changes = vec![create, date, history, identifiers];
+    crate::migrations::append_to(&mut changes)?;
+    Ok(changes)
 }
 
-pub enum Mode {
-    Status,
-    Snapshot,
-    Export,
-    Apply,
-    Through(usize),
-    RevertTo(usize),
-}
-
-pub fn run(mode: Mode) -> u8 {
+pub fn run(args: &[String]) -> u8 {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let changes = match migrations() {
         Ok(changes) => changes,
         Err(error) => {
-            println!("Invalid schema: {:?}", error);
+            eprintln!("Invalid schema: {:?}", error);
             return 1;
         }
     };
-    let result = match mode {
-        Mode::Status => db.migration_status(&changes),
-        Mode::Export => {
-            return match db.export_schema(&changes) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("Schema export failed: {:?}", error);
-                    1
-                }
-            };
-        }
-        Mode::Snapshot => {
-            return match db.schema_snapshot("public", &changes) {
-                Ok(snapshot) => {
-                    print!("{}", snapshot.as_str());
-                    0
-                }
-                Err(error) => {
-                    eprintln!("Schema snapshot failed: {:?}", error);
-                    1
-                }
-            };
-        }
-        Mode::Apply => db.migrate(&changes),
-        Mode::Through(version) => db.migrate_to(&changes, version),
-        Mode::RevertTo(version) => db.revert_to(&changes, version),
-    };
-    match result {
-        Ok(report) => {
-            println!(
-                "Schema version {}. Applied {}, pending {}.",
-                report.current(),
-                report.applied().len(),
-                report.pending().len()
-            );
-            for entry in report.reverted().iter().rev() {
-                println!("Reverted {} {}", entry.version, entry.name);
-            }
-            for entry in report.pending() {
-                println!("Pending {} {}", entry.version, entry.name);
-            }
-            0
-        }
-        Err(error) => {
-            println!("Migration failed: {:?}", error);
-            1
-        }
-    }
+    cli::run(&db, &changes, args)
 }
 
 const CREATE_ROLE: &str = "-- Apply to an empty, disposable database named pack.

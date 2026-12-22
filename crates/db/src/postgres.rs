@@ -1,5 +1,6 @@
 //! PostgreSQL sessions, migration rendering and errors for local development.
 pub mod catalog;
+pub mod cli;
 pub mod dump;
 mod explain;
 pub use explain::{ExplainError, PlanKind, QueryPlan};

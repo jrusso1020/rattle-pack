@@ -14,6 +14,8 @@ Unavailable database returned a framed 500 response.
 
 ## Inspect the schema
 
+Run `cargo run --locked --offline -p pack-notes -- --migration-sql 5` to see the index SQL without a database. Add `--down` to inspect its reverse. Follow the [authoring guide](../../docs/database.md#authoring-a-migration) to generate a new version and add it to the [registry](src/migrations.rs).
+
 The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target.
 
 The showcase checks the first four [typed schema changes](../../docs/database.md#typed-schema-changes) against the original SQL files.
@@ -22,7 +24,7 @@ The showcase checks the first four [typed schema changes](../../docs/database.md
 2. [Add a creation timestamp](src/migrations/002_created_at.sql). Older notes get the time of the upgrade.
 3. [Create revision history](src/migrations/003_revisions.sql) and backfill the first revision for each existing note.
 4. [Assign a unique UUID](src/migrations/004_public_id.sql) to each note. The test checks that both [UUIDs](../../docs/database.md#uuid-keys-and-relationships) survive a repeat install.
-5. Add [a version-first index](src/schema.rs) on revisions. The sandbox uses [`--revert-to 4`](../../docs/database.md#reverting-migrations) to remove only this index, then `--migrate` to reinstall it. Versions 1 through 4 have no reverse steps.
+5. Add [a version-first index](src/migrations/v0005.rs) on revisions. The sandbox uses [`--revert-to 4`](../../docs/database.md#reverting-migrations) to remove only this index, then `--migrate` to reinstall it. Versions 1 through 4 have no reverse steps.
 
 On a separate fresh cluster the showcase runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service.
 
