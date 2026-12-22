@@ -25,6 +25,19 @@ The administrative `--schema-snapshot` command prints [versioned table metadata]
 
 The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 3 in an empty cluster with the `dispatch_app` role. The example checks that projects, tickets and activity are empty, upgrades to version 4 and creates a project as `dispatch_app`.
 
+## Limit request time
+
+The service defaults to a five-second cap per socket operation. Start the compiled
+service with `--request-timeout-ms 3000` to also limit each request to three
+seconds of elapsed time. The upgrade exercise in `scripts/showcase dispatch`
+uses that flag. The ordinary tour uses the default.
+
+The [request budget](../../crates/http_server/README.md#optional-request-deadline)
+includes idle time and resets after a response flush. Expiry closes that
+connection and the listener continues. It cannot preempt a synchronous handler
+or cancel a database write. After a missing or partial response, read the ticket
+and its history before deciding whether to retry.
+
 ## Try an edit conflict
 
 The console starts with three tickets. An exclamation mark indicates high priority.

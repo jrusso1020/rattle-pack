@@ -1,10 +1,10 @@
 //! Bounded sequential serving. Cancellation is cooperative, never a forced abort.
 use super::{encode_response, Handler, ParseError, RequestParser, Response, Status};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Default)]
 pub struct Shutdown {
@@ -97,6 +97,26 @@ pub fn serve_connection<T: Read + Write, C, E, H: Handler<C, E>>(
     limits: ConnectionLimits,
     shutdown: &Shutdown,
 ) -> Result<ConnectionReport, ServeError<E>> {
+    let mut io = transport;
+    connection(&mut io, handler, context, limits, shutdown)
+}
+
+// Only the TCP adapter uses this hook. Generic callers retain ordinary I/O.
+trait RequestIo: Read + Write {
+    fn check(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn next_request(&mut self) {}
+}
+impl<T: Read + Write> RequestIo for &mut T {}
+
+fn connection<T: RequestIo, C, E, H: Handler<C, E>>(
+    transport: &mut T,
+    handler: &H,
+    context: &mut C,
+    limits: ConnectionLimits,
+    shutdown: &Shutdown,
+) -> Result<ConnectionReport, ServeError<E>> {
     if !limits.valid() {
         return Err(ServeError::InvalidLimits);
     }
@@ -153,11 +173,13 @@ pub fn serve_connection<T: Read + Write, C, E, H: Handler<C, E>>(
                 if shutdown.is_requested() {
                     return Ok(report(requests, ConnectionEnd::Shutdown));
                 }
+                transport.check().map_err(ServeError::Io)?;
                 requests += 1;
                 let response = handler
                     .handle(&request, &[], context)
                     .map_err(ServeError::Handler)?
                     .unwrap_or_else(|| Response::new(Status::NotFound, Vec::new()));
+                transport.check().map_err(ServeError::Io)?;
                 if response.body.len() > limits.max_response_body {
                     return Err(ServeError::ResponseTooLarge);
                 }
@@ -179,8 +201,102 @@ pub fn serve_connection<T: Read + Write, C, E, H: Handler<C, E>>(
                 if request.close {
                     return Ok(report(requests, ConnectionEnd::RequestedClose));
                 }
+                transport.next_request();
             }
         }
+    }
+}
+
+// Separate the arithmetic from the clock so expiry boundaries need no sleeps.
+fn remaining(limit: Duration, elapsed: Duration, per_op: Duration) -> io::Result<Duration> {
+    match limit.checked_sub(elapsed) {
+        Some(left) if !left.is_zero() => Ok(left.min(per_op)),
+        _ => Err(io::Error::new(
+            ErrorKind::TimedOut,
+            "request I/O deadline expired",
+        )),
+    }
+}
+
+/// A blocking TCP stream for callers that own their HTTP request loop.
+/// Construct immediately after accept. Drop on any error or incomplete response.
+pub struct RequestStream {
+    stream: TcpStream,
+    deadline: Option<(Instant, Duration)>,
+    per_op: Duration,
+}
+
+impl RequestStream {
+    /// Both durations must be positive. None keeps only the per-operation cap.
+    pub fn new(stream: TcpStream, per_op: Duration, timeout: Option<Duration>) -> io::Result<Self> {
+        if per_op.is_zero() || timeout.is_some_and(|d| d.is_zero()) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let deadline = timeout.map(|limit| (Instant::now(), limit));
+        stream.set_nonblocking(false)?;
+        if deadline.is_none() {
+            stream.set_read_timeout(Some(per_op))?;
+            stream.set_write_timeout(Some(per_op))?;
+        }
+        Ok(Self {
+            stream,
+            deadline,
+            per_op,
+        })
+    }
+
+    /// Check before dispatching a buffered request. Reads and writes check themselves.
+    pub fn check_deadline(&self) -> io::Result<()> {
+        if let Some((started, limit)) = self.deadline {
+            remaining(limit, started.elapsed(), self.per_op)?;
+        }
+        Ok(())
+    }
+
+    /// Call only after successfully flushing a complete response.
+    pub fn next_request(&mut self) {
+        if let Some((started, _)) = &mut self.deadline {
+            *started = Instant::now();
+        }
+    }
+
+    fn completed<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        self.check_deadline()?;
+        result
+    }
+}
+
+impl Read for RequestStream {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if let Some((started, limit)) = self.deadline {
+            let budget = remaining(limit, started.elapsed(), self.per_op)?;
+            self.stream.set_read_timeout(Some(budget))?;
+        }
+        let result = self.stream.read(bytes);
+        self.completed(result)
+    }
+}
+impl Write for RequestStream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some((started, limit)) = self.deadline {
+            let budget = remaining(limit, started.elapsed(), self.per_op)?;
+            self.stream.set_write_timeout(Some(budget))?;
+        }
+        let result = self.stream.write(bytes);
+        self.completed(result)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.check_deadline()?;
+        let result = self.stream.flush();
+        self.completed(result)
+    }
+}
+impl RequestIo for RequestStream {
+    fn check(&mut self) -> io::Result<()> {
+        self.check_deadline()
+    }
+    fn next_request(&mut self) {
+        RequestStream::next_request(self);
     }
 }
 
@@ -241,10 +357,38 @@ impl LoopbackServer {
         limits: ServerLimits,
         shutdown: &Shutdown,
     ) -> Result<ServerReport, ServeError<E>> {
+        self.serve_inner(handler, context, limits, shutdown, None)
+    }
+
+    /// Opt in to a whole-request I/O budget, including idle time and handler time.
+    /// Starts after accept and resets after each successful response flush, including
+    /// buffered pipelines. Bounds socket I/O by min(remaining, io_timeout).
+    /// Synchronous handlers cannot be preempted; a late response is not written.
+    /// Expiry is Io(TimedOut), and this fail-fast server drops the connection.
+    pub fn serve_with_request_timeout<C, E, H: Handler<C, E>>(
+        self,
+        handler: &H,
+        context: &mut C,
+        limits: ServerLimits,
+        shutdown: &Shutdown,
+        request_timeout: Duration,
+    ) -> Result<ServerReport, ServeError<E>> {
+        self.serve_inner(handler, context, limits, shutdown, Some(request_timeout))
+    }
+
+    fn serve_inner<C, E, H: Handler<C, E>>(
+        self,
+        handler: &H,
+        context: &mut C,
+        limits: ServerLimits,
+        shutdown: &Shutdown,
+        request_timeout: Option<Duration>,
+    ) -> Result<ServerReport, ServeError<E>> {
         if !limits.connection.valid()
             || limits.max_connections == 0
             || limits.io_timeout.is_zero()
             || limits.accept_poll.is_zero()
+            || request_timeout.is_some_and(|duration| duration.is_zero())
         {
             return Err(ServeError::InvalidLimits);
         }
@@ -268,7 +412,7 @@ impl LoopbackServer {
                     end: ServerEnd::ConnectionBudget,
                 });
             }
-            let mut stream = match self.listener.accept() {
+            let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -277,16 +421,16 @@ impl LoopbackServer {
                 }
                 Err(error) => return Err(ServeError::Io(error)),
             };
+            let mut transport = RequestStream::new(stream, limits.io_timeout, request_timeout)
+                .map_err(ServeError::Io)?;
             connections += 1;
-            stream.set_nonblocking(false).map_err(ServeError::Io)?;
-            stream
-                .set_read_timeout(Some(limits.io_timeout))
-                .map_err(ServeError::Io)?;
-            stream
-                .set_write_timeout(Some(limits.io_timeout))
-                .map_err(ServeError::Io)?;
-            let result =
-                serve_connection(&mut stream, handler, context, limits.connection, shutdown)?;
+            let result = connection(
+                &mut transport,
+                handler,
+                context,
+                limits.connection,
+                shutdown,
+            )?;
             requests += result.requests;
         }
     }
