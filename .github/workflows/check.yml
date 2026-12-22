@@ -156,7 +156,7 @@ jobs:
   packages:
     permissions: *seed-permissions
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       BAZEL_SCOPE: packages
     steps: &bazel-steps
