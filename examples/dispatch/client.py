@@ -13,14 +13,15 @@ class ResponseError(Exception):
         super().__init__(f"HTTP {status}  {body}")
 
 
-def request(path, fields=None, *, binary=False):
+def request(path, fields=None, *, binary=False, as_json=False):
     conn = HTTPConnection("127.0.0.1", 8080, timeout=8)
     try:
         method = "GET" if fields is None else "POST"
-        body = None if fields is None else urlencode(fields)
+        body = None
         headers = {"Connection": "close"}
-        if body is not None:
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if fields is not None:
+            body = json.dumps(fields) if as_json else urlencode(fields)
+            headers["Content-Type"] = "application/json" if as_json else "application/x-www-form-urlencoded"
         conn.request(method, path, body, headers)
         response = conn.getresponse()
         raw = response.read()

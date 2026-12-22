@@ -61,6 +61,30 @@ fn writable_fields_are_explicit_and_decoded_once() {
 }
 
 #[test]
+fn json_move_preserves_types_and_rejects_ambiguous_fields() {
+    let valid =
+        input::movement(br#"  {"status":"do\u0069ng","version":9007199254740993}"#).unwrap();
+    assert_eq!(valid.version.get(), 9007199254740993);
+    assert_eq!(valid.status, store::TicketStatus::InProgress);
+
+    for (body, field) in [
+        (r#"{"version":1,"status":"open"} trailing"#, "json"),
+        (r#"{"version":1,"status":"done","id":7}"#, "json"),
+        (r#"{"version":2,"vers\u0069on":1,"status":"doing"}"#, "json"),
+        (r#"{"version":0,"status":"done"}"#, "version"),
+        (r#"{"version":1.5,"status":"done"}"#, "version"),
+        (r#"{"version":1}"#, "status"),
+        (r#"{"version":1,"status":null}"#, "status"),
+        (r#"{"version":1,"status":"Doing"}"#, "status"),
+    ] {
+        assert_eq!(
+            input::movement(body.as_bytes()).err().unwrap()[0].field,
+            field
+        );
+    }
+}
+
+#[test]
 fn row_shape_and_json_escaping() {
     let id = Some(b"1".to_vec());
     assert!(store::Project::from_row(&[id.clone(), None]).is_err());

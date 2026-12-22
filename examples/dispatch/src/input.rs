@@ -1,6 +1,8 @@
-//! Small form decoder. Field names are literal, only values are escaped.
+//! Form fields and typed JSON ticket moves.
 use crate::store::{Priority, Project, Ticket, TicketStatus};
-use pack_db::{cast, Changeset, FieldCode, FieldError, Id, Params, Text};
+use pack_db::{
+    cast, embed, Changeset, EmbedSegment, Embedded, FieldCode, FieldError, Id, Params, Text,
+};
 
 pub struct NewTicket {
     pub title: Text,
@@ -67,7 +69,52 @@ pub fn ticket(body: &[u8]) -> Changeset<NewTicket> {
     cast!(Ticket { title, priority }, &fields(body)? => NewTicket { title, priority })
 }
 
+embed! {
+    struct JsonMove {
+        version: Id,
+        status: String,
+    }
+}
+
+fn json_move(body: &[u8]) -> Changeset<Move> {
+    let invalid = |field| {
+        vec![FieldError {
+            field,
+            code: FieldCode::InvalidValue,
+        }]
+    };
+    // JSONB collapses duplicate keys. This particular object has exactly two
+    // scalars and neither key nor any valid value can contain a comma.
+    if body.iter().filter(|&&byte| byte == b',').count() > 1 {
+        return Err(invalid("json"));
+    }
+    let input = Embedded::<JsonMove>::parse(body)
+        .map_err(|error| {
+            let field = match error.path.first() {
+                Some(EmbedSegment::Field(name)) => *name,
+                _ => "json",
+            };
+            vec![FieldError {
+                field,
+                code: error.code,
+            }]
+        })?
+        .into_inner();
+    let status = TicketStatus::from_label(&input.status).ok_or_else(|| invalid("status"))?;
+    Ok(Move {
+        version: input.version,
+        status,
+    })
+}
+
 pub fn movement(body: &[u8]) -> Changeset<Move> {
+    // RequestParser enforces the 1024-byte limit. Its request view has no headers.
+    let first = body
+        .iter()
+        .find(|&&b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'));
+    if first == Some(&b'{') {
+        return json_move(body);
+    }
     cast!(Ticket { version, status }, &fields(body)? => Move { version, status })
 }
 

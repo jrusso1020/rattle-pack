@@ -98,9 +98,31 @@ History and the framed export carry the same JSON. Each new event includes a [UT
 4. The [named transaction plan](../../docs/database.md#named-transaction-steps) passes the validated result of `move_ticket` or `create_ticket` to `append_activity`. This step borrows the ticket and builds the insert with `Ticket::activities()?.insert(ticket)?`. It checks the returned fields before committing. A failed operation rolls back. An uncertain commit returns a storage error. Read the current state before deciding whether to retry.
 5. [output.rs](src/output.rs) serializes printable ASCII fields as JSON. The export route wraps each event in a [pack_frame](../../crates/frame) message. The console independently decodes its four-byte big-endian length and prints the history.
 
+## Move a ticket with JSON
+
+Run `scripts/showcase dispatch` to try this edit on the disposable board. The
+tour sends a string version first and checks for a 400 field error. The same
+revision then succeeds with a numeric version. The tour checks the resulting
+ticket and its PostgreSQL activity history.
+
+```python
+# In the isolated client, starting with ticket 1 in progress at version 2
+from client import request
+ticket = request("/projects/1/tickets/1/move", {"version": 2, "status": "done"}, as_json=True)
+assert ticket["version"] == 3
+```
+
+Only the move route accepts JSON. The first byte after JSON whitespace selects
+the decoder. A leading `{` selects an object with no fallback to form decoding.
+The request view does not expose Content-Type. The existing 1024-byte body cap
+applies before validation. Supply exactly one positive integral `version` in the
+signed 64-bit range and one `status` string (`open`, `doing` or `done`).
+The typed JSON decoder preserves integral values without floating-point rounding.
+Both encodings use the same transition rules, stale-version check and transaction.
+
 ## HTTP contract
 
-The table uses `P` and `T` for positive decimal project and ticket IDs. POST bodies use form encoding with literal field names. Duplicate and unknown fields are rejected. GET routes support HEAD. List routes return at most ten records ordered by ID or history version. Pass `?after=10` to resume strictly after that value.
+The table uses `P` and `T` for positive decimal project and ticket IDs. POST bodies use form encoding with literal field names or, for moves, a JSON object. Duplicate and unknown fields are rejected. GET routes support HEAD. List routes return at most ten records ordered by ID or history version. Pass `?after=10` to resume strictly after that value.
 
 | Method and target | Inputs | Successful result |
 | --- | --- | --- |
@@ -113,7 +135,7 @@ The table uses `P` and `T` for positive decimal project and ticket IDs. POST bod
 | GET /tickets | Same filters | Cross-project inbox |
 | GET /projects/P/tickets/T | None | One ticket |
 | GET /projects/P/tickets/by-uuid/UUID | None | One ticket in this project, 400 for a malformed UUID, 404 for an unknown or out-of-project ticket |
-| POST /projects/P/tickets/T/move | `version` and `status` | Updated ticket |
+| POST /projects/P/tickets/T/move | `version` and `status` as form fields or JSON | Updated ticket |
 | GET /projects/P/tickets/T/events/V | Positive version V | Historical event, current ticket and project |
 | GET /projects/P/tickets/T/history | Optional cursor | Activity list |
 | GET /projects/P/tickets/T/export | Optional cursor | Same events as framed JSON |
