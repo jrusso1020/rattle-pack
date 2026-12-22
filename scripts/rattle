@@ -67,6 +67,8 @@ contract() {
     '        if fails(trial.as_slice()) {' '        if !fails(trial.as_slice()) {'
   mutate iotest carry-returns-then-add-radix \
     '        if digit < radix && digit + 1 < radix {' '        if digit < radix && digit + 1 <= radix {'
+  mutate log fits-returns-clause-bound \
+    '    bytes <= 8192' '    bytes <= 8193'
   mutate frame push_payload_byte-returns-clause-partial \
     '    payload.push(byte);' '    payload.push(byte); payload.push(byte);'
   mutate frame encode_frame-returns \
