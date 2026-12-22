@@ -610,9 +610,28 @@ pub mod inventory {
 
 Run `scripts/showcase bulk` for the [complete inventory example](../crates/db/examples/bulk.rs). The database calculates `ready_to_ship` from the item's state and aisle. The example reads that value from the rows returned by a bulk edit and an upsert. Single writes and returning batches decode the full model projection. Count-only methods return counts. An insert that skips a conflict returns no row.
 
-- `BuildError::ReadOnly { column }` names the physical column. The rule covers `set`, `set_null`, tracked edits including unchanged assignments, link writes and optimistic increments. The check uses `Model::field_write`, so manually constructing a column for the same SQL name preserves the policy. Manual models default to `FieldWrite::Writable`.
+- `BuildError::ReadOnly { column }` names the physical column. The rule covers `set`, `set_null`, `set_default`, tracked edits including unchanged assignments, link writes and optimistic increments. The check uses `Model::field_write`, so manually constructing a column for the same SQL name preserves the policy. Manual models default to `FieldWrite::Writable`.
 - `default_values()` explicitly requests database defaults for every field. It uses one PostgreSQL statement per row in a batch. A plain empty builder returns `EmptyWrite`. Combining defaults and assignments returns `MixedDefaults`. Mixing different row shapes in a batch returns `InconsistentBatch`.
 - [Notes](../examples/notes/src/model.rs) leaves ID, creation time and UUID to PostgreSQL. [Dispatch](../examples/dispatch/src/store.rs) sets the project when creating a ticket and protects it during moves. Use input allowlists and database grants too. A model contract applies to that model's typed writes. Other models and direct SQL have their own rules.
+
+### Resetting a field to its default
+
+Omit a column on insert to accept its [database default](#typed-column-defaults). On update, omission leaves the field alone. Use `set_default` to ask PostgreSQL to evaluate the current default for each matching row.
+
+```rust
+pub fn reset_aisle(depot: pack_db::Id, item: pack_db::Id)
+    -> Result<pack_db::Update<inventory::Item>, pack_db::BuildError>
+{
+    use inventory::Item;
+    Item::update(Item::id()?, &item)?
+        .filter(Item::depot()?, &depot)?
+        .set_default(Item::aisle()?)
+}
+```
+
+- [PostgreSQL](https://www.postgresql.org/docs/16/sql-update.html) uses SQL NULL when no default is defined. A required column without a default can therefore reject a reset. Use `set_null` to explicitly clear a nullable column regardless of its default.
+- A reset uses no binding slot. The same protected columns and scope checks apply as for `set`. The [inventory example](../crates/db/examples/bulk.rs) restores five items to pending, clears their aisles and rejects a stale retry through the version predicate.
+- On a tracked edit, `set_default` counts as a change because the database computes the result. Assign the original value again to cancel it. A direct update rejects assigning the same column twice.
 
 ### Automatic timestamps
 
@@ -650,7 +669,7 @@ pub mod releases {
 
 - Use `Change::CreateTable(releases::table())` in a migration. For existing tables or custom names, add each column with `Kind::StatementTimestamp` and map the matching model field, for example `#[updated_at] pub modified: Timestamp => "changed_at"`. Existing rows receive the statement time when the column is added. A model can have one automatic update column and it must be a required `Timestamp`.
 - [PostgreSQL's statement clock](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) gives all changed rows in a statement the same instant. Different statements in one transaction or separate chunks of an import can have different times. Keep a version counter for concurrency checks. Existing `Kind::Timestamp { default_now: true }` uses the transaction start time.
-- An unchanged tracked edit returns `None` and emits no UPDATE. An explicit update or conflict replacement that assigns equal values, including two NULLs, preserves the old time. The statement can still affect the row and fire triggers. Incrementing an optimistic version advances the clock even when the other assignments match. Skipped conflicts and stale updates leave it untouched.
+- An unchanged tracked edit returns `None` and emits no UPDATE. Assigning equal bound values, including two NULLs, preserves the old time on updates and conflict replacements. An explicit `set_default` advances the clock even when the default happens to equal the old value. The statement can still affect the row and fire triggers. Incrementing an optimistic version advances the clock even when the other assignments match. Skipped conflicts and stale updates leave it untouched.
 - Only typed writes that include the update clock in their model projection maintain it. Give the writer SELECT and UPDATE privileges on that column. Other SQL writers must maintain it separately. No trigger is installed. See the [inventory example](../crates/db/examples/bulk.rs) for a replay with changed and unchanged rows.
 
 ### UUID keys and relationships

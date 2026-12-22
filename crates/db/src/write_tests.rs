@@ -222,6 +222,73 @@ fn original() -> Child {
 }
 
 #[test]
+fn reset_defaults_keep_scopes_and_do_not_bind_values() -> Result<(), BuildError> {
+    let row = original();
+    let update = || Parent::children()?.update_by_key(row.parent, Child::id()?, &row.id);
+    let statement = update()?
+        .set_default(Child::title()?)?
+        .set_null(Child::memo()?)?
+        .optimistic_lock(Child::version()?, row.version)?
+        .bulk_statement()?;
+    assert_eq!(
+        statement.sql(),
+        r#"UPDATE "records"."children" SET "memo" = $1, "title" = DEFAULT, "version" = "version" + 1 WHERE "id" = $2 AND "parent_id" = $3 AND "version" = $4"#
+    );
+    assert_eq!(
+        statement.bindings(),
+        [
+            None,
+            Some(b"4".to_vec()),
+            Some(b"7".to_vec()),
+            Some(b"3".to_vec())
+        ]
+    );
+    assert_eq!(
+        update()?.set_default(Child::parent()?).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_default(Child::memo()?)?
+            .set_null(Child::memo()?)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_null(Child::memo()?)?
+            .set_default(Child::memo()?)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_default(Child::version()?)?
+            .optimistic_lock(Child::version()?, row.version)?
+            .statement()
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    Ok(())
+}
+
+#[test]
+fn edits_track_default_until_replaced_by_an_original_value() -> Result<(), BuildError> {
+    let row = original();
+    let edit = row
+        .edit(Child::id()?)?
+        .set(Child::title()?, &Text::parse(b"draft", 24).unwrap())?
+        .set_default(Child::title()?)?
+        .set_default(Child::memo()?)?;
+    assert!(edit.changed(&Child::title()?));
+    let edit = edit.set(Child::title()?, &row.title)?;
+    assert!(!edit.changed(&Child::title()?));
+    assert!(edit.has_changes());
+    assert!(edit.set_null(Child::memo()?)?.into_update().is_none());
+    Ok(())
+}
+
+#[test]
 fn edits_compare_with_snapshot_and_drop_reverted_values() -> Result<(), BuildError> {
     let mut record = original();
     let draft = Text::parse(b"draft", 24).unwrap();
@@ -1400,6 +1467,25 @@ mod timestamps {
             #[generated] created: Timestamp => "inserted_at",
             #[updated_at] updated: Timestamp => "changed_at",
         }
+    }
+
+    #[test]
+    fn reset_only_write_touches_clock_without_reading_the_default() -> Result<(), BuildError> {
+        let id = Id::new(1).unwrap();
+        let update = || Bin::update(Bin::id()?, &id);
+        assert_eq!(
+            update()?.set_default(Bin::updated()?).err(),
+            Some(BuildError::ReadOnly {
+                column: "changed_at"
+            })
+        );
+        let reset = update()?.set_default(Bin::code()?)?.bulk_statement()?;
+        assert_eq!(
+            reset.sql(),
+            r#"UPDATE "public"."bins" SET "code" = DEFAULT, "changed_at" = statement_timestamp() WHERE "id" = $1"#
+        );
+        assert_eq!(reset.bindings(), [Some(b"1".to_vec())]);
+        Ok(())
     }
 
     #[test]

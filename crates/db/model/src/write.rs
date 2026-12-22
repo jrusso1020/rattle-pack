@@ -63,6 +63,9 @@ impl WriteAction for New {
 
 impl WriteAction for Existing {
     fn check_field<M: Model>(&self, column: Name) -> Result<(), BuildError> {
+        if self.resets.contains(&column) {
+            return Err(BuildError::DuplicateColumn);
+        }
         check_write::<M>(column, false)
     }
 }
@@ -86,6 +89,8 @@ pub struct Existing {
     conditions: Vec<(Name, Vec<u8>)>,
     lock: Option<Name>,
     guards: Vec<Name>,
+    // DEFAULT is an expression, never a bound value or an explicit NULL.
+    resets: Vec<Name>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -237,6 +242,13 @@ impl<'a, M: Model> Edit<'a, M> {
         Ok(self)
     }
 
+    /// Request the database default. The stored value is unknown until the write.
+    pub fn set_default<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.reset(column.name)?;
+        self.update = self.update.set_default(column)?;
+        Ok(self)
+    }
+
     fn reset(&mut self, name: Name) -> Result<(), BuildError> {
         self.update.check(name)?;
         check_write::<M>(name, false)?;
@@ -244,18 +256,21 @@ impl<'a, M: Model> Edit<'a, M> {
             return Err(BuildError::ProtectedColumn);
         }
         self.update.fields.retain(|(field, _)| *field != name);
+        self.update.action.resets.retain(|field| *field != name);
         Ok(())
     }
 
     pub fn changed<T>(&self, column: &Column<M, T>) -> bool {
-        self.update
-            .fields
-            .iter()
-            .any(|(name, _)| *name == column.name)
+        self.update.action.resets.contains(&column.name)
+            || self
+                .update
+                .fields
+                .iter()
+                .any(|(name, _)| *name == column.name)
     }
 
     pub fn has_changes(&self) -> bool {
-        !self.update.fields.is_empty()
+        !self.update.is_empty()
     }
 
     /// The returned update keeps the edit's key protected against reassignment.
@@ -385,7 +400,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         Ok(self)
     }
 
-    fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
+    fn check_target(&self, name: Name) -> Result<(), BuildError> {
         self.check(name)?;
         self.action.check_field::<M>(name)?;
         if self.protected_keys.contains(&name) {
@@ -394,6 +409,11 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         if self.fields.iter().any(|(field, _)| *field == name) {
             return Err(BuildError::DuplicateColumn);
         }
+        Ok(())
+    }
+
+    fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
+        self.check_target(name)?;
         if self.fields.len() >= MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
@@ -574,9 +594,22 @@ impl<M: Model> Update<M> {
                 conditions: Vec::new(),
                 lock: None,
                 guards: Vec::new(),
+                resets: Vec::new(),
             },
         }
         .filter(key, value)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.action.resets.is_empty()
+    }
+
+    /// Reset a writable field to its current database default. PostgreSQL
+    /// uses NULL if no default is defined. A reset touches the update clock.
+    pub fn set_default<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.check_target(column.name)?;
+        self.action.resets.push(column.name);
+        Ok(self)
     }
 
     /// Add a required equality, for example a parent key or expected state.
@@ -637,7 +670,7 @@ impl<M: Model> Update<M> {
 
     /// Preview a scoped update of all matches without RETURNING.
     pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
-        if self.fields.is_empty() {
+        if self.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
         // Clearing an eight-column link needs nine predicates. Keep every
@@ -655,11 +688,18 @@ impl<M: Model> Update<M> {
                 format!(r#""{name}" = ${}"#, index + 1)
             });
         }
+        for name in &self.action.resets {
+            if Some(*name) == self.action.lock {
+                return Err(BuildError::DuplicateColumn);
+            }
+            assignments.push(format!(r#""{name}" = DEFAULT"#));
+        }
         if let Some(name) = self.action.lock {
             assignments.push(format!("\"{name}\" = \"{name}\" + 1"));
         }
         if let Some(column) = self.table.updated_at {
-            if self.action.lock.is_some() {
+            // A default can be volatile and cannot be compared as a value.
+            if self.action.lock.is_some() || !self.action.resets.is_empty() {
                 assignments.push(format!(r#""{column}" = statement_timestamp()"#));
             } else {
                 let comparisons = self

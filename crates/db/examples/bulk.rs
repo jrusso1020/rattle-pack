@@ -249,6 +249,34 @@ fn replay_stock(db: &Postgres<'_>, depot: Id, saved: &[Stock]) -> Result<(), Bui
     assert_eq!(replay.len(), 5);
     assert!(replay.iter().all(|s| s.updated_at == old));
 
+    // Preview a return to pending stock. The database supplies the state
+    // and uses SQL NULL for the aisle, which has no declared default.
+    let mut preview = db.begin().unwrap();
+    let edit = replay[0].edit(Stock::id()?)?.set_default(Stock::state()?)?;
+    let pending = preview
+        .update(edit.into_update().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.state.as_bytes(), b"pending");
+    assert!(pending.updated_at > old && !pending.ready_to_ship);
+
+    let reset = || {
+        Stock::update(Stock::depot()?, &depot)?
+            .optimistic_lock(Stock::version()?, Id::new(2).unwrap())?
+            .set_default(Stock::state()?)?
+            .set_default(Stock::aisle()?)
+    };
+    let reset_rows = preview.update_all_returning(reset()?, five).unwrap();
+    assert_eq!(reset_rows.len(), 5);
+    assert!(reset_rows.iter().all(|s| s.depot == depot
+        && s.version.get() == 3
+        && s.state.as_bytes() == b"pending"
+        && s.aisle.is_none()
+        && !s.ready_to_ship));
+    assert_eq!(preview.update_all(reset()?).unwrap(), 0);
+    preview.rollback().unwrap();
+    println!("Previewed five default resets. The stale retry changed no rows.");
+
     // Losing an aisle blocks fulfillment even when the item is still ready.
     let upsert = |aisle| {
         item("a", depot, aisle)?.on_conflict(Conflict::on(Stock::sku()?).replace(Stock::aisle()?)?)
