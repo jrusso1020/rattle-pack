@@ -47,6 +47,35 @@ def check_headers(binary):
     print("Header policies passed: duplicate authorization, allowlisted CORS/preflight, no credential output.")
 
 
+def check_inputs(binary):
+    with service(binary) as (process, address):
+        client = http.client.HTTPConnection(*address, timeout=3)
+        def exchange(method, path, body, fields, status, expected):
+            client.request(method, path, body, fields)
+            result = client.getresponse()
+            assert result.status == status, (result.status, path)
+            assert result.read() == expected
+        exchange("GET", "/search?q=one+two&q=%E2%98%83&q=%2526&q&q=", None, {}, 200, "one two|☃|%26|<missing>|".encode())
+        exchange("GET", "/search?q=&q=two", None, {}, 200, b"|two")
+        exchange("GET", "/search?q=%FF", None, {}, 400, b"invalid query")
+        exchange("GET", "/search?" + "a&" * 8, None, {}, 400, b"invalid query")
+        for body, fields, status, expected in [
+            (b'{"count":3}', {}, 415, b"invalid JSON input"),
+            (b'{"count":3}', {"Content-Type":"application/json; charset=utf-8"}, 200, b'{"count":3}'),
+            (b'{"count":', {"Content-Type":"application/json"}, 400, b"invalid JSON input"),
+            (b'{"count":"3"}', {"Content-Type":"application/json"}, 422, b"invalid JSON input"),
+            (b'{"count":101}', {"Content-Type":"application/json"}, 422, b"invalid JSON input"),
+            (b'{"count":1,"count":2}', {"Content-Type":"application/json"}, 422, b"invalid JSON input"),
+            (b' ' * 129, {"Content-Type":"application/json"}, 413, b"invalid JSON input"),
+        ]:
+            exchange("POST", "/count", body, fields, status, expected)
+        exchange("POST", "/stop", None, {}, 200, b"stopping")
+        client.close()
+        output, error = process.communicate(timeout=5)
+        assert process.returncode == 0, (output, error)
+    print("Input acceptance passed: decoded queries, typed existing JSON, media/syntax/schema/body-cap errors and valid input.")
+
+
 def check(binary, mounted=False):
     with service(binary) as (process, address):
         if mounted:
@@ -117,3 +146,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     check(args.binary, mounted=args.mounted)
     check_headers(args.binary)
+    check_inputs(args.binary)

@@ -49,6 +49,8 @@ impl<W: Write> AccessLog<W> {
             Status::MethodNotAllowed => 405,
             Status::Conflict => 409,
             Status::PayloadTooLarge => 413,
+            Status::UnsupportedMediaType => 415,
+            Status::UnprocessableContent => 422,
             Status::ExpectationFailed => 417,
             Status::RequestHeaderFieldsTooLarge => 431,
             Status::InternalServerError => 500,

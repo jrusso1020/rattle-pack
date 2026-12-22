@@ -90,3 +90,38 @@ PR, hosted candidate CI or merge was created. Keep the local commit/patch; resto
 write access before publishing. Do not infer hosted success from local checks.
 No checks were removed. The only gate addition is the scoped retained-field negative
 control. Later slices remain planned until the first slice can be reviewed and merged.
+
+## Input slice design
+
+Local work proceeds on `http/service-inputs`, stacked on the header commit, while
+publication is handled separately. No denied push is retried.
+
+`raw_query` borrows bounded pairs; `decoded_query` owns UTF-8 pairs. Empty query
+means zero pairs, but `request_query` still distinguishes no question mark from an
+empty query. Nonempty queries split on every `&`, retaining empty segments; the first
+`=` separates name from optional value. Duplicate order survives. Percent decoding
+runs once after splitting, plus becomes space, and decoded names/values must be UTF-8.
+Limits separately bound raw bytes, field count and total decoded name/value bytes.
+Raw cap is checked first; pair count before decoding; then names/values in wire order.
+A partial result is never returned on error. Raw views do not validate UTF-8/escapes.
+
+`decode_json_body` checks exactly one Content-Type, rejects Content-Encoding, accepts
+application/json with optional UTF-8 charset, checks its explicit body cap, then calls
+one application decoder. It maps media, cap, syntax and schema failures to 415, 413,
+400 and 422 respectively. The socket parser's body cap applies earlier, independently.
+No JSON implementation or DB dependency is added to the server library. The example
+uses existing pack_db Jsonb/EmbedValue, with the same narrow scalar-schema duplicate
+rejection approach as Dispatch. Its single integer count (1..100) permits no commas;
+this is an application policy, not a generic duplicate-key validator. Jsonb retains
+its existing documented last-key-wins semantics outside that policy. Existing JSON
+byte/depth/numeric limits remain in force. No DB library implementation is changed.
+
+Input slice local checkpoint: full `scripts/check` passed (537 tests including
+ doctests), native wire/server Bazel tests passed, and Cargo socket acceptance passed
+including leading empty query values. The external native consumer build is pending:
+its unchanged model test theorem reached about 15 GB resident memory in this 16 GiB
+cloud cgroup and was terminated to recover responsiveness. The retry changes only
+the local upstream tool checkout's `_LARGE_THEOREM_THREADS` from 4 to 1; no Pack
+source, proof obligation, CI configuration or check is removed. This scheduling-only
+workaround must be reported with any resulting local evidence. Normal pinned hosted
+CI is still required before merge. No publication retry was made.

@@ -29,6 +29,7 @@ dependencies = [
 name = "pack-http-quickstart"
 version = "0.5.0"
 dependencies = [
+ "pack_db",
  "pack_http",
  "pack_http_server",
 ]
