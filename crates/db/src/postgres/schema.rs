@@ -424,6 +424,14 @@ impl SchemaDialect for InSchema {
                 Change::CreateExtension(name) => sql.push_str(&format!(
                     "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace};\n"
                 )),
+                Change::CreateExtensionAt { name, version } => sql.push_str(&format!(
+                    "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace} VERSION {};\n",
+                    literal(version)
+                )),
+                Change::UpdateExtension { name, to } => sql.push_str(&format!(
+                    "ALTER EXTENSION \"{name}\" UPDATE TO {};\n",
+                    literal(to)
+                )),
                 Change::DropExtension(name) => {
                     sql.push_str(&format!("DROP EXTENSION \"{name}\" RESTRICT;\n"))
                 }
@@ -605,6 +613,34 @@ mod tests {
 CREATE UNIQUE INDEX items_by_label ON public.items (label);
 "
         );
+    }
+
+    #[test]
+    fn extension_versions_are_literals_and_updates_target_the_database() {
+        let migration = Migration::schema(
+            1,
+            "search",
+            PostgresSchema::in_schema("addons"),
+            &[
+                Change::CreateExtensionAt {
+                    name: "pg_trgm",
+                    version: "1.5",
+                },
+                Change::UpdateExtension {
+                    name: "pg_trgm",
+                    to: "2.0-rc1's",
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            migration.sql(),
+            concat!(
+                "CREATE EXTENSION \"pg_trgm\" WITH SCHEMA \"addons\" VERSION '1.5';\n",
+                "ALTER EXTENSION \"pg_trgm\" UPDATE TO '2.0-rc1''s';\n",
+            )
+        );
+        assert!(migration.down_sql().is_none());
     }
 
     #[test]

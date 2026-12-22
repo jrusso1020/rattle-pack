@@ -419,6 +419,17 @@ pub enum Change {
     /// Install a server-provided extension in this migration's schema.
     /// Fail if the database already has an extension with this name.
     CreateExtension(Name),
+    /// Install a specific server-provided version in this migration's schema.
+    CreateExtensionAt {
+        name: Name,
+        version: Name,
+    },
+    /// Update a database-wide extension via a server-provided path to this label.
+    /// PostgreSQL chooses the path. No reverse step is inferred.
+    UpdateExtension {
+        name: Name,
+        to: Name,
+    },
     /// Remove a database-wide extension without cascading to dependent objects.
     DropExtension(Name),
     AddCheck(Check),
@@ -473,6 +484,10 @@ pub enum Change {
 pub enum SchemaError {
     Empty,
     InvalidIdentifier(Name),
+    /// The named extension has a malformed install or update version.
+    InvalidExtensionVersion(Name),
+    /// A step in this change list already removed the named extension.
+    ExtensionNotInstalled(Name),
     Duplicate(Name),
     InvalidColumn(Name),
     InvalidKey(Name),
@@ -618,6 +633,52 @@ mod tests {
             CreateExtension("uuid-ossp"),
             DropExtension("uuid-ossp"),
             CreateExtension("uuid-ossp"),
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn extension_versions_validate_both_targets_and_track_local_drops() {
+        use Change::{CreateExtensionAt, DropExtension, UpdateExtension};
+        let name = "pg_trgm";
+        for bad in ["", "1--2", "-1", "1-", "1/2", "1\\2", "1\0", "1\n2"] {
+            assert_eq!(
+                rejected(&[CreateExtensionAt { name, version: bad }]),
+                SchemaError::InvalidExtensionVersion(name)
+            );
+            assert_eq!(
+                rejected(&[UpdateExtension { name, to: bad }]),
+                SchemaError::InvalidExtensionVersion(name)
+            );
+        }
+        assert_eq!(
+            rejected(&[UpdateExtension {
+                name: "bad.name",
+                to: "2"
+            }]),
+            SchemaError::InvalidIdentifier("bad.name")
+        );
+        assert_eq!(
+            rejected(&[DropExtension(name), UpdateExtension { name, to: "1.6" }]),
+            SchemaError::ExtensionNotInstalled(name)
+        );
+        assert_eq!(
+            rejected(&[
+                CreateExtensionAt {
+                    name,
+                    version: "1.5"
+                },
+                Change::CreateExtension(name)
+            ]),
+            SchemaError::Duplicate(name)
+        );
+        assert!(validate(&[
+            UpdateExtension { name, to: "1.6" },
+            DropExtension(name),
+            CreateExtensionAt {
+                name,
+                version: "1.5"
+            }
         ])
         .is_ok());
     }

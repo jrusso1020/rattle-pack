@@ -1,6 +1,11 @@
 //! Run with scripts/showcase lending on an empty, disposable PostgreSQL.
+use pack_db::migration::MigrationError;
+use pack_db::postgres::catalog::ExtensionStatus;
 use pack_db::postgres::{Constraint, Error};
-use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid as SqlUuid};
+use pack_db::schema::{
+    BigInt, Change, Column, Index, IndexMethod, Kind, OperatorClass, Table, Text as SqlText,
+    Uuid as SqlUuid,
+};
 use pack_db::{
     associations, model, BuildError, Database, FetchError, HasOne, Id, Isolation, Migration, Order,
     PageLimit, Postgres, PostgresSchema, PreloadError, ReadQuery, ReplaceError, ReturningSession,
@@ -73,7 +78,7 @@ associations! {
     pub has_many Member::books(id) => Book::borrower(holder?);
 }
 
-fn install(db: &Postgres<'_>) {
+fn migrations() -> Vec<Migration> {
     let member = BigInt::new().references("members", "id");
     let members = Table::new("members")
         .add("id", Kind::Identity)
@@ -153,8 +158,71 @@ fn install(db: &Postgres<'_>) {
         &[Change::CreateTable(sections)],
     )
     .unwrap();
-    db.migrate(&[migration, activation, pins, curation, catalog])
-        .unwrap();
+    let search = Migration::schema(
+        6,
+        "title_search",
+        PostgresSchema,
+        &[
+            Change::CreateExtensionAt {
+                name: "pg_trgm",
+                version: "1.5",
+            },
+            Change::CreateIndex(
+                Index::new("books_by_title", "books")
+                    .using(IndexMethod::Gin)
+                    .key(OperatorClass::GinTrgm("public").on("title")),
+            ),
+        ],
+    )
+    .unwrap();
+    let upgrade = Migration::schema(
+        7,
+        "upgrade_search",
+        PostgresSchema,
+        &[Change::UpdateExtension {
+            name: "pg_trgm",
+            to: "1.6",
+        }],
+    )
+    .unwrap();
+    vec![
+        migration, activation, pins, curation, catalog, search, upgrade,
+    ]
+}
+
+fn upgrade_search(db: &Postgres<'_>, changes: &[Migration]) {
+    let versions = db.extension_versions("pg_trgm").unwrap();
+    assert!(versions.iter().any(|v| v.version == "1.5" && v.installed));
+    assert!(versions.iter().any(|v| v.version == "1.6" && !v.installed));
+
+    // Step 7 can succeed, but a later failure must also undo that update.
+    let mut broken = changes.to_vec();
+    broken.push(
+        Migration::schema(
+            8,
+            "missing_update",
+            PostgresSchema,
+            &[Change::UpdateExtension {
+                name: "pg_trgm",
+                to: "unavailable",
+            }],
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        db.migrate(&broken),
+        Err(TransactionError::Operation(MigrationError::Install {
+            version: 8,
+            source: Error::Rejected
+        }))
+    ));
+    assert_eq!(db.migration_status(changes).unwrap().current(), 6);
+    assert!(matches!(db.extension_status("pg_trgm").unwrap(),
+        ExtensionStatus::Installed { version, .. } if version == "1.5"));
+
+    assert_eq!(db.migrate(changes).unwrap().current(), 7);
+    assert!(db.migrate(changes).unwrap().applied().is_empty());
+    println!("Failed batch preserved pg_trgm 1.5. Applied the reviewed upgrade to 1.6 once.");
 }
 
 // Each endpoint of the same join has its own key type.
@@ -1172,8 +1240,10 @@ fn catalog_tree(db: &Postgres<'_>) -> Result<(), BuildError> {
 
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    install(&db);
+    let changes = migrations();
+    db.migrate_to(&changes, 6).unwrap();
     exercise(&db).unwrap();
+    upgrade_search(&db, &changes);
     full_page(&db).unwrap();
     top_loans(&db).unwrap();
     catalog_tree(&db).unwrap();

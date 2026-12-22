@@ -3301,7 +3301,7 @@ The queue index orders parcels within a stage and carries the room number for re
 - `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
 - `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
 - Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
-- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/migrations/v0005.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension` and `DropExtension`.
+- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/migrations/v0005.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension`, `CreateExtensionAt`, `UpdateExtension` and `DropExtension`.
 
 ### Extensions and operator classes
 
@@ -3324,9 +3324,35 @@ pub fn title_search() -> Result<pack_db::Migration, pack_db::schema::SchemaError
 ```
 
 - Call `db.extension_status("pg_trgm")?` to inspect `pack_db::postgres::catalog::ExtensionStatus`. An extension can be unavailable, available on the server, or installed in this database. Installed status includes the schema and installed version. The server default version can be absent. Check the schema before choosing the operator class.
-- [Creating an extension](https://www.postgresql.org/docs/16/sql-createextension.html) runs server-provided code. Use reviewed extensions and a target schema where only trusted roles can create objects. The administrator must supply the extension files and installation privileges. The migration uses the server default version and installs objects in the migration schema. Use a static identifier such as `pg_trgm` or hyphenated components such as `uuid-ossp`.
+- [Creating an extension](https://www.postgresql.org/docs/16/sql-createextension.html) runs server-provided code. Use reviewed extensions and a target schema where only trusted roles can create objects. The administrator must supply the extension files and installation privileges. `CreateExtension` uses the server default version and installs objects in the migration schema. Use a static identifier such as `pg_trgm` or hyphenated components such as `uuid-ossp`.
 - Extensions are database-wide. The example assumes exclusive ownership and fails if `pg_trgm` is already installed. For a shared installation, provision it separately and include only the index steps in both directions. [Dropping an extension](https://www.postgresql.org/docs/16/sql-dropextension.html) uses `RESTRICT`. A second dependent index aborts the reversal and preserves the first index and migration history.
 - Apply a class to one key using `.on(...)`. Use `GinTrgm(schema)` or `GistTrgm(schema)` for text, `TextPattern` for B-tree text patterns, or `JsonbPath` for [GIN containment and JSON path searches](https://www.postgresql.org/docs/16/datatype-json.html#JSON-INDEXING). Keep the default JSONB class when you need key existence. `OperatorClass::Named { schema, name }` quotes each identifier separately and leaves method and type checks to PostgreSQL.
+
+### Pinning and updating an extension
+
+Use `CreateExtensionAt` for a specific version on a fresh database. For an existing installation, append a separate `UpdateExtension` step. Leave every applied migration unchanged. The extension belongs to the whole database, so coordinate updates with every application using it.
+
+```rust
+pub fn search_versions() -> Result<Vec<pack_db::Migration>, pack_db::schema::SchemaError> {
+    use pack_db::schema::Change;
+    use pack_db::{Migration, PostgresSchema};
+
+    let name = "pg_trgm";
+    Ok(vec![
+        Migration::schema(1, "search", PostgresSchema, &[
+            Change::CreateExtensionAt { name, version: "1.5" },
+        ])?,
+        Migration::schema(2, "upgrade_search", PostgresSchema, &[
+            Change::UpdateExtension { name, to: "1.6" },
+        ])?,
+    ])
+}
+```
+
+- `db.extension_versions("pg_trgm")?` lists [server-supplied versions](https://www.postgresql.org/docs/16/view-pg-available-extension-versions.html) with `version` and `installed` fields in byte order. An empty list means no available files. More than 64 rows returns `Error::TooManyRows`. Use `extension_status` to check the installed label even if the server files are gone.
+- PostgreSQL chooses the [update path](https://www.postgresql.org/docs/16/extend-extensions.html#EXTEND-EXTENSIONS-UPDATES) from installed scripts. A listed version can lack a path from the current one. Review the target and intermediate scripts before running [ALTER EXTENSION](https://www.postgresql.org/docs/16/sql-alterextension.html). Labels have no implied ordering. No downgrade is generated.
+- A pin controls installation. Repeating an applied migration checks the ledger. Check the live version separately after administrative changes or structure restores. PostgreSQL 16 schema dumps can install the target server's default version.
+- Run `scripts/showcase lending` to see [Lending](../crates/db/examples/lending.rs) build a title index on 1.5. An unavailable target after the 1.6 update rolls the batch back to 1.5. The example then applies just the reviewed update. [Independent SQL](../scripts/test-lending) checks the version, index and matching book.
 
 ### Named checks, unique keys and exclusions
 

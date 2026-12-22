@@ -645,19 +645,41 @@ impl Catalog {
                     self.index_key(index.table, *term, index.method)?;
                 }
             }
-            Change::CreateExtension(name) | Change::DropExtension(name) => {
+            Change::CreateExtension(name)
+            | Change::CreateExtensionAt { name, .. }
+            | Change::UpdateExtension { name, .. }
+            | Change::DropExtension(name) => {
                 // Quoted extension names can also contain hyphens, as in uuid-ossp.
                 if name.len() > 63 || name.split('-').any(|part| identifier(part).is_err()) {
                     return Err(SchemaError::InvalidIdentifier(name));
                 }
-                let create = matches!(change, Change::CreateExtension(_));
+                if let Change::CreateExtensionAt { version, .. }
+                | Change::UpdateExtension { to: version, .. } = change
+                {
+                    // PostgreSQL uses version labels as components of script filenames.
+                    if version.is_empty()
+                        || version.starts_with('-')
+                        || version.ends_with('-')
+                        || version.contains("--")
+                        || version.contains(['/', '\\'])
+                        || version.chars().any(char::is_control)
+                    {
+                        return Err(SchemaError::InvalidExtensionVersion(name));
+                    }
+                }
+                let present = !matches!(change, Change::DropExtension(_));
                 if let Some((_, installed)) = self.extensions.iter_mut().find(|(n, _)| n == name) {
-                    if *installed == create {
+                    if matches!(change, Change::UpdateExtension { .. }) {
+                        if !*installed {
+                            return Err(SchemaError::ExtensionNotInstalled(name));
+                        }
+                    } else if *installed == present {
                         return Err(SchemaError::Duplicate(name));
                     }
-                    *installed = create;
+                    *installed = present;
                 } else {
-                    self.extensions.push((name, create));
+                    // A first update can refer to an installation in a prior migration.
+                    self.extensions.push((name, present));
                 }
             }
             Change::Sql(sql) => {
