@@ -118,7 +118,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Skip stale or repeated supplier quotes | `Conflict::if_newer` | [Versioned upserts](../../docs/database.md#accepting-only-newer-versions) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
-| Edit children under a two-column owner | `CompositeHasMany::nested`, `allow_unlink`, `save` | [Organization and set list](../../docs/database.md#nested-writes-with-composite-owners) |
+| Edit children under a composite owner | `KeyedHasMany::nested`, `allow_unlink`, `save` | [Set lists](../../docs/database.md#nested-writes-with-composite-owners) and [recordings](../../docs/database.md#unlinking-part-of-a-composite-key) |
 | Validate and save a parent and children together | `HasMany::nested`, `cast`, `save`, `apply` | [Nested changesets](../../docs/database.md#nested-changesets) |
 | Unlink or delete a loaded child during a save | `allow_unlink`, `allow_delete`, `ChildChange` | [Explicit removal](../../docs/database.md#removing-children-explicitly) |
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
@@ -129,7 +129,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock`, `delete_checked` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
-| Read by a pair of owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) |
+| Read by two to eight required owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) and [three-column links](../../docs/database.md#linking-three-or-more-columns) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |
 | Keep the loaded owner on each child | `with_inverse`, `WithParent` | [Reusing a loaded parent](../../docs/database.md#reusing-a-loaded-parent) |

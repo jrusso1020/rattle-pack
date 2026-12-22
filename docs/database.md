@@ -84,7 +84,7 @@ Like [Ecto composite keys](https://ecto.hexdocs.pm/Ecto.Schema.html#module-prima
 - For upserts, use `key.insert(point)?.on_conflict(key.conflict()?)?` to skip duplicates or add `.replace(...)` to the conflict policy. The database needs a matching unique index. Use the actual primary or unique key here. Adding a scope field such as the shelf to a lookup does not create a new index.
 - Pass `Shelf::identity()?.select((library, number))?` to `db.optional`. A second result signals a uniqueness error. Use `predicate` to compose a filter, `update` to change other fields, or `delete` to remove the matching record. Updating through a key protects all its columns.
 - Pass `Shelf::volumes()?.select(&shelf, limit)?` to `db.all` and `Volume::location()?.select(&volume)?` to `db.optional`. The association pairs columns in declaration order. Its writes bind both owner columns. A child key used by `update_by_key` or `delete_by_key` must be unique within the shelf.
-- Associations link one or two columns. For `insert_with_key`, list those foreign key fields first, in association order, then the local child ID. A mismatched prefix returns `BuildError::ProtectedColumn`. For other key shapes, bind the full tuple through the named key.
+- A required `has_many` link accepts one to eight `Id` or `Uuid` fields. For `insert_with_key`, list those foreign key fields first, in association order, then the local child ID. A mismatched prefix returns `BuildError::ProtectedColumn`. The combined key can contain up to eight fields. For an eight-field owner use `insert(&parent)` and set the local ID separately.
 - Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and [`Change::AddForeignKey`](#adding-a-foreign-key-to-existing-rows) for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
 - Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
 
@@ -121,7 +121,39 @@ Choose the operation based on the result you need.
 
 A join compares both columns and checks both when decoding projected rows. A preload issues one query per populated level. Use `preload` for a shared page or `preload_per_parent` for a [separate limit](#per-parent-limits) on each group. Multiple queries can see different committed data. Use a suitable transaction isolation level when the entire tree needs a consistent snapshot.
 
-PostgreSQL batches bind two arrays and [expand them together](https://www.postgresql.org/docs/16/functions-array.html). Requesting shelves (2, 1) and (1, 2) excludes (1, 1). Up to 64 input records fit in one batch. Child groups follow the requested order, including empty groups. A standalone inverse query must have room for every distinct pair. Nested inverse queries derive their own limit and share the loaded parent within that level. Missing required parents and unexpected rows are errors.
+PostgreSQL batches bind one array per key field and [expand them together](https://www.postgresql.org/docs/16/functions-array.html). Requesting shelves (2, 1) and (1, 2) excludes (1, 1). Up to 64 input records fit in one batch. Child groups follow the requested order, including empty groups. A standalone inverse query must have room for every distinct key. Nested inverse queries derive their own limit and share the loaded parent within that level. Missing required parents and unexpected rows are errors.
+
+### Linking three or more columns
+
+In the [set list example](../crates/db/examples/nested.rs), each organization numbers its own set lists. Each list starts at take 1, and each take starts at cue 1. Declare the complete link on both sides so a cue update always checks the organization, list and take.
+
+```rust
+pub mod recording {
+    use pack_db::{associations, model, BuildError, Id, Text, Update};
+
+    model! {
+        pub struct Take("takes") { pub org: Id, pub list: Id, pub number: Id, pub name: Text(32) }
+    }
+    model! {
+        pub struct Cue("cues") {
+            pub org: Id, pub list: Id, pub take: Id => "take_no",
+            pub number: Id, pub label: Text(32),
+        }
+    }
+    associations! {
+        pub has_many Take::cues(org, list, number) => Cue::performance(org, list, take);
+    }
+
+    pub fn rename(take: &Take, number: Id, label: &Text) -> Result<Update<Cue>, BuildError> {
+        Take::cues()?.update_by_key((take.org, take.list, take.number), Cue::number()?, &number)?
+            .set(Cue::label()?, label)
+    }
+}
+```
+
+Use a [composite foreign key](https://hexdocs.pm/ecto/multi-tenancy-with-foreign-keys.html) in the database too. As in [Active Record](https://guides.rubyonrails.org/active_record_composite_primary_keys.html), specify the child fields in the same order as their parent fields. Use the complete tuple for a joined page checkpoint. A batch with eight key fields leaves seven of the 15 filter bindings for your own conditions. For optional links and changesets, see [unlinking part of a composite key](#unlinking-part-of-a-composite-key).
+
+Run `scripts/showcase nested` to see a cue edit, a rejected cross-organization reference and a page resumed for just one take.
 
 ### Resuming one shelf
 
@@ -1591,6 +1623,41 @@ Each update, delete and unlink matches the song ID **and both owner columns**. A
 
 Place the required column first when only one component is nullable. The question marks must match the model. Add the [foreign key constraint](#adding-a-foreign-key-to-existing-rows) in the migration. PostgreSQL's default matching permits a half-filled nullable pair. `MATCH FULL` rejects it even for direct SQL writers. Inverse loads also reject a half-filled full pair with `BuildError::PartialKey`. Run `scripts/showcase nested` to exercise both unlink policies and recovery from a stale edit.
 
+### Unlinking part of a composite key
+
+A recording belongs to an organization even when it has no take. In the [recordings example](../crates/db/examples/nested.rs), the organization stays required. The list and take are both optional and must be cleared together.
+
+```rust
+pub mod recordings {
+    use super::recording::Take;
+    use pack_db::{associations, model, BuildError, Id, KeyedNested, PageLimit, Text};
+
+    model! {
+        pub struct Recording("recordings") {
+            pub id: Id, pub org: Id, pub list: Option<Id>,
+            pub take: Option<Id> => "take_no", pub title: Text(32),
+        }
+    }
+    associations! {
+        pub has_many Take::recordings(org, list, number)
+            => Recording::performance(org, list?, take?);
+    }
+
+    pub type Editor = KeyedNested<Take, Recording, (Id, Id, Option<Id>)>;
+
+    pub fn editor(take: &Take, limit: PageLimit) -> Result<Editor, BuildError> {
+        let key = (take.org, take.list, take.number);
+        Ok(Take::recordings()?.nested(key, Recording::id()?, limit)?.allow_unlink())
+    }
+}
+```
+
+The declaration can have two to eight fields. Mark every nullable field with `?` and place them after the required fields. In an explicit `KeyedNested` or `KeyedNestedChangeset` type, wrap only the last key type in `Option` to indicate an optional lookup. The model determines which columns clear. Pass a complete, authorized tuple to `nested` in either case.
+
+Use a foreign key on `(org, list, take_no)` with [PostgreSQL’s default matching](https://www.postgresql.org/docs/16/ddl-constraints.html#DDL-CONSTRAINTS-FK) and add `CHECK ((list IS NULL) = (take_no IS NULL))`. For a longer nullable suffix, require either all of those fields to be null or all of them to be present. Use `MATCH FULL` when every field is nullable. A half-filled suffix produces `BuildError::PartialKey` on inverse lookup or a decoding error on a left join.
+
+Only call `allow_unlink` for an authorized editor. The unlink checks the child ID and every original owner field before clearing the nullable fields. A stale reference aborts the save. Even with eight nullable fields the query fits the driver's 16 bindings by writing SQL `NULL` and binding all nine IDs. Run `scripts/showcase nested` to see a moved recording roll back a rename and an earlier title edit.
+
 ## Removing children explicitly
 
 Both operations are disabled by default. Choose permissions in application code for the authorized collection. A removal row must contain exactly the child identity field and the reserved `_remove` field. It bypasses both the ordinary field validator and the assignment callback. Never use the callback as your authorization check.
@@ -2118,7 +2185,7 @@ Start with `db.all(recent_loans::page(None, None)?)?`. If member 1 has IDs 14, 1
 
 - Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable key unique within the parent. [Nullable and text tuples](#nullable-and-text-cursors) work here too. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
 - Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query preserves your parent ordering and appends missing parent key columns in ascending order. Keep foreign key columns out of the child order because they are constant within a group. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
-- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs up to two bindings per child ordering field, plus one extra binding for a two-column owner. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
+- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs up to two bindings per child ordering field, plus one extra binding for each owner field after the first. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field child cursor fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
 
 Run `scripts/showcase lending` to [compare both approaches](../crates/db/examples/lending.rs) across a tie. [Notes](../examples/notes/README.md) pages revisions newest first. [Dispatch](../examples/dispatch/README.md) filters tickets before taking two per project.
 

@@ -472,6 +472,10 @@ fn install_set_lists(db: &Postgres<'_>, initial: [Migration; 3]) -> Result<(), B
     assert!(saved.org.is_none() && saved.list.is_none());
     assert_eq!(db.migrate(&changes).unwrap().current(), 6);
     assert!(db.migrate(&changes).unwrap().applied().is_empty());
+    changes.push(takes_migration());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 7);
+    changes.push(recordings_migration());
+    assert_eq!(db.migrate(&changes).unwrap().current(), 8);
     println!("Blocked new partial keys, repaired the original poster and validated its link.");
     Ok(())
 }
@@ -638,6 +642,270 @@ fn set_lists(db: &Postgres<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+// A take number is local to a set list. Cue numbers start at one for every take.
+model! {
+    pub struct Take("takes") {
+        pub org: Id, pub list: Id, pub number: Id, pub name: Text(32),
+    }
+    keys { pub identity(org, list, number); }
+}
+model! {
+    pub struct Cue("cues") {
+        pub org: Id, pub list: Id, pub take: Id => "take_no",
+        pub number: Id, pub label: Text(32),
+    }
+    keys { pub identity(org, list, take, number); }
+}
+associations! {
+    pub has_many Take::cues(org, list, number) => Cue::performance(org, list, take);
+}
+
+fn takes_migration() -> Migration {
+    let takes = Table::new("takes")
+        .add("org", BigInt::new().positive())
+        .add("list", BigInt::new().positive())
+        .add("number", BigInt::new().positive())
+        .primary_key(&["org", "list", "number"]);
+    let cues = Table::new("cues")
+        .add("org", BigInt::new().positive())
+        .add("list", BigInt::new().positive())
+        .add("take_no", BigInt::new().positive())
+        .add("number", BigInt::new().positive())
+        .add("label", SqlText::new().printable(32))
+        .primary_key(&["org", "list", "take_no", "number"]);
+    Migration::schema(
+        7,
+        "takes",
+        PostgresSchema,
+        &[
+            Change::CreateTable(takes),
+            Change::CreateTable(cues),
+            Change::AddForeignKey(ForeignKey::new(
+                "take_list",
+                "takes",
+                "set_lists",
+                &[("org", "org"), ("list", "number")],
+            )),
+            Change::AddForeignKey(ForeignKey::new(
+                "cue_take",
+                "cues",
+                "takes",
+                &[("org", "org"), ("list", "list"), ("take_no", "number")],
+            )),
+        ],
+    )
+    .unwrap()
+}
+
+fn cues(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let two = Id::new(2).unwrap();
+    let cues = Take::cues()?;
+    let identity = Cue::identity()?;
+    let label = Text::parse(b"Start", 32).unwrap();
+    for key in [(one, one, one), (one, one, two), (two, one, one)] {
+        let take = db.insert(Take::identity()?.insert(key)?).unwrap().unwrap();
+        let insert = cues
+            .insert_with_key(&take, &identity, one)?
+            .set(Cue::label()?, &label)?;
+        db.insert(insert).unwrap().unwrap();
+    }
+
+    // Both the organization and take exist, but never in this combination.
+    let missing = (two, one, two);
+    let rename = |key| {
+        cues.update_by_key(key, Cue::number()?, &one)?
+            .set(Cue::label()?, &Text::parse(b"Lights", 32).unwrap())
+    };
+    assert!(db.update(rename(missing)?).unwrap().is_none());
+    assert!(db
+        .delete(cues.delete_by_key(missing, Cue::number()?, &one)?)
+        .unwrap()
+        .is_none());
+    let changed = db.update(rename((one, one, two))?).unwrap().unwrap();
+    let owner = db
+        .optional(Cue::performance()?.select(&changed)?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Take::identity()?.value(&owner)?, (one, one, two));
+
+    let page = PageLimit::new(3).unwrap();
+    let single = PageLimit::new(1).unwrap();
+    let children = Cue::select(single)?.preload(Cue::performance()?, Take::select(single)?);
+    let tree = Take::select(page)?.preload_per_parent(
+        Take::cues()?,
+        children,
+        Cue::number()?,
+        Order::Asc,
+    )?;
+    let rows = db.all(tree).unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row.children.len(), 1);
+        let key = Take::identity()?;
+        assert_eq!(key.value(&row.record)?, key.value(&row.children[0].parent)?);
+    }
+
+    let mut pages = Take::select(page)?.join_per_parent(
+        Take::cues()?,
+        Cue::select(single)?,
+        Cue::number()?,
+        Order::Asc,
+    )?;
+    pages.after((one, one, one), one)?;
+    let groups = db.all(pages).unwrap();
+    assert_eq!(groups.len(), 3);
+    assert!(groups[0].children.is_empty());
+    assert_eq!(groups[1].children[0].label.as_bytes(), b"Lights");
+    assert_eq!(groups[2].children[0].label.as_bytes(), b"Start");
+    println!("Edited the second take and resumed only the first take in the first organization.");
+    Ok(())
+}
+
+// Unlink a recording from its take without changing its organization.
+model! {
+    pub struct Recording("recordings") {
+        pub id: Id, pub org: Id, pub list: Option<Id>, pub take: Option<Id> => "take_no",
+        pub title: Text(32),
+    }
+}
+associations! {
+    pub has_many Take::recordings(org, list, number) => Recording::performance(org, list?, take?);
+}
+
+fn recordings_migration() -> Migration {
+    let recordings = Table::new("recordings")
+        .add("id", Kind::Identity)
+        .add("org", BigInt::new().positive())
+        .column(Column::new("list", BigInt::new().positive()).nullable())
+        .column(Column::new("take_no", BigInt::new().positive()).nullable())
+        .add("title", SqlText::new().printable(32));
+    let name = SqlText::new().printable(32).default_value("Untitled");
+    // MATCH FULL would require clearing the organization too.
+    let complete = "ALTER TABLE public.recordings ADD CONSTRAINT complete_take
+        CHECK ((list IS NULL) = (take_no IS NULL))";
+    Migration::schema(
+        8,
+        "recordings",
+        PostgresSchema,
+        &[
+            Change::AddColumn("takes", Column::new("name", name)),
+            Change::CreateTable(recordings),
+            Change::AddForeignKey(ForeignKey::new(
+                "recording_take",
+                "recordings",
+                "takes",
+                &[("org", "org"), ("list", "list"), ("take_no", "number")],
+            )),
+            Change::Sql(complete),
+        ],
+    )
+    .unwrap()
+}
+
+fn save_recordings<D: Database>(
+    db: &D,
+    key: (Id, Id, Id),
+    current: Option<&WithChildren<Take, Recording>>,
+    name: &str,
+    rows: &[Vec<(&str, &str)>],
+) -> NestedResult<Take, Recording, D::Error>
+where
+    D::Tx: WriteSession,
+{
+    Take::recordings()
+        .unwrap()
+        .nested(key, Recording::id().unwrap(), PageLimit::new(4).unwrap())
+        .unwrap()
+        .allow_unlink()
+        .cast(
+            current,
+            cast!(Take { name }, &[("name", name)] => name),
+            rows,
+            |fields| cast!(Recording { title }, fields => title),
+        )
+        .unwrap()
+        .save(
+            db,
+            |write, name| write.set(Take::name()?, &name),
+            |write, title| write.set(Recording::title()?, &title),
+        )
+}
+
+fn recordings(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let one = Id::new(1).unwrap();
+    let key = (one, one, Id::new(3).unwrap());
+    let first = save_recordings(
+        db,
+        key,
+        None,
+        "Session",
+        &[
+            vec![("title", "Guide")],
+            vec![("title", "Vocal")],
+            vec![("title", "Drums")],
+        ],
+    )
+    .unwrap();
+    let guide = first.children[0].id.get().to_string();
+    let vocal = first.children[1].id.get().to_string();
+    let drums = first.children[2].id.get().to_string();
+    let edited = save_recordings(
+        db,
+        key,
+        Some(&first),
+        "Mix",
+        &[
+            vec![("id", &guide), ("_remove", "unlink")],
+            vec![("id", &vocal), ("title", "Lead")],
+        ],
+    )
+    .unwrap();
+    assert_eq!(edited.children.len(), 1);
+    let page = PageLimit::new(4).unwrap();
+    let mut free = Recording::select(page)?;
+    free.filter(Recording::performance()?.missing()?)?;
+    let detached = db.optional(free).unwrap().unwrap();
+    assert_eq!(detached.org, one);
+    assert!(Recording::performance()?.select(&detached)?.is_none());
+
+    // Move only the last component after preloading. The stale unlink must
+    // roll back the earlier title change and the parent rename.
+    let loaded = db
+        .all(
+            Take::identity()?
+                .select(key)?
+                .preload(Take::recordings()?, Recording::select(page)?),
+        )
+        .unwrap();
+    let [snapshot] = loaded.as_slice() else {
+        panic!("expected exactly one take");
+    };
+    let moved = Recording::update(Recording::id()?, &first.children[2].id)?
+        .set(Recording::take()?, &one)?;
+    db.update(moved).unwrap().unwrap();
+    let stale = save_recordings(
+        db,
+        key,
+        Some(snapshot),
+        "Stale",
+        &[
+            vec![("id", &vocal), ("title", "Discard")],
+            vec![("id", &drums), ("_remove", "unlink")],
+        ],
+    );
+    assert!(matches!(
+        stale,
+        Err(TransactionError::Operation(
+            NestedWriteError::ChildMismatch { index: 1 }
+        ))
+    ));
+    println!(
+        "Unlinked the guide inside its organization. Moving the drums prevented a stale save."
+    );
+    Ok(())
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let playlists = Table::new("playlists")
@@ -695,6 +963,8 @@ fn main() {
     .unwrap();
     install_set_lists(&db, [tables, unique, credits_migration]).unwrap();
     set_lists(&db).unwrap();
+    cues(&db).unwrap();
+    recordings(&db).unwrap();
     albums(&db).unwrap();
     run(&db).unwrap();
 }

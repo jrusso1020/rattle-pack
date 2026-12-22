@@ -640,12 +640,20 @@ impl<M: Model> Update<M> {
         if self.fields.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
+        // Clearing an eight-column link needs nine predicates. Keep every
+        // predicate bound and use static SQL NULL for an oversized clear.
+        let clear = self.fields.len() + self.action.conditions.len() > MAX_BINDINGS
+            && self.fields.iter().all(|(_, value)| value.is_none());
         let mut assignments = Vec::new();
         for (index, (name, _)) in self.fields.iter().enumerate() {
             if Some(*name) == self.action.lock {
                 return Err(BuildError::DuplicateColumn);
             }
-            assignments.push(format!("\"{name}\" = ${}", index + 1));
+            assignments.push(if clear {
+                format!(r#""{name}" = NULL"#)
+            } else {
+                format!(r#""{name}" = ${}"#, index + 1)
+            });
         }
         if let Some(name) = self.action.lock {
             assignments.push(format!("\"{name}\" = \"{name}\" + 1"));
@@ -658,10 +666,19 @@ impl<M: Model> Update<M> {
                     .fields
                     .iter()
                     .enumerate()
-                    .map(|(i, (name, _))| format!(r#""{name}" IS DISTINCT FROM ${}"#, i + 1))
+                    .map(|(i, (name, _))| {
+                        if clear {
+                            format!(r#""{name}" IS NOT NULL"#)
+                        } else {
+                            format!(r#""{name}" IS DISTINCT FROM ${}"#, i + 1)
+                        }
+                    })
                     .collect();
                 assignments.push(update_clock(column, "", comparisons));
             }
+        }
+        if clear {
+            self.fields.clear();
         }
         let sql = format!("UPDATE {} SET {}", self.target(), assignments.join(", "));
         let conditions = std::mem::take(&mut self.action.conditions);

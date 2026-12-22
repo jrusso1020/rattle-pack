@@ -285,22 +285,23 @@ impl<P: Project<A>, R: Entity, K: Match<B::Output>, A, B: Projection<R, Fields>>
             && row
                 .optional(parent.start + parent.keys[0].target)?
                 .is_none();
-        // MATCH FULL permits a wholly absent pair, never a partial one.
-        if empty
-            && !absent
-            && slot.keys.len() == 2
-            && self.clause.parts.iter().all(|p| p.left_nullable)
-        {
-            let left = parent.start + slot.keys[0].source;
-            let right = parent.start + slot.keys[1].source;
-            if row.optional(left)?.is_none() != row.optional(right)?.is_none() {
-                return Err(RowError::Null {
-                    column: if row.optional(left)?.is_none() {
-                        left
+        // Nullable components are absent together, even when a required
+        // prefix (such as a tenant ID) remains on a detached child.
+        if empty && !absent {
+            let mut missing = None;
+            let mut present = false;
+            for (part, key) in self.clause.parts.iter().zip(&slot.keys) {
+                if part.left_nullable {
+                    let column = parent.start + key.source;
+                    if row.optional(column)?.is_none() {
+                        missing = Some(column);
                     } else {
-                        right
-                    },
-                });
+                        present = true;
+                    }
+                }
+            }
+            if let Some(column) = missing.filter(|_| present) {
+                return Err(RowError::Null { column });
             }
         }
         for (part, key) in self.clause.parts.iter().zip(&slot.keys) {

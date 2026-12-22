@@ -33,7 +33,10 @@ pub use crate::declare_model as model;
 #[doc(hidden)]
 pub use enumeration::label_width;
 pub use jsonb::Jsonb;
-pub use key::{CompositeBelongsTo, CompositeHasMany, KeyPair, KeyTriple, RecordKey};
+pub use key::{
+    CompositeBelongsTo, CompositeHasMany, KeyPair, KeyTriple, KeyedBelongsTo, KeyedHasMany,
+    RecordKey,
+};
 pub mod database;
 pub mod migration;
 pub mod schema;
@@ -56,9 +59,10 @@ pub use write::{
 
 pub use association::{
     AssociationKey, BelongsTo, ChildChange, CompositeNested, CompositeNestedChangeset, ForeignKey,
-    HasMany, HasOne, JoinKeys, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough,
-    Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope,
-    NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
+    HasMany, HasOne, JoinKeys, KeyedNested, KeyedNestedChangeset, LinkChanges, LinkSession, Loaded,
+    LoadedParents, LoadedThrough, Nested, NestedCast, NestedChangeset, NestedDraft, NestedError,
+    NestedResult, NestedScope, NestedWrite, NestedWriteError, PreloadError, ReplaceError,
+    ReplaceResult, Through,
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, AtDepth, BatchCursor, BindValue, BuildError, Column,

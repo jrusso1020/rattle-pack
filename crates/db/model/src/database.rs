@@ -6,6 +6,7 @@ pub use callbacks::{CallbackError, CallbackTransaction, TransactionReport};
 mod plan;
 pub use plan::{PlanError, PlanResult, PlanSteps, TransactionPlan};
 
+use super::key::TupleKey;
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
 use super::write::{
     run_batch, run_returning, BulkResult, BulkSession, CheckedWriteResult, Conflict,
@@ -13,10 +14,10 @@ use super::write::{
     WriteResult, WriteSession,
 };
 use super::{
-    Aggregates, AssociationKey, BatchCursor, BelongsTo, CompositeBelongsTo, CompositeHasMany,
-    CursorKey, Dialect, Entity, FetchError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany,
-    HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError,
-    Projection, Query, RawRow, RawRows, ReadQuery, Select, Through,
+    Aggregates, AssociationKey, BatchCursor, BelongsTo, CursorKey, Dialect, Entity, FetchError,
+    Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, KeyedBelongsTo, KeyedHasMany,
+    Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError, Projection, Query,
+    RawRow, RawRows, ReadQuery, Select, Through,
 };
 use std::ops::ControlFlow;
 
@@ -37,7 +38,7 @@ pub trait BatchLoad<S: Model, T: Model, O> {
 }
 
 macro_rules! batch_load {
-    ($relation:ty, $output:ty, $model:ident, $($k:ident : $bound:ident),+) => {
+    ($relation:ty, $output:ty, $model:ident, $($k:ident : $bound:path),+) => {
         impl<S: $model, T: $model, $($k: $bound),+> BatchLoad<S, T, $output> for $relation {
             fn load_batch<E, F>(&self, records: &[S], query: Select<T>, execute: F)
                 -> Result<$output, PreloadError<E>>
@@ -51,8 +52,8 @@ macro_rules! batch_load {
 }
 batch_load!(HasMany<S, T, K>, ChildGroups<T, K::Key>, Model, K: ForeignKey);
 batch_load!(BelongsTo<S, T, K>, LoadedParents<T, K::Link>, Model, K: ForeignKey);
-batch_load!(CompositeHasMany<S, T, A, B>, ChildGroups<T, (A, B::Key)>, Entity, A: AssociationKey, B: ForeignKey);
-batch_load!(CompositeBelongsTo<S, T, A, B>, LoadedParents<T, B::Link>, Entity, A: AssociationKey, B: ForeignKey);
+batch_load!(KeyedHasMany<S, T, K>, ChildGroups<T, K::Value>, Entity, K: TupleKey<S, T>);
+batch_load!(KeyedBelongsTo<S, T, K>, LoadedParents<T, <K::Last as ForeignKey>::Link>, Entity, K: TupleKey<T, S>);
 
 fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
     if rows.len() > 1 {

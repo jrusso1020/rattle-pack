@@ -1,6 +1,6 @@
 //! Page the parent set before expanding each bounded child set.
 use super::super::super::super::{
-    AssociationKey, CastValue, CompositeHasMany, ForeignKey, HasMany,
+    key::TupleKey, AssociationKey, CastValue, ForeignKey, HasMany, KeyedHasMany,
 };
 use super::super::super::{batch::DecodeKey, CursorKey, PageLimit, SingleQuery, WithChildren};
 use super::*;
@@ -31,17 +31,30 @@ impl<R: Model, T: AssociationKey + CastValue> PageParent<R> for T {
     }
 }
 
-impl<R: Model, A: AssociationKey + CastValue, B: AssociationKey + CastValue> PageParent<R>
-    for (A, B)
-{
-    type Foreign = (Column<R, A>, Column<R, B>);
-    fn matches(self, foreign: &Self::Foreign) -> Result<Predicate<R>, BuildError> {
-        foreign.0.eq(&self.0).and(foreign.1.eq(&self.1))
-    }
-    fn read(row: &Row<'_>, indexes: &[usize]) -> Result<Self, RowError> {
-        Ok((component(row, indexes[0])?, component(row, indexes[1])?))
-    }
+macro_rules! page_parent {
+    ($($t:ident $i:tt),+) => {
+        impl<R: Model, A: AssociationKey + CastValue, $($t: AssociationKey + CastValue),+>
+            PageParent<R> for (A, $($t,)+)
+        {
+            type Foreign = (Column<R, A>, $(Column<R, $t>,)+);
+            fn matches(self, foreign: &Self::Foreign) -> Result<Predicate<R>, BuildError> {
+                let scope = foreign.0.eq(&self.0);
+                $(let scope = scope.and(foreign.$i.eq(&self.$i))?;)+
+                Ok(scope)
+            }
+            fn read(row: &Row<'_>, indexes: &[usize]) -> Result<Self, RowError> {
+                Ok((component(row, indexes[0])?, $(component(row, indexes[$i])?,)+))
+            }
+        }
+    };
 }
+page_parent!(B 1);
+page_parent!(B 1, C 2);
+page_parent!(B 1, C 2, D 3);
+page_parent!(B 1, C 2, D 3, E 4);
+page_parent!(B 1, C 2, D 3, E 4, F 5);
+page_parent!(B 1, C 2, D 3, E 4, F 5, G 6);
+page_parent!(B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 impl<L: Model, R: Model, F: ForeignKey> From<HasMany<L, R, F>> for PageLink<L, R, F::Key>
 where
@@ -55,12 +68,12 @@ where
     }
 }
 
-impl<L: Entity, R: Entity, A: AssociationKey + CastValue, B: ForeignKey>
-    From<CompositeHasMany<L, R, A, B>> for PageLink<L, R, (A, B::Key)>
+impl<L: Entity, R: Entity, K: TupleKey<L, R>> From<KeyedHasMany<L, R, K>>
+    for PageLink<L, R, K::Value>
 where
-    B::Key: CastValue,
+    K::Value: PageParent<R, Foreign = K::Foreign>,
 {
-    fn from(relation: CompositeHasMany<L, R, A, B>) -> Self {
+    fn from(relation: KeyedHasMany<L, R, K>) -> Self {
         Self {
             foreign: relation.foreign.columns(),
             keys: relation.into(),
@@ -172,7 +185,7 @@ impl<L: Model> Select<L> {
 
 impl<L: Model, R: Entity, I: PageParent<R>, K: CursorKey<R>> JoinedPage<L, R, I, K> {
     /// Resume only this parent, exclusively. Supply each parent at most once.
-    /// For a composite link, pass both owner values in declaration order.
+    /// For a composite link, pass all owner values in declaration order.
     pub fn after(&mut self, parent: I, last: K::Position) -> Result<&mut Self, BuildError> {
         if self.pages.checkpoints.iter().any(|(id, _)| *id == parent) {
             return Err(BuildError::DuplicateCursor);

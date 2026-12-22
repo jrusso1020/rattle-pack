@@ -1,7 +1,7 @@
 //! PostgreSQL recursive walks over declared self associations.
+use super::super::key::TupleKey;
 use super::super::{
-    fetch_decoded, AssociationKey, BelongsTo, CompositeBelongsTo, CompositeHasMany, ForeignKey,
-    HasMany, HasOne, JoinKeys,
+    fetch_decoded, BelongsTo, ForeignKey, HasMany, HasOne, JoinKeys, KeyedBelongsTo, KeyedHasMany,
 };
 use super::{
     join::{fields, include_key},
@@ -41,19 +41,19 @@ single!(HasMany, false);
 single!(HasOne, false);
 single!(BelongsTo, true);
 
-macro_rules! pair {
+macro_rules! composite {
     ($relation:ident, $inverse:expr) => {
-        impl<M: Entity, A: AssociationKey, F: ForeignKey> Step<M> for $relation<M, M, A, F> {
-            type Root = (A, F::Key);
+        impl<M: Entity, K: TupleKey<M, M>> Step<M> for $relation<M, M, K> {
+            type Root = K::Value;
             const INVERSE: bool = $inverse;
             fn bindings(root: Self::Root) -> Vec<Vec<u8>> {
-                vec![root.0.to_bind_bytes(), root.1.to_bind_bytes()]
+                K::bindings(root)
             }
         }
     };
 }
-pair!(CompositeHasMany, false);
-pair!(CompositeBelongsTo, true);
+composite!(KeyedHasMany, false);
+composite!(KeyedBelongsTo, true);
 
 /// A breadth-first, cycle-safe PostgreSQL read built by [Select::recursive].
 #[must_use]
