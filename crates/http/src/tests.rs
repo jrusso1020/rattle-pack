@@ -51,6 +51,8 @@ fn checks_inclusive_limits_and_sticky_failure() {
     let mut short_body = RequestParser::new(head_len, 0);
     assert!(short_body.push(&wire[..head_len]).unwrap_err() == ParseError::BodyTooLarge);
 
+    assert!(short_body.push(b"").unwrap_err() == ParseError::BodyTooLarge);
+
     let mut zero_head = RequestParser::new(0, 0);
     assert!(zero_head.push(b"").unwrap().0 == 0);
     assert!(zero_head.push(b"G").unwrap_err() == ParseError::HeaderTooLarge);

@@ -40,7 +40,7 @@ fn validate_before_writing_and_filter_before_validation() {
     let log = Logger::new(Level::Warn, Format::Json, "api").with(&ctx);
     let mut out = Vec::new();
     assert!(!log.log(&mut out, Level::Info, 0, "", &ctx).unwrap());
-    for key in ["id", "message", "", "x\n"] {
+    for key in ["id", "message", "", "x\n", "x\r"] {
         assert!(matches!(
             log.log(&mut out, Level::Warn, 0, "", &[Field::Bool(key, true)]),
             Err(Error::InvalidKey)
