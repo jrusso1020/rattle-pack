@@ -1,21 +1,21 @@
 //! One sanitized event per selected HTTP response.
 use pack_http::Status;
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-pub struct AccessLog<'a, W> {
+pub struct AccessLog<W> {
     sink: W,
-    next_id: &'a AtomicU64,
+    next_id: u64,
 }
 
-impl<'a, W: Write> AccessLog<'a, W> {
-    pub fn new(sink: W, next_id: &'a AtomicU64) -> Self {
-        Self { sink, next_id }
+impl<W: Write> AccessLog<W> {
+    pub fn new(sink: W) -> Self {
+        Self { sink, next_id: 1 }
     }
 
     pub fn record(&mut self, start: Instant, method: &[u8], route: &'static str, status: Status) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1);
         let method = match method {
             b"GET" => "GET",
             b"HEAD" => "HEAD",

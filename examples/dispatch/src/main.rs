@@ -168,17 +168,17 @@ fn fail(failure: Failure) -> Response {
     Response::Json(status, format!("{{\"error\":\"{code}\"}}"))
 }
 
-fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    repo: &Postgres<'_>,
+    log: &mut AccessLog<impl Write>,
+) -> std::io::Result<()> {
     let timeout = Duration::from_secs(5);
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let mut parser = RequestParser::new(8192, 1024);
     let mut buf = [0; 4096];
     let mut count = 0;
-    // Keep IDs local to this process across sequential connections.
-    use std::sync::atomic::AtomicU64;
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-    let mut log = AccessLog::new(std::io::stderr(), &NEXT_ID);
     let mut started = None;
     loop {
         let size = match stream.read(&mut buf) {
@@ -280,10 +280,11 @@ fn serve_local() {
     let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
+    let mut log = AccessLog::new(std::io::stderr());
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = serve(stream, &repo);
+                let _ = serve(stream, &repo, &mut log);
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,

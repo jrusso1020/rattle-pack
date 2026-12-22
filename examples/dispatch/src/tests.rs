@@ -267,8 +267,7 @@ fn log_failure_consumes_an_id_and_unknown_method_is_redacted() {
     let steps = [WriteStep::Error(ErrorKind::BrokenPipe)];
     let mut sink = ScriptedWriter::new(&steps);
     use std::time::Instant;
-    let next_id = std::sync::atomic::AtomicU64::new(1);
-    let mut log = AccessLog::new(&mut sink, &next_id);
+    let mut log = AccessLog::new(&mut sink);
     log.record(Instant::now(), b"POST", "/projects", Status::Created);
     log.record(Instant::now(), b"PRIVATE", "unmatched", Status::NotFound);
     let line = std::str::from_utf8(sink.written()).unwrap();
