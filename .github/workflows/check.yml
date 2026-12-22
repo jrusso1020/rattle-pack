@@ -41,12 +41,9 @@ jobs:
           free -h
           df -h /var/tmp
           swap=$(sudo mktemp /var/tmp/rattle-swap.XXXXXXXX)
-          # Some filesystems reject preallocated swap files.
-          if ! (sudo fallocate -l 6G "$swap" && sudo mkswap "$swap" && sudo swapon "$swap"); then
-            sudo dd if=/dev/zero of="$swap" bs=1M count=6144 status=none
-            sudo mkswap "$swap"
-            sudo swapon "$swap"
-          fi
+          sudo dd if=/dev/zero of="$swap" bs=1M count=6144 status=none
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
           free -h
           # Include Docker children and the Bazel server in host measurements.
           (while true; do
