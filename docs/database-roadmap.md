@@ -45,7 +45,7 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 
 ### Writes and validation
 - [x] Typed single-row inserts and scoped updates with bound values, NULL, defaults and model-ordered RETURNING. [Standalone consumer](../crates/db/examples/migrations.rs) and [independent SQL checks](../scripts/test-migrations).
-- [x] Compare-and-increment optimistic locking, stale detection, unique conflict skipping and multi-record rollback. [Notes acceptance](../scripts/test-server.py) and [Dispatch acceptance](../examples/dispatch/acceptance.py).
+- [x] Compare-and-increment optimistic locking, [checked updates and deletes](database.md#checked-writes) for missing records and conflicts, unique conflict skipping and multi-record rollback. [Guard and filter scope tests](../crates/db/src/creation_tests.rs), [Lending deletes](../crates/db/examples/lending.rs), [Notes acceptance](../scripts/test-server.py) and [Dispatch acceptance](../examples/dispatch/acceptance.py).
 - [x] Explicit writable fields, required values, optional inputs and ordered casting errors. [Dispatch forms](../examples/dispatch/src/input.rs), [Notes body](../examples/notes/src/model.rs) and [casting tests](../crates/db/src/model_tests.rs).
 - [x] Dirty tracking with no-op edits, reverted changes and nullable fields. [Tracked book edit](../crates/db/examples/migrations.rs) and [snapshot tests](../crates/db/src/write_tests.rs).
 - [x] Named text formats, inclusive integer ranges and text membership with translation keys and safe interpolation data. [Loan form](../crates/db/examples/models.rs), [Dispatch rules](../examples/dispatch/src/store.rs) and [boundary tests](../crates/db/src/model_tests.rs).

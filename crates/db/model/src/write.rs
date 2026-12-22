@@ -85,6 +85,7 @@ struct Source {
 pub struct Existing {
     conditions: Vec<(Name, Vec<u8>)>,
     lock: Option<Name>,
+    guards: Vec<Name>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -136,6 +137,17 @@ impl<M: Model> Delete<M> {
         value: &T,
     ) -> Result<Self, BuildError> {
         self.scope = self.scope.filter(column, value)?;
+        Ok(self)
+    }
+
+    /// Require an expected state for deletion. A checked miss tests visibility
+    /// without this condition. Use filter for ownership and visibility.
+    pub fn guard<T: BindValue>(
+        mut self,
+        column: Column<M, T>,
+        value: &T,
+    ) -> Result<Self, BuildError> {
+        self.scope = self.scope.guard(column, value)?;
         Ok(self)
     }
 
@@ -297,6 +309,23 @@ impl<E> From<BuildError> for WriteError<E> {
         Self::Build(error)
     }
 }
+
+/// Result of a checked update or deletion. A guarded miss is classified by a
+/// separate existence check and describes visibility at the time of that read.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum WriteOutcome<M> {
+    /// The statement returned the updated or deleted row.
+    Applied(M),
+    /// No record was visible within the key and all ordinary filters.
+    Missing,
+    /// No row was written, but the scope still contains a visible record.
+    Conflict,
+}
+
+/// A checked write in its own transaction.
+pub type CheckedWriteResult<M, E> =
+    Result<WriteOutcome<M>, super::database::TransactionError<WriteError<E>, E>>;
 
 /// Result of a single automatically wrapped transaction.
 pub type WriteResult<M, E> = Result<Option<M>, super::database::TransactionError<WriteError<E>, E>>;
@@ -544,6 +573,7 @@ impl<M: Model> Update<M> {
             action: Existing {
                 conditions: Vec::new(),
                 lock: None,
+                guards: Vec::new(),
             },
         }
         .filter(key, value)
@@ -571,6 +601,15 @@ impl<M: Model> Update<M> {
             .conditions
             .push((column.name, value.to_bind_bytes()));
         Ok(self)
+    }
+
+    /// Require an expected state for the update. A checked miss tests visibility
+    /// without this condition. Use filter for ownership and visibility.
+    pub fn guard<T: BindValue>(self, column: Column<M, T>, value: &T) -> Result<Self, BuildError> {
+        let name = column.name;
+        let mut change = self.filter(column, value)?;
+        change.action.guards.push(name);
+        Ok(change)
     }
 
     /// Compare a positive version and increment it in the same statement.
@@ -652,6 +691,29 @@ pub trait WriteSession: Session {
         delete: Delete<M>,
     ) -> Result<Option<M>, WriteError<Self::Error>> {
         run(self, delete.statement())
+    }
+
+    /// Like delete, classifying a miss using the same rules as [Self::update_checked].
+    fn delete_checked<M: Model>(
+        &mut self,
+        delete: Delete<M>,
+    ) -> Result<WriteOutcome<M>, WriteError<Self::Error>> {
+        let scope = delete.scope.miss_scope()?;
+        let row = self.delete(delete)?;
+        lookup::outcome(self, row, scope)
+    }
+
+    /// Return the updated record or distinguish a conflict from a missing row.
+    /// Only a miss with a guard or optimistic lock issues SELECT EXISTS. The
+    /// read retains every ordinary filter and runs on this same transaction.
+    /// Return an error from the callback if a miss must roll back earlier writes.
+    fn update_checked<M: Model>(
+        &mut self,
+        update: Update<M>,
+    ) -> Result<WriteOutcome<M>, WriteError<Self::Error>> {
+        let scope = update.miss_scope()?;
+        let row = self.update(update)?;
+        lookup::outcome(self, row, scope)
     }
 
     /// Read by unique key first. If absent, try insertion and resolve a racing winner.

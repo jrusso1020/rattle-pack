@@ -1,12 +1,12 @@
-//! Resolve a unique insert without replacing a concurrent winner.
+//! Scoped reads derived from typed writes.
 use super::super::{database::TransactionError, PageLimit, Select};
 use super::super::{
     schema::{IndexKey, IndexPredicate},
     Text,
 };
 use super::{
-    run, BindValue, BuildError, Column, Conflict, Insert, Model, Table, WriteError, WriteSession,
-    WriteStatement,
+    run, BindValue, BuildError, Column, Conflict, Insert, Model, Table, Update, WriteError,
+    WriteOutcome, WriteSession, WriteStatement,
 };
 
 /// A stored record and whether this call inserted it.
@@ -31,13 +31,51 @@ pub(crate) struct Lookup<M: Model> {
     statement: WriteStatement,
 }
 
-// Reuse the bytes encoded by Insert::set. No caller-supplied SQL or
+// Reuse the bytes encoded by the write builder. No caller-supplied SQL or
 // independently constructed search conditions can widen a lookup.
 struct Key<'a>(&'a [u8]);
 impl BindValue for Key<'_> {
     fn to_bind_bytes(&self) -> Vec<u8> {
         self.0.to_vec()
     }
+}
+
+impl<M: Model> Update<M> {
+    // The initial equality is mandatory. Only explicitly marked conditions
+    // may be omitted, even when further ownership filters follow a guard.
+    pub(super) fn miss_scope(&self) -> Result<Option<Select<M>>, BuildError> {
+        let action = &self.action;
+        if action.lock.is_none() && action.guards.is_empty() {
+            return Ok(None);
+        }
+        let table = &self.table;
+        let mut query = Select::new(
+            Table::new(table.schema, table.name, table.columns)?,
+            PageLimit::new(1).unwrap(),
+        );
+        for (name, bytes) in &action.conditions {
+            if Some(*name) != action.lock && !action.guards.contains(name) {
+                query.eq(&Column::new(name)?, &Key(bytes))?;
+            }
+        }
+        Ok(Some(query))
+    }
+}
+
+pub(super) fn outcome<M: Model, S: WriteSession>(
+    tx: &mut S,
+    row: Option<M>,
+    scope: Option<Select<M>>,
+) -> Result<WriteOutcome<M>, WriteError<S::Error>> {
+    if let Some(row) = row {
+        return Ok(WriteOutcome::Applied(row));
+    }
+    if let Some(query) = scope {
+        if tx.exists(query).map_err(WriteError::Lookup)? {
+            return Ok(WriteOutcome::Conflict);
+        }
+    }
+    Ok(WriteOutcome::Missing)
 }
 
 impl<M: Model> Lookup<M> {
