@@ -24,8 +24,9 @@ esac
 
 if [[ $scope != consumers ]]; then
   "$bazel" test "${flags[@]}" --test_output=errors //crates/check:check_test //crates/frame:frame_test //crates/log:log_test //crates/iotest:iotest_test //crates/http:http_test //crates/http_server:http_server_test //crates/db/pg_wire:pg_wire_test //crates/db/model:model_test //crates/db:db_test //examples/dispatch:dispatch_test
-  "$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //examples/http-server:quickstart
+  "$bazel" build "${flags[@]}" //examples/notes:notes //examples/dispatch:dispatch //crates/http_server:server_loopback //crates/http_server:server_concurrent //examples/http-server:quickstart
   python3 scripts/test-http-serving.py bazel-bin/crates/http_server/server_loopback
+  python3 scripts/test-http-concurrent.py bazel-bin/crates/http_server/server_concurrent
   python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
   "$bazel" run "${flags[@]}" //examples/stream-lab:demo
   "$bazel" run "${flags[@]}" //contracts:accounting

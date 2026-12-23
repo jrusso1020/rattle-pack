@@ -18,3 +18,11 @@ rattle_binary(
     crate_edition = "2021",
     deps = [":pack_http_server", "//crates/http:pack_http", "@rattle//library/std"],
 )
+
+rattle_binary(
+    name = "server_concurrent",
+    root = "examples/server_concurrent.rs",
+    srcs = ["examples/server_concurrent.rs"],
+    crate_edition = "2021",
+    deps = [":pack_http_server", "//crates/http:pack_http", "@rattle//library/std"],
+)
