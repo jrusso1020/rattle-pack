@@ -12,6 +12,7 @@ members = [
     "crates/iotest",
     "examples/dispatch",
     "examples/http-server",
+    "examples/stock-service",
     "examples/notes",
     "examples/stream-lab",
 ]

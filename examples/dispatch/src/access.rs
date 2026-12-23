@@ -54,6 +54,7 @@ impl<W: Write> AccessLog<W> {
             Status::ExpectationFailed => 417,
             Status::RequestHeaderFieldsTooLarge => 431,
             Status::InternalServerError => 500,
+            Status::ServiceUnavailable => 503,
         };
         let duration = start.elapsed().as_micros() as u64;
         let time = self.origin.elapsed().as_micros() as u64;

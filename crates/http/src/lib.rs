@@ -62,6 +62,7 @@ pub enum Status {
     ExpectationFailed,
     RequestHeaderFieldsTooLarge,
     InternalServerError,
+    ServiceUnavailable,
 }
 
 impl Status {
@@ -80,6 +81,7 @@ impl Status {
             Self::PayloadTooLarge => b"413 Content Too Large",
             Self::ExpectationFailed => b"417 Expectation Failed",
             Self::RequestHeaderFieldsTooLarge => b"431 Request Header Fields Too Large",
+            Self::ServiceUnavailable => b"503 Service Unavailable",
             Self::InternalServerError => b"500 Internal Server Error",
         }
     }

@@ -126,6 +126,12 @@ case "$mode" in
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/dispatch" >/dev/null
     exit 0
     ;;
+  stock-service)
+    [[ $# == 2 ]] || { echo 'Usage: scripts/rattle stock-service OUTPUT' >&2; exit 2; }
+    scripts/stage "$work/stock_service" examples/stock-service/src/main.rs http http_server db log
+    rattle-run --proved --threads 3 --build-only -o "$2" "$work/stock_service" >/dev/null
+    exit 0
+    ;;
   quickstart)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle quickstart OUTPUT' >&2; exit 2; }
     scripts/stage "$work/quickstart" examples/http-server/src/main.rs http http_server db log
@@ -145,7 +151,7 @@ case "$mode" in
     exit 0
     ;;
   demo|contract) ;;
-  *) echo "Usage: $0 [all|demo|examples|contract|server OUTPUT|serving OUTPUT|quickstart OUTPUT|dispatch OUTPUT]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [all|demo|examples|contract|server OUTPUT|serving OUTPUT|quickstart OUTPUT|dispatch OUTPUT|stock-service OUTPUT]" >&2; exit 2 ;;
 esac
 # Split the slow linked model examples on CI only.
 if [[ $mode == all || $mode == examples || $mode == ci-models ]]; then
