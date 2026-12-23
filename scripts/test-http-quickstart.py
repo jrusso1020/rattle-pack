@@ -5,6 +5,7 @@ import argparse
 import runpy
 import socket
 import http.client
+import json
 
 helpers = runpy.run_path(str(Path(__file__).with_name("test-http-serving.py")))
 request, response = helpers["request"], helpers["response"]
@@ -74,6 +75,67 @@ def check_inputs(binary):
         output, error = process.communicate(timeout=5)
         assert process.returncode == 0, (output, error)
     print("Input acceptance passed: decoded queries, typed existing JSON, media/syntax/schema/body-cap errors and valid input.")
+
+
+def check_service(binary):
+    with service(binary, "concurrent") as (process, address):
+        client = http.client.HTTPConnection(*address, timeout=3)
+        ids = []
+        for method, path, body, fields, expected in [
+            ("GET", "/health", None, {"X-Request-Id":"synthetic-client"}, b'{"ok":true}'),
+            ("POST", "/count", b'{"count":7}', {"Content-Type":"application/json"}, b'{"count":7}'),
+            ("GET", "/search?q=one+two&q=", None, {}, b"one two|"),
+            ("POST", "/stop", None, {}, b"stopping"),
+        ]:
+            client.request(method, path, body, fields)
+            result = client.getresponse()
+            assert result.status == 200
+            ids.append(int(result.getheader("X-Request-Id")))
+            assert result.read() == expected
+        client.close()
+        output, error = process.communicate(timeout=5)
+        assert process.returncode == 0, error
+        records = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+        assert sorted(record["request_id"] for record in records) == sorted(ids)
+        assert len(set(ids)) == 4 and all(not record["failed"] for record in records)
+        assert "Logs dropped=0" in output
+        assert "synthetic-client" not in output + error
+    with service(binary, "concurrent") as (process, address):
+        with connect(address) as (_, reader):
+            assert reader.read(1) == b"", "two-second request deadline did not close idle client"
+        client = http.client.HTTPConnection(*address, timeout=3)
+        client.request("GET", "/health")
+        result = client.getresponse()
+        assert result.status == 200
+        result.read()
+        client.request("POST", "/stop")
+        result = client.getresponse()
+        assert result.status == 200
+        result.read()
+        client.close()
+        output, error = process.communicate(timeout=5)
+        assert process.returncode == 0, error
+        assert "connections=2 requests=2 io_failures=1" in output, output
+    with service(binary, "concurrent") as (process, address):
+        ids = []
+        for _ in range(16):
+            client = http.client.HTTPConnection(*address, timeout=3)
+            for _ in range(16):
+                client.request("GET", "/health")
+                result = client.getresponse()
+                assert result.status == 200
+                ids.append(int(result.getheader("X-Request-Id")))
+                result.read()
+            client.close()
+        output, error = process.communicate(timeout=5)
+        assert process.returncode == 0, error
+        lines = [line for line in output.splitlines() if line.startswith("{")]
+        dropped = int(next(line.split("=")[1] for line in output.splitlines() if line.startswith("Logs dropped=")))
+        assert dropped > 0 and len(lines) + dropped == 256
+        assert sum(len(line.encode()) + 1 for line in lines) <= 8192
+        assert sorted(ids) == list(range(1, 257))
+        assert "ConnectionBudget connections=16 requests=256 io_failures=0" in output
+    print("Service acceptance passed: concurrent typed API, server-generated log/header correlation, bounded logs and elapsed request deadline.")
 
 
 def check(binary, mounted=False):
@@ -147,3 +209,4 @@ if __name__ == "__main__":
     check(args.binary, mounted=args.mounted)
     check_headers(args.binary)
     check_inputs(args.binary)
+    check_service(args.binary)

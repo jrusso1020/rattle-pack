@@ -125,3 +125,34 @@ the local upstream tool checkout's `_LARGE_THEOREM_THREADS` from 4 to 1; no Pack
 source, proof obligation, CI configuration or check is removed. This scheduling-only
 workaround must be reported with any resulting local evidence. Normal pinned hosted
 CI is still required before merge. No publication retry was made.
+
+
+## Local service checkpoint
+
+The parent imported exact header commit 7b7dfa4 through the normal authorized GitHub
+workflow as PR #42. Hosted CI/merge remains with that workflow; this cloud credential
+has not retried its denied push. Input is frozen at 177e991. Its final compatibility
+and native HTTP/server tests passed, and explicitly unproved native socket acceptance
+passed. Both four-thread and one-thread attempts at the unchanged model test theorem
+hit the 16 GiB cloud cap and were terminated. The upstream scheduling override was
+restored. No native proof-enabled complete JSON consumer success is claimed.
+
+Concurrency is frozen at c30a639 and passed full compatibility, proof-enabled native
+build, separate public-library native consumer and independent-client runtime drain
+acceptance. See http-concurrency.md. The complete quickstart combines those APIs,
+two-second deadlines and bounded structured request correlation. Its fresh Cargo
+consumer and explicitly unproved native consumer are checked separately from proofs.
+Normal proof-enabled native BUILD files and all hosted gates remain intact.
+
+
+Complete local quickstart evidence: final `scripts/check` passed (538 tests including
+doctests plus all existing gates and the concurrent harness). A newly created Cargo
+consumer built using only public path dependencies and passed the full mounted/header/
+input/service harness. The exact guide source also passed both a staged explicitly
+unproved native build and a separate public-library native consumer with local-only
+`proved=False`; socket acceptance includes log overflow with 256 successful dispatches
+and an 8192-byte log cap, generated header/log ID correlation, and the elapsed idle
+deadline followed by continued service. Normal repository BUILD files retain their
+proof-enabled default. These runtime builds do not resolve the native model theorem
+resource blocker. No build was run on James's Mac by this session, no DB source was
+changed, and no publication write was retried. All layered artifacts retain exact bases.
