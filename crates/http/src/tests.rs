@@ -316,3 +316,133 @@ fn application_response_headers_are_bounded_and_cannot_inject_or_frame() {
     assert!(encoded.ends_with(b"Set-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n"));
     assert!(!encoded.ends_with(b"abc"));
 }
+
+fn response_at_splits(wire: &[u8], head: bool, expected: &[u8]) {
+    use super::{ResponseLimits, ResponseParser};
+    for split in 0..=wire.len() {
+        let mut parser = ResponseParser::new(
+            ResponseLimits {
+                max_head: 512,
+                max_body: 32,
+                max_framing: 128,
+            },
+            head,
+        );
+        let mut complete = None;
+        for part in [&wire[..split], &wire[split..]] {
+            if part.is_empty() {
+                continue;
+            }
+            let (used, value) = parser.push(part).unwrap();
+            assert_eq!(used, part.len());
+            if value.is_some() {
+                complete = value;
+            }
+        }
+        let response = complete.unwrap_or_else(|| parser.finish().unwrap());
+        assert_eq!(response.body, expected);
+        assert_eq!(format!("{:?}", response), "Response(..)");
+    }
+}
+#[test]
+fn outbound_response_partitions_and_framing() {
+    response_at_splits(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-A: one\r\nx-a: two\r\n\r\nabc",
+        false,
+        b"abc",
+    );
+    response_at_splits(b"HTTP/1.0 404 Missing\r\n\r\nabc", false, b"abc");
+    response_at_splits(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\nX-End: yes\r\n\r\n", false, b"abc");
+    response_at_splits(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n", true, b"");
+    response_at_splits(b"HTTP/1.1 204 Empty\r\n\r\n", false, b"");
+    response_at_splits(
+        b"HTTP/1.1 304 Same\r\nContent-Length: 999\r\n\r\n",
+        false,
+        b"",
+    );
+}
+#[test]
+fn outbound_response_rejects_ambiguity_truncation_and_limits() {
+    use super::{ResponseError, ResponseLimits, ResponseParser};
+    let limits = ResponseLimits {
+        max_head: 128,
+        max_body: 3,
+        max_framing: 32,
+    };
+    for wire in [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n".as_slice(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 101 Upgrade\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 9\r\n\r\n",
+    ] {
+        let mut parser = ResponseParser::new(limits, false);
+        let error = parser.push(wire).unwrap_err();
+        assert_eq!(parser.push(b"ignored").unwrap_err(), error);
+    }
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n";
+    let mut parser = ResponseParser::new(
+        ResponseLimits {
+            max_head: head.len(),
+            ..limits
+        },
+        false,
+    );
+    assert_eq!(
+        parser
+            .push(&[head.as_slice(), b"abcNEXT"].concat())
+            .unwrap()
+            .0,
+        head.len() + 3
+    );
+    assert_eq!(
+        ResponseParser::new(
+            ResponseLimits {
+                max_head: head.len() - 1,
+                ..limits
+            },
+            false
+        )
+        .push(head)
+        .unwrap_err(),
+        ResponseError::HeadTooLarge
+    );
+    assert_eq!(
+        ResponseParser::new(limits, false)
+            .push(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+            .unwrap_err(),
+        ResponseError::BodyTooLarge
+    );
+    for wire in [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na".as_slice(),
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\na",
+        b"HTTP/1.1 200 OK\r\n",
+    ] {
+        let mut parser = ResponseParser::new(limits, false);
+        parser.push(wire).unwrap();
+        assert_eq!(parser.finish().unwrap_err(), ResponseError::UnexpectedEof);
+    }
+    let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+    assert!(ResponseParser::new(
+        ResponseLimits {
+            max_framing: 5,
+            ..limits
+        },
+        false
+    )
+    .push(wire)
+    .is_ok());
+    assert_eq!(
+        ResponseParser::new(
+            ResponseLimits {
+                max_framing: 4,
+                ..limits
+            },
+            false
+        )
+        .push(wire)
+        .unwrap_err(),
+        ResponseError::FramingTooLarge
+    );
+}

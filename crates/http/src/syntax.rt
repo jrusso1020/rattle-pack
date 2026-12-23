@@ -106,7 +106,7 @@ fn update_fields<'a>(mut state: HeaderState<'a>, line: &'a [u8]) -> Result<Heade
 }
 
 #[total]
-fn take_line(input: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
+pub(super) fn take_line(input: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
     ensures { specs.line_value result ≡ specs.decoded_line input.now }
     ensures shorter { elim result [ Ok parts ↦ length parts.1.now < length input.now | Err _ ↦ ⊤ ] }
 {
@@ -135,7 +135,7 @@ fn ascii_eq(mut left: &[u8], mut right: &[u8]) -> bool
 }
 
 #[total]
-fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
+pub(super) fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
     ensures { specs.line_value result ≡ specs.decoded_field line.now }
 {
     let (name, value) = split_once(line, b':').ok_or(ParseError::BadRequest)?;
@@ -146,7 +146,7 @@ fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError>
 }
 
 #[total]
-fn valid_field_value(mut input: &[u8]) -> bool
+pub(super) fn valid_field_value(mut input: &[u8]) -> bool
     ensures { result ≡ specs.field_bytes input.now }
 {
     while let Some((&byte, rest)) = input.split_first() {
@@ -202,7 +202,7 @@ fn close_token(token: &[u8], close: bool) -> Result<bool, ParseError>
 }
 
 #[total]
-fn connection_closes(mut value: &[u8], mut close: bool) -> Result<bool, ParseError>
+pub(super) fn connection_closes(mut value: &[u8], mut close: bool) -> Result<bool, ParseError>
     ensures { result ≡ specs.connection (length value.now) value.now close }
 {
     // Each continuing step consumes at least one comma.

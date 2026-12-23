@@ -15,9 +15,9 @@ for package in workspace["packages"]:
         expected = {root / "model", root / "pg_wire"}
         if len(deps) != 2 or {Path(dep.get("path", "")) for dep in deps} != expected:
             sys.exit("pack_db must depend only on its local model and wire crates")
-    elif root == crates / "http_server":
+    elif root in (crates / "http_server", crates / "http_client"):
         if len(deps) != 1 or deps[0]["name"] != "pack_http" or deps[0].get("path") != str(crates / "http"):
-            sys.exit("pack_http_server must depend only on the local pack_http")
+            sys.exit("HTTP companions must depend only on the local pack_http")
     elif crates in root.parents and deps:
         sys.exit(package["name"] + " must build with only the standard library")
     elif root.name in ("notes", "dispatch"):
@@ -66,3 +66,5 @@ echo 'Database guides built with only pack_db. Offline schema preview passed.'
 
 cargo build --quiet --locked --offline -p pack_http_server --example server_concurrent
 python3 scripts/test-http-concurrent.py "${CARGO_TARGET_DIR:-target}/debug/examples/server_concurrent"
+
+scripts/http-client

@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test", "rattle_binary")
+rattle_library(name = "pack_http_client", crate_edition = "2021", deps = ["//crates/http:pack_http", "@rattle//library/std"])
+rattle_test(name = "http_client_test", crate = ":pack_http_client")
+rattle_binary(name = "local_upstream", root = "examples/local_upstream.rs", srcs = ["examples/local_upstream.rs"], crate_edition = "2021", deps = [":pack_http_client", "//crates/http:pack_http", "@rattle//library/std"])
