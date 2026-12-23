@@ -36,6 +36,13 @@ case "$mode" in
       exit 2
     fi ;;
 esac
+# Reject unsupported database versions before starting a native build.
+case "$mode" in
+  lab|ci-core|ci-models|ci-typed_query|ci-associations|ci-proofs|ci-server|ci-transaction) ;;
+  *)
+    image=$(scripts/postgres-image)
+    echo "Using ${image%@*} for the disposable database." ;;
+esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
   tools=$(cd "$RATTLE_TOOLS" && pwd)

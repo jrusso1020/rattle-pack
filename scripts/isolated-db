@@ -1,4 +1,5 @@
 # Shared, sourced by scripts/notes and scripts/dispatch from the workspace root.
+postgres=$(scripts/postgres-image)
 tmp=$(mktemp -d)
 client= db= app= sample=
 cleanup() {
@@ -13,7 +14,6 @@ trap 'exit 130' INT TERM
 start_database() {
   # No container publishes a port. The database is never on the host network.
   python=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
-  postgres=postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
   base=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
   isolate=(--platform linux/amd64 --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
   client=$(docker run -d "${isolate[@]}" --network none "$python" sleep 900)
