@@ -64,7 +64,10 @@ notes_binary="$tmp/notes"
   docker exec "$client" /tmp/migrator --schema-snapshot | cmp - examples/notes/schema.jsonl
   echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install and index rollback.'
   if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
-    docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
+    # The container runs as a different user. Leave the caller's binary untouched.
+    cp "$PACK_TRANSACTION_EXAMPLE" "$tmp/transaction"
+    chmod 755 "$tmp/transaction"
+    docker cp "$tmp/transaction" "$client:/tmp/transaction"
     docker exec "$client" /tmp/transaction
     [[ $(sql -Atc 'SELECT count(*) FROM public.notes') == 3 ]]
     [[ $(sql -Atc 'SELECT count(*) FROM public.note_revisions') == 3 ]]
