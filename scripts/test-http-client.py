@@ -28,7 +28,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         with lock:
             counts[self.path] += 1
             requests.append((self.command, self.path, self.headers, body))
-        assert self.headers["Host"] == "upstream.test"
+        assert self.headers["Host"] == f"upstream.test:{self.server.server_port}"
         assert self.headers["Connection"] == "close"
         assert self.headers["Accept-Encoding"] == "identity"
         self.close_connection = True

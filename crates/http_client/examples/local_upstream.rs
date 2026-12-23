@@ -1,7 +1,7 @@
 //! Run through scripts/http-client; only explicit loopback mock addresses are used.
 use pack_http_client::{
-    Client, ContentType, Endpoint, Kind, Limits, Method, Phase, ResponseError, ResponseLimits,
-    Scheme,
+    Client, ContentType, Endpoint, Kind, Limits, Method, Phase, ResolvedHost, ResponseError,
+    ResponseLimits, Scheme,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -12,7 +12,16 @@ fn main() {
         .parse::<u16>()
         .unwrap();
     let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let endpoint = Endpoint::new(Scheme::Http, address, b"upstream.test").unwrap();
+    let resolved = ResolvedHost::new(
+        b"upstream.test",
+        &["127.0.0.2".parse().unwrap(), address.ip()],
+    )
+    .unwrap();
+    let endpoint = resolved.endpoint(Scheme::Http, port, 1).unwrap();
+    assert_eq!(
+        resolved.endpoint(Scheme::Https, port, 0).unwrap_err().kind,
+        Kind::UnsupportedTls
+    );
     assert_eq!(
         Endpoint::new(Scheme::Https, address, b"upstream.test")
             .unwrap_err()
@@ -27,6 +36,14 @@ fn main() {
         ..Limits::default()
     };
     let client = Client::new(limits).unwrap();
+    // The IPv4 mock listens only on 127.0.0.1. Selecting the first address must
+    // fail, even though the second snapshot address is live; there is no fallback.
+    let unavailable = resolved.endpoint(Scheme::Http, port, 0).unwrap();
+    let failure = client
+        .send(&unavailable, &client.get(b"/fixed").unwrap())
+        .unwrap_err();
+    assert_eq!(failure.phase, Phase::Connect);
+    assert!(!failure.request_may_have_been_sent);
     let refused = std::env::args()
         .nth(2)
         .expect("refused port")
