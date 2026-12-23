@@ -47,12 +47,12 @@ When updating library consumers, check these source changes.
 
 | Environment | Evidence | Scope |
 | --- | --- | --- |
-| PostgreSQL 16 | [Pinned disposable database](../scripts/isolated-db), [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch) | Project target. Run `scripts/showcase notes` and `scripts/showcase dispatch` for native Rattle checks with SQL and HTTP clients. |
+| PostgreSQL 16.16 and 17.12 | Native Rattle binaries on [pinned images](../scripts/postgres-image) | The nine database examples covered concurrent migration installs, schema changes, typed fields, constraints, nested writes, lending, bulk operations, upserts, isolation and locks. [Notes](../scripts/notes) and [Dispatch](../scripts/dispatch) checked upgrades, structure restore, HTTP writes, conflicts and rollback. The [stock service](../examples/stock-service) checked concurrent writes and recovery after a database restart. |
 | PostgreSQL 16.4 and 17.6 | Local release-mode Cargo builds of Notes and Dispatch with isolated loopback ports | Fresh and repeat installs, upgrade from populated version 1 to 5, reversal and reapplication of version 5, snapshot comparison, HTTP writes and reuse of the same session after a failed history insert. |
 | PostgreSQL 16.4 and 17.6 | [Structure export and restore](database.md#restoring-a-postgresql-structure) with matching versions of `pg_dump` and `psql` | Restored Notes at version 4 and Dispatch at version 3 into separate empty clusters, upgraded to version 5 and wrote as the service role. Rejected a missing role, a nonempty target and an extension version mismatch. |
 | PostgreSQL 16.4 and 17.6 | [Database examples](../crates/db/examples) built with Cargo in release mode, with independent SQL checks | Concurrent migrations, transaction callbacks, constraints, fields, lending, nested writes, isolation, locks and cancellation, upserts and bulk operations. |
 | PostgreSQL 16.4 and 17.6 | [Unix proxy test](../scripts/test-mtls) with Cargo and stunnel 5.82 | Certificate checks, pooled inserts, cancellation and rollback. |
 
-PostgreSQL 16 is the native Rattle target. The local PostgreSQL 17 checks used Cargo. Native Rattle verification on 17 remains open. Compare snapshots using the same server version and settings as the database you target.
+Run `scripts/showcase ci` for the default PostgreSQL 16 showcase. For PostgreSQL 17, use `PACK_POSTGRES_VERSION=17 scripts/showcase ci`. To check one behavior, replace `ci` with an example such as `locks` or `notes`. The [stock service](../examples/stock-service/README.md) runs separately. Compare snapshots using the same server version and settings as the database you target.
 
 SQLite and MySQL have no working adapters. The SQLite placeholder renderer exercises the [driver contract](database.md#adding-a-driver) with a test double. See the [database checklist](database-roadmap.md) for remaining work.
