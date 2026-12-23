@@ -104,7 +104,7 @@ fn update_fields<'a>(
     Ok(state)
 }
 
-fn take_line(input: &[u8]) -> Result<(&[u8], &[u8]), ParseError> {
+pub(super) fn take_line(input: &[u8]) -> Result<(&[u8], &[u8]), ParseError> {
     let (before_lf, rest) = split_once(input, b'\n').ok_or(ParseError::BadRequest)?;
     if before_lf.is_empty() || before_lf[before_lf.len() - 1] != b'\r' {
         return Err(ParseError::BadRequest);
@@ -126,7 +126,7 @@ fn ascii_eq(mut left: &[u8], mut right: &[u8]) -> bool {
     right.is_empty()
 }
 
-fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError> {
+pub(super) fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError> {
     let (name, value) = split_once(line, b':').ok_or(ParseError::BadRequest)?;
     if !is_token(name) || !valid_field_value(value) {
         return Err(ParseError::BadRequest);
@@ -134,7 +134,7 @@ fn field(line: &[u8]) -> Result<(&[u8], &[u8]), ParseError> {
     Ok((name, trim_ows(value)))
 }
 
-fn valid_field_value(mut input: &[u8]) -> bool {
+pub(super) fn valid_field_value(mut input: &[u8]) -> bool {
     while let Some((&byte, rest)) = input.split_first() {
         if byte != b'\t' && byte != b' ' && !byte.is_ascii_graphic() {
             return false;
@@ -175,7 +175,7 @@ fn close_token(token: &[u8], close: bool) -> Result<bool, ParseError> {
     Ok(close || ascii_eq(trimmed, b"close"))
 }
 
-fn connection_closes(mut value: &[u8], mut close: bool) -> Result<bool, ParseError> {
+pub(super) fn connection_closes(mut value: &[u8], mut close: bool) -> Result<bool, ParseError> {
     // Each continuing step consumes at least one comma.
     let mut fuel = value.len();
     while fuel > 0 {

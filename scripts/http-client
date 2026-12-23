@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then
+  cargo build --locked --offline -p pack_http_client --example local_upstream
+  binary="${CARGO_TARGET_DIR:-target}/debug/examples/local_upstream"
+elif (( $# == 1 )) && [[ -f $1 ]]; then
+  binary=$1
+else
+  echo 'Usage: scripts/http-client [client-example-executable]' >&2; exit 2
+fi
+python3 scripts/test-http-client.py "$binary"

@@ -80,3 +80,22 @@ are rejected. Framing, hop-by-hop, Host and encoder-owned fields are reserved,
 case-insensitively. Repeated permitted fields retain order. Validation fails before
 encoding. Existing serializers remain byte-compatible. These serialization checks
 are runtime evidence, separate from the grammar contract's retained-field model.
+
+## Outbound wire components
+
+`encode_request_head` validates the existing origin-request grammar/Host and bounded
+application fields, then emits a fixed-length close/identity request head. It does
+not copy the body; the caller writes those representation bytes once. The outbound
+client adds transport limits and policy in [pack_http_client](../http_client).
+
+`ResponseParser` incrementally decodes one bounded HTTP/1.0 or HTTP/1.1 response using
+the existing verified head scanner, line/field grammar and decimal length helper.
+It supports fixed-length, EOF-delimited and basic chunked bodies, preserving repeated
+headers and separate bounded trailers. HEAD/204/304 and informational heads have no
+body. Head, body and framing metadata have separate inclusive caps. Duplicate lengths,
+CL/TE ambiguity, malformed chunks, unsupported codings/upgrades and forbidden trailers
+are errors; failures are sticky. Chunk extensions and non-ASCII fields are outside
+the subset. `finish` completes only close-delimited bodies; other incomplete states
+report UnexpectedEof. A delivered parser cannot be reused. See the client guide for
+exact limits/error policy. This new response grammar has runtime split/bounds evidence;
+it is not covered by the existing request grammar's functional postcondition.

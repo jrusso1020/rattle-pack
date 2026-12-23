@@ -15,6 +15,11 @@ Each leaf package calls functions with AnTT postconditions in its own Rattle mod
 | [pack_model](../crates/db/model/src/verified.rt) | Canonical positive decimal IDs up to the signed 64-bit maximum, exact text classification and accepted bytes, column access with missing and null results, page limits, row counts, identifiers, placeholder encoding, binding capacity, key lookup and the forward migration count | Typed adapter calls, SQL placeholder order, field errors, model decoding and changesets |
 | [pack_pg_wire](../crates/db/pg_wire/src/verified.rt) | Bounded message length, exact counted parameter bytes and SQL NULL in Bind and exact one-byte ReadyForQuery state | Protocol transcript tests, row order, error recovery, transaction outcomes and real persistence |
 
+Outbound response framing and pack_http_client transport/policy have runtime split,
+bounds and loopback checks. They reuse the verified head scanner/field/decimal helpers,
+but have no new complete-response or network functional postconditions. Native verdicts
+are kept distinct from those runtime observations; existing request proofs are unchanged.
+
 ### HTTP and storage boundaries
 
 [The HTTP specification](../crates/http/specs/Lib.antt) scans up to the first complete head or its inclusive cap. The scanner preserves the head and unconsumed suffix across a split. The body law separates the consumed prefix from any following request. The [production head parser](../crates/http/src/syntax.rt) uses the [request-line, host and length checks](../crates/http/src/grammar_atoms.rt). The public push contract requires the decision specified for the collected head and body limit. It covers method and target, percent escapes, version, retained ordered OWS-trimmed header names and values, required Host and port, Connection tokens, length, unsupported fields and rejection order. The specification models the [documented subset](../crates/http#request-syntax). Response serialization, socket behavior, resource exhaustion and full RFC conformance remain outside this guarantee.

@@ -261,3 +261,8 @@ fn encode_with_content_type(
 
 #[cfg(test)]
 mod tests;
+
+mod outbound;
+pub use outbound::{encode_request_head, valid_authority, RequestEncodeError};
+mod response;
+pub use response::{Response, ResponseError, ResponseLimits, ResponseParser};
