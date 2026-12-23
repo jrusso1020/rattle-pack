@@ -8,3 +8,4 @@ license = "MIT"
 [dependencies]
 pack_http = { path = "../../crates/http" }
 pack_http_server = { path = "../../crates/http_server" }
+pack_db = { path = "../../crates/db" }

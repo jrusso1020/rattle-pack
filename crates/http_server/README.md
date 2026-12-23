@@ -162,3 +162,26 @@ The quickstart also demonstrates a fixed synthetic authorization-header check on
 never reflects an unchecked Origin or grants credentials, and restricts preflight
 to GET and Authorization. This is a policy example, not an authentication system.
 The [service plan](../../docs/plans/http-services.md) tracks the remaining slices.
+
+## Bounded inputs
+
+`raw_query(request, QueryLimits)` returns borrowed name/optional-value pairs;
+`decoded_query` returns owned UTF-8 fields. An empty query has zero fields. A nonempty
+query retains empty `&` segments, duplicate names/order and missing `=` versus `=`
+with an empty value. Split before decoding; percent escapes decode once and `+`
+becomes space. No nested/bracket interpretation occurs. The raw byte cap is checked
+first, field count next, then decoded name/value bytes in wire order. Invalid escapes,
+UTF-8 or a crossed cap fail without returning partial fields. `max_decoded` counts
+name/value bytes only, not separators. `raw_query` does not apply the decoded cap.
+All limits are inclusive and may be zero; RequestParser already bounds target bytes.
+
+`decode_json_body(request, max_body, decoder)` checks media type before size before
+calling the typed decoder exactly once. It requires one Content-Type equal to
+application/json, optionally one charset=utf-8 parameter (quoted UTF-8 is accepted),
+case-insensitively. Other parameters, repeated Content-Type and all Content-Encoding
+are rejected. Errors map to 415 media type, 413 body cap, 400 JSON syntax and 422
+application validation. The decoder is caller-owned and must honor those distinctions
+and its own allocation/depth limits. The server does not parse JSON itself.
+The quickstart reuses the existing bounded Jsonb/EmbedValue implementation from
+pack_db; there is no database connection. Its schema/duplicate policy is deliberately
+specific to one numeric member. JSON response helpers still label caller bytes.

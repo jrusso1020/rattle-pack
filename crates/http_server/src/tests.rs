@@ -534,3 +534,110 @@ fn response_header_rejection_is_atomic() {
         .unwrap()
         .ends_with(b"X-App: one\r\n\r\nok"));
 }
+
+#[test]
+fn query_access_preserves_order_empty_values_and_decode_once_with_caps() {
+    let limits = QueryLimits {
+        max_raw: 128,
+        max_fields: 12,
+        max_decoded: 64,
+    };
+    let r = request("GET", "/?q=one+two&q=%E2%98%83&bare&empty=&=x&&p=%2526");
+    let raw = raw_query(&r, limits).unwrap();
+    assert_eq!(raw[0].value, Some(b"one+two".as_slice()));
+    assert_eq!(raw[2].value, None);
+    assert_eq!(raw[3].value, Some(b"".as_slice()));
+    assert_eq!(raw[5].name, b"");
+    let decoded = decoded_query(&r, limits).unwrap();
+    assert_eq!(decoded[0].value.as_deref(), Some("one two"));
+    assert_eq!(decoded[1].value.as_deref(), Some("☃"));
+    assert_eq!(decoded[6].value.as_deref(), Some("%26"));
+    assert!(decoded_query(
+        &request("GET", "/?"),
+        QueryLimits {
+            max_raw: 0,
+            max_fields: 0,
+            max_decoded: 0
+        }
+    )
+    .unwrap()
+    .is_empty());
+    let exact = request("GET", "/?a=b");
+    assert!(decoded_query(
+        &exact,
+        QueryLimits {
+            max_raw: 3,
+            max_fields: 1,
+            max_decoded: 2
+        }
+    )
+    .is_ok());
+    for limits in [
+        QueryLimits {
+            max_raw: 2,
+            ..limits
+        },
+        QueryLimits {
+            max_fields: 0,
+            ..limits
+        },
+        QueryLimits {
+            max_decoded: 1,
+            ..limits
+        },
+    ] {
+        assert_eq!(decoded_query(&exact, limits), Err(QueryError::Limit));
+    }
+    assert_eq!(
+        decoded_query(&request("GET", "/?q=%FF"), limits),
+        Err(QueryError::InvalidUtf8)
+    );
+    for target in [b"/?q=%".as_slice(), b"/?q=%G0", b"/?q=%C0%AF"] {
+        let mut r = request("GET", "/");
+        r.target = target.to_vec();
+        assert!(decoded_query(&r, limits).is_err());
+    }
+}
+
+fn input_length(bytes: &[u8]) -> Result<usize, JsonBodyError> {
+    Ok(bytes.len())
+}
+fn never_decode(_: &[u8]) -> Result<usize, JsonBodyError> {
+    panic!("decoder must not run")
+}
+#[test]
+fn json_body_checks_media_before_cap_before_single_decoder_call() {
+    let mut r = request("POST", "/");
+    r.body = b"{}".to_vec();
+    assert_eq!(
+        decode_json_body(&r, 0, never_decode),
+        Err(JsonBodyError::UnsupportedMediaType)
+    );
+    r.headers.push((
+        b"Content-Type".to_vec(),
+        b"Application/JSON; charset=\"UTF-8\"".to_vec(),
+    ));
+    assert_eq!(
+        decode_json_body(&r, 1, never_decode),
+        Err(JsonBodyError::TooLarge)
+    );
+    assert_eq!(decode_json_body(&r, 2, input_length), Ok(2));
+    r.headers
+        .push((b"content-type".to_vec(), b"application/json".to_vec()));
+    assert_eq!(
+        decode_json_body(&r, 2, never_decode),
+        Err(JsonBodyError::UnsupportedMediaType)
+    );
+    r.headers.pop();
+    r.headers
+        .push((b"Content-Encoding".to_vec(), b"gzip".to_vec()));
+    assert_eq!(
+        decode_json_body(&r, 2, never_decode),
+        Err(JsonBodyError::UnsupportedMediaType)
+    );
+    assert_eq!(JsonBodyError::InvalidJson.status(), Status::BadRequest);
+    assert_eq!(
+        JsonBodyError::InvalidInput.status(),
+        Status::UnprocessableContent
+    );
+}

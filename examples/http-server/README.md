@@ -134,3 +134,21 @@ including duplicate fields, denied origins and preflights. The same checks run f
 the pinned native executable and fresh consumer. `Request.header_values` uses the
 parser's retained validated fields. `Response.append_header` rejects invalid bytes,
 reserved fields and over-budget fields before serialization.
+
+## Query and typed JSON
+
+GET `/search?q=one+two&q=%E2%98%83&q=%2526` returns text `one two|☃|%26`.
+Missing equals and empty values remain distinct. Invalid UTF-8 returns 400; raw query,
+field count and decoded byte caps are 128, 8 and 96. No query data enters logs.
+POST `/count` requires Content-Type application/json (optional UTF-8 charset), a body
+at most 128 bytes, and exactly one integer `count` from 1 through 100. For example,
+`{"count":3}` returns that JSON. Missing/unsupported media is 415, malformed JSON 400,
+invalid shape/type/range or duplicate members 422, and oversized input 413.
+The underlying socket body cap remains 256 bytes. Compressed input is rejected.
+
+The example uses pack_db's existing Jsonb parser and EmbedValue validation, following
+Dispatch's narrow scalar-schema duplicate policy. It adds no JSON parser and opens
+no database. Include the public pack_db target in native consumers; the supplied
+consumer BUILD and Cargo manifests already do. Byte/depth/numeric limits of that
+existing parser remain applicable. The normal harness exercises both invalid input
+and a successful typed request through actual sockets.

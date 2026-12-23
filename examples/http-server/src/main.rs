@@ -1,4 +1,5 @@
-//! Small-app quickstart: only loopback, no database or framework dependencies.
+use pack_db::{embed, EmbedValue, Jsonb};
+// Small-app quickstart: only loopback, no database or framework dependencies.
 use pack_http::{Request, Status};
 use pack_http_server::{
     body_text, param_text, request_path, request_query, Chain, Dispatcher, Fallback, Handler,
@@ -117,6 +118,55 @@ fn query(request: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>
     let raw = request_query(request).unwrap_or(b"");
     Ok(Some(Response::new(Status::Ok, raw.to_vec())))
 }
+embed! { struct CountInput { count: i64 } }
+fn count_input(body: &[u8]) -> Result<CountInput, pack_http_server::JsonBodyError> {
+    use pack_http_server::JsonBodyError;
+    let json = Jsonb::parse(body).map_err(|_| JsonBodyError::InvalidJson)?;
+    // Like Dispatch's scalar move schema: one numeric member cannot contain a comma.
+    // Reject multi-member/duplicate input before typed validation; no second parser.
+    if body.contains(&b',') {
+        return Err(JsonBodyError::InvalidInput);
+    }
+    let input = CountInput::from_json(&json).map_err(|_| JsonBodyError::InvalidInput)?;
+    if input.count < 1 || input.count > 100 {
+        return Err(JsonBodyError::InvalidInput);
+    }
+    Ok(input)
+}
+fn count(request: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>, AppError> {
+    let response = match pack_http_server::decode_json_body(request, 128, count_input) {
+        Ok(input) => Response::json(
+            Status::Ok,
+            format!("{{\"count\":{}}}", input.count).into_bytes(),
+        ),
+        Err(error) => Response::text(error.status(), "invalid JSON input"),
+    };
+    Ok(Some(response))
+}
+fn search(request: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>, AppError> {
+    use pack_http_server::{decoded_query, QueryLimits};
+    let limits = QueryLimits {
+        max_raw: 128,
+        max_fields: 8,
+        max_decoded: 96,
+    };
+    let fields = match decoded_query(request, limits) {
+        Ok(fields) => fields,
+        Err(_) => return Ok(Some(Response::text(Status::BadRequest, "invalid query"))),
+    };
+    let mut output = String::new();
+    let mut found = false;
+    for field in fields {
+        if field.name == "q" {
+            if found {
+                output.push('|');
+            }
+            found = true;
+            output.push_str(field.value.as_deref().unwrap_or("<missing>"));
+        }
+    }
+    Ok(Some(Response::text(Status::Ok, &output)))
+}
 fn health(_: &Request, _: &[Param], _: &mut App) -> Result<Option<Response>, AppError> {
     Ok(Some(Response::json(Status::Ok, b"{\"ok\":true}".to_vec())))
 }
@@ -161,6 +211,8 @@ fn main() {
     assert!(routes.route(b"GET", b"/error", HandlerFn(sample_error)));
     assert!(routes.route(b"POST", b"/stop", HandlerFn(stop)));
     assert!(routes.route(b"GET", b"/private", HandlerFn(health)));
+    assert!(routes.route(b"GET", b"/search", HandlerFn(search)));
+    assert!(routes.route(b"POST", b"/count", HandlerFn(count)));
     let mut api = Dispatcher::http();
     assert!(api.route(b"GET", b"/", HandlerFn(health)));
     assert!(api.route(b"GET", b"/hello/:name", HandlerFn(hello)));
