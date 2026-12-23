@@ -1,6 +1,67 @@
-//! A database API for Rattle applications. Define migrations with [schema],
-//! read typed records with [Select] and run transactions through [Database].
-//! PostgreSQL is the first driver. See [postgres] for driver-specific types.
+//! Typed models, queries, migrations and transactions for PostgreSQL.
+//!
+//! # Create and close a ticket
+//!
+//! Each project numbers its own tickets. Declare the two columns that identify
+//! a ticket with [`model!`] and both directions of the relationship with
+//! [`associations!`]. This example prints the SQL without opening a connection.
+//!
+//! ```
+//! use pack_db::{associations, model, BuildError, Id};
+//!
+//! model! { pub struct Project("projects") { pub id: Id } }
+//! model! {
+//!     pub struct Ticket("tickets") {
+//!         pub project: Id => "project_id",
+//!         pub number: Id,
+//!         pub closed: bool,
+//!     }
+//!     keys { pub identity(project, number); }
+//! }
+//! associations! { pub has_many Project::tickets(id) => Ticket::owner(project); }
+//!
+//! fn main() -> Result<(), BuildError> {
+//!     let project = Project { id: Id::new(7).unwrap() };
+//!     let number = Id::new(3).unwrap();
+//!     let create = Project::tickets()?
+//!         .insert_with_key(&project, &Ticket::identity()?, number)?
+//!         .set(Ticket::closed()?, &false)?;
+//!     let close = Project::tickets()?
+//!         .update_by_key(project.id, Ticket::number()?, &number)?
+//!         .guard(Ticket::closed()?, &false)?
+//!         .set(Ticket::closed()?, &true)?;
+//!
+//!     println!("{}", create.statement()?.sql());
+//!     println!("{}", close.statement()?.sql());
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The insert takes the project ID from `project`. The update can close only
+//! ticket 3 in project 7. Enforce uniqueness on `(project_id, number)` and add
+//! a foreign key to `projects.id` in your [migration](Migration).
+//!
+//! To run the writes, pass `create` to [`Database::insert`] and `close` to
+//! [`Database::update_checked`]. Omit the two `println!` calls because
+//! `statement()` consumes the builder. Use [`Database::transaction`] and
+//! [`WriteSession`] when both writes must commit together.
+//!
+//! Keep ownership in the key. On an [`Update`], use `guard` for the expected
+//! state. A successful close returns [`WriteOutcome::Applied`]. If no row
+//! changes, a second query checks both IDs. If the ticket is still visible
+//! in that project, the result is [`WriteOutcome::Conflict`]. Otherwise it is
+//! [`WriteOutcome::Missing`], even when another project has a ticket 3.
+//!
+//! See [`Select`] for reads, [`schema`] for table definitions and [`postgres`]
+//! for connection options.
+//!
+//! # Type checks by topic
+//!
+//! Expand a topic to see the rules. Examples marked as compile failures
+//! demonstrate mistakes the compiler catches.
+//!
+//! <details>
+//! <summary>Model fields, embedded values and identifiers</summary>
 //!
 //! A nullable member cannot identify an item in a list.
 //!
@@ -108,6 +169,11 @@
 //! let _ = Booking::insert().unwrap().set(Booking::cutoff().unwrap(), &instant);
 //! ```
 //!
+//! </details>
+//!
+//! <details>
+//! <summary>Transactions, callbacks, locking and streaming</summary>
+//!
 //! Each [TransactionPlan] step consumes the exact output type of the previous
 //! step with [TransactionPlan::then] or borrows it with [TransactionPlan::tap].
 //!
@@ -181,6 +247,11 @@
 //! let jobs = Job::select(PageLimit::new(8).unwrap()).unwrap();
 //! let _ = db.stream_all(jobs, |job| std::ops::ControlFlow::Break(job.id));
 //! ```
+//!
+//! </details>
+//!
+//! <details>
+//! <summary>Filters, cursors and pagination</summary>
 //!
 //! The [model!] declaration ties a filter to both its model and its value type.
 //! A title cannot be bound to an ID column.
@@ -260,6 +331,11 @@
 //! let key = Id::new(1).unwrap();
 //! let _ = Book::id().unwrap().eq(&key).or(Author::id().unwrap().eq(&key));
 //! ```
+//!
+//! </details>
+//!
+//! <details>
+//! <summary>Typed writes and nested changesets</summary>
 //!
 //! [Insert] checks the value type. [Update] also checks the model of the scope.
 //!
@@ -393,6 +469,11 @@
 //! }
 //! ```
 //!
+//! </details>
+//!
+//! <details>
+//! <summary>Relationships, joins and conflict targets</summary>
+//!
 //! A belongs-to selection already loads a parent and cannot be inverted.
 //!
 //! ```compile_fail,E0599
@@ -519,6 +600,11 @@
 //! let _ = Conflict::on(Book::id().unwrap()).replace(Author::name().unwrap());
 //! ```
 //!
+//! </details>
+//!
+//! <details>
+//! <summary>Projections, aggregates and grouping</summary>
+//!
 //! Select scalar values or a typed tuple without constructing partial models.
 //!
 //! ```no_run
@@ -589,6 +675,11 @@
 //! model! { pub struct Book("books") { pub author: Id } }
 //! let _ = Book::author().unwrap().count().gt(&-1_i64);
 //! ```
+//!
+//! </details>
+//!
+//! <details>
+//! <summary>Preloads, join records and key declarations</summary>
 //!
 //! The final ordering key for a per-parent preload belongs to the child model.
 //!
@@ -697,6 +788,8 @@
 //! }
 //! let _ = Issue::identity().unwrap().delete(Id::new(1).unwrap());
 //! ```
+//!
+//! </details>
 pub mod postgres;
 
 mod savepoint;
