@@ -148,3 +148,8 @@ Notes retains its existing routing profile and TCP loop.
 
 The [current milestone plan](docs/plans/2026-12-20-http-app.md) records exact coverage,
 compatibility choices and limitations. These checks add no new proof/security guarantee.
+
+For a concurrent database-backed example, run [`scripts/stock-service`](examples/stock-service/README.md):
+two workers own bounded on-demand transaction leases, reserve stock atomically and
+demonstrate health, rollback/recovery and cooperative drain against disposable PostgreSQL.
+This is a separate preview example; it does not add persistent DB pooling or a production guarantee.

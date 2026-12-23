@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Disposable synthetic acceptance: no published ports and no existing database.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# == 0 )); then
+  cargo build --locked --offline -p pack-stock-service
+  binary=$(realpath "${CARGO_TARGET_DIR:-target}/debug/pack-stock-service")
+elif (( $# == 1 )) && [[ -f $1 ]]; then
+  binary=$(realpath "$1")
+else
+  echo 'Usage: scripts/stock-service [path-to-linux-amd64-server]' >&2; exit 2
+fi
+. scripts/isolated-db
+start_database
+sql -q < examples/stock-service/schema.sql
+docker cp "$binary" "$client:/tmp/stock-service"
+docker cp scripts/stock-service-client.py "$client:/tmp/client.py"
+python3 scripts/test-stock-service.py "$client" "$db"
