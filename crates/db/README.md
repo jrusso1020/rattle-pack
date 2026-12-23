@@ -1,6 +1,6 @@
 # pack_db
 
-One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16. Use the local driver only with disposable data on isolated loopback.
+One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16 or 17. Use the local driver only with disposable data on isolated loopback.
 
 [Compare the API with Ecto and Active Record](../../docs/database-compatibility.md) or check [PostgreSQL version coverage](../../docs/database-compatibility.md#postgresql-versions).
 

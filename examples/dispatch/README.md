@@ -1,6 +1,6 @@
 # Dispatch
 
-Run a small issue tracker on a real Rattle HTTP server and PostgreSQL 16. Move a ticket, replay a stale update and follow its history down to the bytes on the wire.
+Run a small issue tracker on a real Rattle HTTP server and PostgreSQL. Move a ticket, replay a stale update and follow its history down to the bytes on the wire.
 
 From the repository root with the [showcase prerequisites](../../README.md#see-it-work), choose a guided run or an interactive board.
 
@@ -8,6 +8,8 @@ From the repository root with the [showcase prerequisites](../../README.md#see-i
 scripts/showcase dispatch
 scripts/showcase console
 ```
+
+Both commands use PostgreSQL 16 by default. Run `PACK_POSTGRES_VERSION=17 scripts/showcase dispatch` for the guided run on PostgreSQL 17.
 
 Each command builds the server with proof checking, runs [Dispatch’s migration command](src/schema.rs) against an empty database and starts a Python standard-library client on private loopback. No host ports are published. Use synthetic data. The database disappears when the session ends. The client container has a 15-minute lifetime.
 

@@ -1228,7 +1228,7 @@ pub fn shipment_worker() -> Result<pack_db::Postgres<'static>, pack_db::postgres
 
 There is no TCP fallback, password negotiation or in-process TLS. The [structure export tool](#restoring-a-postgresql-structure) requires a loopback connection. Proxy, TLS and PostgreSQL behavior are outside the Rattle proofs.
 
-Run `scripts/test-mtls` as an unprivileged Unix user with Cargo, Bash, Python 3, PostgreSQL 16 server and client tools, OpenSSL 3 and stunnel on PATH. The script uses a fresh private directory, short-lived test certificates, a loopback database and no existing cluster. It checks [a typed insert, reuse and cancellation](../crates/db/examples/mtls/main.rs), rejects the wrong role, missing client certificate, incorrect server name, unrelated CA and plaintext connection, then verifies the surviving row with SQL. The script checks stunnel diagnostics for verification failures. It was tested with stunnel 5.82. To use a separately built Linux Rattle executable on the same host, pass its path as the sole argument.
+Run `scripts/test-mtls` as an unprivileged Unix user with Cargo, Bash, Python 3, matching PostgreSQL 16 or 17 server and client tools, OpenSSL 3 and stunnel on PATH. The script uses a fresh private directory, short-lived test certificates, a loopback database and no existing cluster. It checks [a typed insert, reuse and cancellation](../crates/db/examples/mtls/main.rs), rejects the wrong role, missing client certificate, incorrect server name, unrelated CA and plaintext connection, then verifies the surviving row with SQL. The script checks stunnel diagnostics for verification failures. It was tested with stunnel 5.82. To use a separately built Linux Rattle executable on the same host, pass its path as the sole argument.
 
 ## Connection pooling
 
@@ -3319,7 +3319,7 @@ Run `scripts/showcase notes` or `scripts/showcase dispatch`. Each app exposes `-
 
 - **Format 1** uses JSON Lines. The header records the namespace and installed migration version. Tables sort by name, columns follow physical order, and constraints and indexes sort by name within each table. No application rows, object IDs or migration bodies are included. **Review expressions before sharing.** A default, constraint or index can contain sensitive literals.
 - The [catalog API](../crates/db/src/postgres/catalog.rs) covers ordinary and partitioned tables and excludes the reserved `public.pack_migrations` table. It requires schema usage and table-level SELECT on every included table. An empty schema has no tables. A missing schema returns `MissingSchema`. One cursor reads up to 8,192 objects in pages of 64. Each JSON record is limited to 8,192 bytes and the full snapshot to 1 MiB. Failure returns no partial snapshot.
-- Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
+- Compare snapshots using the same PostgreSQL version and server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
 
 ### Checking for schema drift
 
@@ -3370,7 +3370,7 @@ pub fn compare_snapshots(
 
 ### Restoring a PostgreSQL structure
 
-Run `scripts/showcase notes` or `scripts/showcase dispatch` to try this in disposable PostgreSQL 16 containers. The [shared test](../scripts/isolated-db) exports an older, populated database and restores it in a second cluster. It compares the versioned schemas, checks the application tables are empty, applies the next migration and writes as the service role.
+Run `scripts/showcase notes` or `scripts/showcase dispatch` to try this in disposable PostgreSQL 16 containers. For PostgreSQL 17, prefix either command with `PACK_POSTGRES_VERSION=17`. The [shared test](../scripts/isolated-db) exports an older, populated database and restores it in a second cluster. It compares the versioned schemas, checks the application tables are empty, applies the next migration and writes as the service role.
 
 The [pack_db API](../crates/db/src/postgres/dump.rs) keeps the migration lock while it checks the installed history and [exports a snapshot](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION). Add a dedicated `--schema-export` branch to your administrative binary that calls `db.export_schema(&changes)` and exits successfully only on `Ok(())`. Reserve stdin and stdout for the [pack-db tool](../crates/db/tools/pack-db). The command waits for the tool to acknowledge the export. See [Notes](../examples/notes/src/schema.rs). For your own host integration, use `db.with_schema_dump(&changes, |source| ...)` and import `source.snapshot` before returning from the callback.
 
@@ -3385,7 +3385,7 @@ tool=crates/db/tools/pack-db
 "$tool" --container "$target_db" load --database pack --user postgres --input structure.sql
 ```
 
-Without `--container`, provide a local binary and PostgreSQL 16 `pg_dump` and `psql` on PATH in a private sandbox. Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
+Without `--container`, provide a local binary and put `pg_dump` and `psql` on PATH in a private sandbox. Match the client tools to the server version. See [tested PostgreSQL versions](database-compatibility.md#postgresql-versions). Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
 
 For export, the host tools reconnect to `127.0.0.1` on the port supplied to `Postgres::new`, using the same database and user. A private proxy socket cannot be represented by that port. On a `via_mtls_proxy` client, `with_schema_dump` rejects the request with `DumpError::RequiresLoopback` before opening a connection or sharing a snapshot. The `--schema-export` command reports the error and exits with status 1.
 

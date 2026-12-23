@@ -1,6 +1,6 @@
 # Notes over HTTP and PostgreSQL
 
-Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the versioned migrations, runs a real TCP client and tears everything down. No host database or published ports are involved.
+Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the versioned migrations, runs a real TCP client and tears everything down. No host database or published ports are involved. For PostgreSQL 17, run `PACK_POSTGRES_VERSION=17 scripts/showcase notes`.
 
 ```text
 POST /notes       201 Created, assigned id 1

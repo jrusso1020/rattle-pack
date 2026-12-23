@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run PostgreSQL 16 client tools for a trusted local pack_db application."""
+"""Run PostgreSQL 16 or 17 client tools for a trusted local pack_db application."""
 
 import argparse
 import os
@@ -45,8 +45,10 @@ def command(container, program, *args):
     # Never pass through libpq environment overrides or invoke a shell.
     env = ["PGCONNECT_TIMEOUT=5", "PGPASSFILE=/nonexistent/pgpass", "PGSSLMODE=disable"]
     if container:
+        # Each pinned showcase image contains one matching client directory.
+        path = "/usr/lib/postgresql/16/bin:/usr/lib/postgresql/17/bin:/usr/bin:/bin"
         return ["docker", "exec", "-i", "--user", "1000:1000", container,
-                "env", "-i", "PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin", *env, program, *args]
+                "env", "-i", "PATH=" + path, *env, program, *args]
     return ["env", "-i", "PATH=" + os.environ["PATH"], *env, program, *args]
 
 
