@@ -33,7 +33,7 @@ Expect `Two HTTP requests, one body split across reads.` [Read the example](crat
 scripts/showcase
 ```
 
-This runs all three [examples](examples) noninteractively with proof checking. It needs Docker with Linux amd64 and AVX2 support, Bash, Python 3.8+, curl, tar, zstd and a SHA-256 utility. Allow several GB for the pinned [community compiler and library evidence](docs/verification.md#rattle-on-linux) (882 MiB download) and container images. PostgreSQL runs on isolated loopback with synthetic data and no published ports. The script removes the containers on exit.
+This runs all three [examples](examples) noninteractively with proof checking. It needs Docker with Linux amd64 and AVX2 support, Bash, Python 3.8+, curl, tar and a SHA-256 utility. Allow several GB for the pinned [community compiler and library evidence](docs/verification.md#rattle-on-linux) (1.13 GiB download) and container images. PostgreSQL runs on isolated loopback with synthetic data and no published ports. The script removes the containers on exit.
 
 For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`. Replay the failure with `cargo run --offline -p pack-demo -- --replay v1/0/0/0`. Use the Rattle path above for proof checking.
 

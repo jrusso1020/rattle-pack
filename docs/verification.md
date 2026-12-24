@@ -50,21 +50,24 @@ No package adds axioms. The [accounting example](../contracts/src/main.rt) remai
 
 ## Rattle on Linux
 
-Use x86-64 Linux with AVX2. A quick path is the unofficial [rattleup release](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496). If you choose to trust this distribution, run the following in a fresh checkout with Bash, curl, tar and zstd.
+Use x86-64 Linux with AVX2, Bash, Python 3.8+, curl, tar and a SHA-256 utility. The [download script](../scripts/fetch-rattle) gets the community rattleup distribution for [Rattle 3237c1496](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56) from one pinned layer of [rattle-docker](https://github.com/nwnuyhs/rattle-docker). It checks the layer before extraction and verifies the compiler and library evidence separately. It never runs the community image.
+
+If you trust this distribution, run the following from the checkout.
 
 ```sh
 (
 set -eu
 tools=$(mktemp -d)
-curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o "$tools/tools.zst"
-echo "71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  $tools/tools.zst" | sha256sum -c -
-tar --zstd -xf "$tools/tools.zst" -C "$tools"
-export PATH="$tools/rattle-x86_64-linux/bin:$PATH"
+trap 'rm -rf -- "$tools"' EXIT
+scripts/fetch-rattle "$tools/rattle"
+export PATH="$tools/rattle/bin:$PATH"
 scripts/rattle
 )
 ```
 
-The hash pins the release file. The publisher supplies the compiler and the precomputed library evidence. The [workflow](../.github/workflows/check.yml) runs the examples and negative controls in a network-disabled build container, then checks the database service on private loopback. The Bazel jobs run on disposable GitHub-hosted Linux VMs with network access for dependency resolution. They use read-only repository permissions and disable credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
+For repeated runs, use `scripts/fetch-rattle /path/to/new-directory` once, then set `RATTLE_TOOLS` to that directory when running `scripts/showcase`.
+
+The [workflow](../.github/workflows/check.yml) runs the examples and negative controls in a network-disabled build container, then checks the database service on private loopback. The Bazel jobs run on disposable GitHub-hosted Linux VMs with network access for dependency resolution. They use read-only repository permissions and disable credential persistence. Only trusted revisions should run these jobs. Use only trusted code in an isolated environment. Never share writable proof caches with other users. Read the upstream [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
 
 `scripts/rattle examples` runs the in-memory library examples. `scripts/rattle demo` runs the combined one. Each builds a fresh single-crate program in a temporary directory, copying the relevant library sources as sibling modules. The [staging script](../scripts/stage) qualifies each package’s proof names and specification imports for that layout. Bazel uses each original crate's proof files directly. `rattle-run --proved` is required. The script never falls back to unproved compilation.
 

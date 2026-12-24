@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{.github/workflows,scripts,crates/db/examples,proof-cache}
-cp scripts/{ci-seed,stage,showcase} "$work/scripts/"
+cp scripts/{ci-seed,fetch-rattle,stage,showcase} "$work/scripts/"
 cp .github/workflows/check.yml "$work/.github/workflows/"
 cd "$work"
 touch crates/db/examples/{fields,locks}.rs
@@ -51,6 +51,10 @@ miss result=failure
 miss branch=feature
 miss digest="$(printf '%064d' 0)"
 miss ImageVersion=2
+cp scripts/fetch-rattle original-fetch
+echo change >> scripts/fetch-rattle
+miss
+mv original-fetch scripts/fetch-rattle
 miss DB_EXAMPLE=locks
 ln -s fields.rs crates/db/examples/link.rs
 miss

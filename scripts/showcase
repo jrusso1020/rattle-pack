@@ -40,16 +40,9 @@ docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
   tools=$(cd "$RATTLE_TOOLS" && pwd)
 else
-  echo 'Downloading the pinned community Rattle compiler and library evidence (882 MiB).'
-  curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o "$tmp/tools.zst"
-  hash=71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
-  if command -v sha256sum >/dev/null; then
-    echo "$hash  $tmp/tools.zst" | sha256sum -c -
-  else
-    echo "$hash  $tmp/tools.zst" | shasum -a 256 -c -
-  fi
-  zstd -dc "$tmp/tools.zst" | tar -xf - -C "$tmp"
-  tools="$tmp/rattle-x86_64-linux"
+  echo 'Downloading the pinned community Rattle compiler and library evidence (1.13 GiB).'
+  tools="$tmp/tools"
+  scripts/fetch-rattle "$tools"
 fi
 test -x "$tools/bin/rattle-run"
 mkdir "$tmp/src"
