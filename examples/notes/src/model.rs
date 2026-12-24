@@ -115,14 +115,12 @@ fn write_note(
 
 impl Note {
     fn record(&self, tx: &mut PgTransaction) -> Result<(), StorageError> {
+        let identity = Revision::identity()?;
         let insert = Self::revisions()?
-            .insert(self)?
-            .set(Revision::version()?, &self.version)?
+            .insert_with_key(self, &identity, self.version)?
             .set(Revision::body()?, &self.body)?;
         let revision = tx.insert(insert)?.ok_or(StorageError::Failure)?;
-        if Revision::identity()?.value(&revision)? != (self.id, self.version)
-            || revision.body != self.body
-        {
+        if identity.value(&revision)? != (self.id, self.version) || revision.body != self.body {
             return Err(StorageError::Failure);
         }
         Ok(())
@@ -328,6 +326,12 @@ mod tests {
         assert_eq!(
             Note::insert()?.set(Note::id()?, &id).err(),
             Some(BuildError::ReadOnly { column: "id" })
+        );
+        assert_eq!(
+            Note::public_key()?.insert(Uuid::from_bytes([0; 16])).err(),
+            Some(BuildError::ReadOnly {
+                column: "public_id"
+            })
         );
         let edit = Note::update(Note::id()?, &id)?;
         assert_eq!(

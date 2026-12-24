@@ -102,7 +102,7 @@ pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
     action: Action,
-    protected_keys: [Option<Name>; 3],
+    protected_keys: Vec<Name>,
     rules: Vec<Rule>,
 }
 
@@ -305,13 +305,19 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
     // Association builders bind the owner and, for a join, the target before
     // exposing the builder. Neither key may be reassigned or left out of a lookup.
     pub(super) fn protect_keys(mut self, owner: Name, target: Option<Name>) -> Self {
-        self.protected_keys = [Some(owner), target, None];
+        self.protected_keys.push(owner);
+        self.protected_keys.extend(target);
         self
     }
 
     // The local child key is separate from the owner's composite key.
     pub(super) fn protect_child(mut self, key: Name) -> Self {
-        self.protected_keys[2] = Some(key);
+        self.protected_keys.push(key);
+        self
+    }
+
+    pub(super) fn protect_identity(mut self, names: &[Name]) -> Self {
+        self.protected_keys.extend_from_slice(names);
         self
     }
 
@@ -353,7 +359,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
     fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
         self.check(name)?;
         self.action.check_field::<M>(name)?;
-        if self.protected_keys.contains(&Some(name)) {
+        if self.protected_keys.contains(&name) {
             return Err(BuildError::ProtectedColumn);
         }
         if self.fields.iter().any(|(field, _)| *field == name) {
@@ -425,7 +431,7 @@ impl<M: Model> Insert<M> {
             table,
             fields: Vec::new(),
             rules: Vec::new(),
-            protected_keys: [None; 3],
+            protected_keys: Vec::new(),
             action: New {
                 defaults: false,
                 conflict: None,
@@ -534,7 +540,7 @@ impl<M: Model> Update<M> {
             table,
             fields: Vec::new(),
             rules: Vec::new(),
-            protected_keys: [None; 3],
+            protected_keys: Vec::new(),
             action: Existing {
                 conditions: Vec::new(),
                 lock: None,

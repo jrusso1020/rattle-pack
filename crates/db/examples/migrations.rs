@@ -470,7 +470,10 @@ model! {
         pub number: Id,
         pub title: Text(64),
     }
-    keys { pub identity(library, number); }
+    keys {
+        pub identity(library, number);
+        pub on_shelf(library, shelf, number);
+    }
 }
 
 associations! {
@@ -512,16 +515,14 @@ fn exercise_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
     let seven = Id::new(7).unwrap();
     let eight = Id::new(8).unwrap();
     let volumes = Shelf::volumes()?;
+    let on_shelf = Volume::on_shelf()?;
     let title = Text::parse(b"Original", 64).unwrap();
     // Each component repeats. Only the pair identifies a shelf.
     for (library, number, volume) in [(one, one, seven), (two, one, seven), (one, two, eight)] {
-        let insert = Shelf::insert()?
-            .set(Shelf::library()?, &library)?
-            .set(Shelf::number()?, &number)?;
+        let insert = Shelf::identity()?.insert((library, number))?;
         let shelf = db.insert(insert).unwrap().unwrap();
         let insert = volumes
-            .insert(&shelf)?
-            .set(Volume::number()?, &volume)?
+            .insert_with_key(&shelf, &on_shelf, volume)?
             .set(Volume::title()?, &title)?;
         db.insert(insert).unwrap().unwrap();
     }
@@ -537,10 +538,17 @@ fn exercise_shelves(db: &Postgres<'_>) -> Result<(), BuildError> {
     assert_eq!(Volume::identity()?.value(&volume)?, (one, seven));
 
     let edited = Text::parse(b"Revised", 64).unwrap();
+    // The volume exists in this library, but the shelf is wrong.
+    let misplaced = (one, two, seven);
+    assert!(db.optional(on_shelf.select(misplaced)?).unwrap().is_none());
+    let change = on_shelf.update(misplaced)?.set(Volume::title()?, &edited)?;
+    assert!(db.update(change).unwrap().is_none());
+    assert!(db.delete(on_shelf.delete(misplaced)?).unwrap().is_none());
     let update = volumes
         .update_by_key((two, one), Volume::number()?, &seven)?
         .set(Volume::title()?, &edited)?;
     let revised = db.update(update).unwrap().unwrap();
+    assert_eq!(on_shelf.value(&revised)?, (two, one, seven));
     assert_eq!(revised.title, edited);
     let owner = db
         .optional(Volume::location()?.select(&revised)?)

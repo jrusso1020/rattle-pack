@@ -309,13 +309,13 @@ pub fn find(repo: &Postgres<'_>, project: Id, key: TicketKey) -> ResultOf<Ticket
 }
 
 fn record(tx: &mut PgTransaction, ticket: &Ticket) -> ResultOf<()> {
+    let identity = Activity::identity()?;
     let insert = Ticket::activities()?
-        .insert(ticket)?
-        .set(Activity::version()?, &ticket.version)?
+        .insert_with_key(ticket, &identity, ticket.version)?
         .set(Activity::status()?, &ticket.status)?;
     let event = tx.insert(insert)?.ok_or(Problem::Storage)?;
     if event.occurred_at.is_none()
-        || Activity::identity()?.value(&event)? != (ticket.id, ticket.version)
+        || identity.value(&event)? != (ticket.id, ticket.version)
         || event.status != ticket.status
     {
         return Err(Problem::Storage);

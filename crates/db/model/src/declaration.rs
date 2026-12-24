@@ -81,6 +81,7 @@ impl ReadField for Binary {
 /// Use `Option<Id>` or `Option<Text>(64)` for nullable values. Queries bind
 /// the underlying non-null type. SQL NULL remains distinct from invalid data.
 /// Field visibility applies to the value and the matching query column.
+/// Declare named identities with one to eight Id or Uuid fields in a `keys` block.
 /// Append a `virtuals { pub selected: bool = false, }` block after any keys.
 /// Virtual fields initialize on each decode and have no database column.
 /// Keep write inputs and versioned schema changes separate.
@@ -215,12 +216,14 @@ macro_rules! declare_model {
             $crate::RecordKey::single(Self::$a()?)
         }
     };
-    (@record_key $vis:vis $method:ident ($a:ident $(: $ta:ident)?, $b:ident $(: $tb:ident)?)) => {
+    (@record_key $vis:vis $method:ident ($($field:ident $(: $kind:ident)?),+)) => {
         $vis fn $method() -> ::std::result::Result<
-            $crate::KeyPair<Self, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?,)>,
+            $crate::RecordKey<($( $crate::Column<Self, $crate::associations!(@key $($kind)?,)>, )+)>,
             $crate::BuildError
         > {
-            $crate::RecordKey::pair(Self::$a()?, Self::$b()?)
+            $crate::RecordKey::<($( $crate::Column<Self, $crate::associations!(@key $($kind)?,)>, )+)>::composite(
+                ($(Self::$field()?,)+)
+            )
         }
     };
     (@policy $kind:ident $mode:ident;) => { $crate::FieldWrite::$mode };

@@ -747,6 +747,11 @@ fn association_update_keeps_the_parent_scope_and_lock() -> Result<(), BuildError
     let p = Id::new(41).unwrap();
     let id = Id::new(7).unwrap();
     let version = Id::new(2).unwrap();
+    let reversed = crate::RecordKey::pair(Child::id()?, Child::parent()?)?;
+    assert!(matches!(
+        Parent::children()?.insert_with_key(&Parent { key: p }, &reversed, id),
+        Err(BuildError::ProtectedColumn)
+    ));
     let update = || Parent::children()?.update_by_key(p, Child::id()?, &id);
     assert_eq!(
         update()?.set(Child::id()?, &p).err(),
@@ -1492,12 +1497,19 @@ mod record_keys {
             by_slug(slug: Uuid);
             invalid(team, parent);
             repeated(team, team);
+            scoped(team, slug: Uuid, number);
+            duplicate_tail(team, number, team);
+            nullable_tail(team, number, parent);
         }
     }
 
     model! {
         struct Comment("comments") {
             org: Id, issue: Uuid, number: Id,
+        }
+        keys {
+            identity(org, issue: Uuid, number);
+            reversed(number, issue: Uuid, org);
         }
     }
     associations! {
@@ -1514,6 +1526,13 @@ mod record_keys {
             title: Text::parse(b"Discussion", 24).unwrap(),
         };
         let link = Issue::comments()?;
+        let identity = Comment::identity()?;
+        let insert = link.insert_with_key(&issue, &identity, issue.number)?;
+        assert_eq!(insert.statement()?.bindings().len(), 3);
+        assert!(matches!(
+            link.insert_with_key(&issue, &Comment::reversed()?, issue.number),
+            Err(BuildError::ProtectedColumn)
+        ));
         assert!(matches!(
             link.insert(&issue)?.set(Comment::org()?, &issue.number),
             Err(BuildError::ProtectedColumn)
@@ -1543,6 +1562,69 @@ mod record_keys {
                 .select((issue.team, issue.slug))?
                 .bind_values()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wider_keys_bind_all_fields_and_keep_the_entire_conflict_scope() -> Result<(), BuildError> {
+        let key = Issue::scoped()?;
+        let point = (
+            Id::new(4).unwrap(),
+            Uuid::from_bytes([2; 16]),
+            Id::new(9).unwrap(),
+        );
+        let expected = [
+            b"4".to_vec(),
+            point.1.to_string().into_bytes(),
+            b"9".to_vec(),
+        ];
+        assert_eq!(key.select(point)?.bind_values()[..3], expected);
+        let insert = key.insert(point)?.statement()?;
+        assert_eq!(insert.bindings(), expected.map(Some));
+        let upsert = key
+            .insert(point)?
+            .on_conflict(key.conflict()?)?
+            .statement()?;
+        assert!(upsert
+            .sql()
+            .contains(r#"ON CONFLICT ("team_id", "slug", "number") DO NOTHING"#));
+        let incomplete = crate::Conflict::on(Issue::team()?).and(Issue::slug()?)?;
+        assert!(matches!(
+            key.insert(point)?.on_conflict(incomplete),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
+            key.update(point)?.set(Issue::number()?, &point.0),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
+            Issue::duplicate_tail(),
+            Err(BuildError::DuplicateColumn)
+        ));
+        assert!(matches!(Issue::nullable_tail(), Err(BuildError::NullKey)));
+        Ok(())
+    }
+
+    #[test]
+    fn eight_key_components_are_never_truncated() -> Result<(), BuildError> {
+        model! {
+            struct Cell("cells") {
+                a: Id, b: Id, c: Id, d: Id, e: Id, f: Id, g: Id, h: Id, body: Text(8),
+            }
+            keys { identity(a, b, c, d, e, f, g, h); }
+        }
+        let key = Cell::identity()?;
+        let id = |n| Id::new(n).unwrap();
+        let point = (id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8));
+        let title = Text::parse(b"changed", 8).unwrap();
+        let change = key.update(point)?.set(Cell::body()?, &title)?.statement()?;
+        assert!(change.sql().contains(r#"AND "h" = $9"#));
+        assert_eq!(change.bindings()[8].as_deref(), Some(b"8".as_slice()));
+        assert!(matches!(
+            key.update(point)?.set(Cell::h()?, &id(1)),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert_eq!(key.delete(point)?.statement()?.bindings().len(), 8);
         Ok(())
     }
 

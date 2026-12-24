@@ -292,6 +292,20 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
         Ok(insert.protect_keys(owner, None))
     }
 
+    /// Insert a child whose key is (parent, local ID). The first key column
+    /// must be the declared foreign key. Both values are protected.
+    pub fn insert_with_key<T: AssociationKey>(
+        self,
+        parent: &P,
+        key: &super::KeyPair<C, K::Key, T>,
+        local: T,
+    ) -> Result<Insert<C>, BuildError> {
+        if key.columns().0.name != self.foreign_column.name {
+            return Err(BuildError::ProtectedColumn);
+        }
+        key.insert(((self.parent_key)(parent), local))
+    }
+
     /// Build an INSERT … SELECT using the declared unique parent key.
     /// When no parent matches, submitting the insert returns Ok(None).
     pub fn insert_by_key(self, parent: K::Key) -> Result<Insert<C>, BuildError> {

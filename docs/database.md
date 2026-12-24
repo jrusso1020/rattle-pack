@@ -56,29 +56,35 @@ pub mod library {
             pub number: Id,
             pub title: Text(64),
         }
-        keys { pub identity(library, number); }
+        keys {
+            pub identity(library, number);
+            pub on_shelf(library, shelf, number);
+        }
     }
     associations! {
         pub has_many Shelf::volumes(library, number) => Volume::location(library, shelf);
     }
 
     pub fn shelve(shelf: &Shelf, number: Id, title: &Text) -> Result<Insert<Volume>, BuildError> {
-        Shelf::volumes()?.insert(shelf)?
-            .set(Volume::number()?, &number)?
+        Shelf::volumes()?.insert_with_key(shelf, &Volume::on_shelf()?, number)?
             .set(Volume::title()?, title)
     }
 
     pub fn rename(shelf: &Shelf, number: Id, title: &Text) -> Result<Update<Volume>, BuildError> {
-        let key = Shelf::identity()?.value(shelf)?;
-        Shelf::volumes()?.update_by_key(key, Volume::number()?, &number)?
+        Volume::on_shelf()?.update((shelf.library, shelf.number, number))?
             .set(Volume::title()?, title)
     }
 }
 ```
 
-- Declare one or two required fields per key. Fields default to `Id`. Write `keys { pub by_uuid(public_id: Uuid); pub in_project(project, public_id: Uuid); }` for alternate UUID lookups. Use a different name for each method and field.
+Like [Ecto composite keys](https://ecto.hexdocs.pm/Ecto.Schema.html#module-primary-keys), a named key groups required fields. As with [Active Record composite lookups](https://guides.rubyonrails.org/active_record_composite_primary_keys.html), order matters. Here `identity` identifies a volume within a library. `on_shelf` also checks its current location. If someone moves the volume, a rename through its previous shelf matches no rows.
+
+- Declare one to eight required fields per key. Fields default to `Id`. Write `keys { pub by_uuid(public_id: Uuid); pub in_project(project, public_id: Uuid); }` for alternate UUID lookups. Use a different name for each method and field.
+- Build an insert with `Shelf::identity()?.insert((library, number))?`. Values are bound once, and all key columns are protected against reassignment. For generated IDs, leave them to the database with the ordinary model insert.
+- For upserts, use `key.insert(point)?.on_conflict(key.conflict()?)?` to skip duplicates or add `.replace(...)` to the conflict policy. The database needs a matching unique index. Use the actual primary or unique key here. Adding a scope field such as the shelf to a lookup does not create a new index.
 - Pass `Shelf::identity()?.select((library, number))?` to `db.optional`. A second result signals a uniqueness error. Use `predicate` to compose a filter, `update` to change other fields, or `delete` to remove the matching record. Updating through a key protects all its columns.
 - Pass `Shelf::volumes()?.select(&shelf, limit)?` to `db.all` and `Volume::location()?.select(&volume)?` to `db.optional`. The association pairs columns in declaration order. Its writes bind both owner columns. A child key used by `update_by_key` or `delete_by_key` must be unique within the shelf.
+- Associations link one or two columns. For `insert_with_key`, list those foreign key fields first, in association order, then the local child ID. A mismatched prefix returns `BuildError::ProtectedColumn`. For other key shapes, bind the full tuple through the named key.
 - Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and [`Change::AddForeignKey`](#adding-a-foreign-key-to-existing-rows) for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
 - Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
 
@@ -1254,6 +1260,7 @@ The same relationship can build a write. Pick the method based on what you know 
 | Input | Builder | What happens at execution |
 | --- | --- | --- |
 | Loaded parent | `Note::revisions()?.insert(&note)?` | Binds the note's key without reading it again. A foreign key constraint catches a deleted parent. |
+| Loaded parent and local child ID | `Note::revisions()?.insert_with_key(&note, &Revision::identity()?, note.version)?` | Binds the owner and version from the loaded note and protects both columns. |
 | Unique parent key | `Project::tickets()?.insert_by_key(project)?` | Copies the matching key with one INSERT … SELECT. A missing project yields `Ok(None)`. |
 | Parent key and child key | `Project::tickets()?.update_by_key(project, Ticket::id()?, &id)?` | Checks both keys in one UPDATE. A ticket outside the project yields `Ok(None)`. |
 | Parent key and child key | `Member::books()?.delete_by_key(member, Book::id()?, &id)?` | Deletes the book only if the member still holds it. To return the book to the shelf, clear its holder in a separate book update instead. |
@@ -2606,6 +2613,7 @@ pub mod note_plan {
             pub version: Id,
             pub body: Text(256),
         }
+        keys { pub identity(note, version); }
     }
     associations! { pub has_many Note::revisions(id) => Revision::owner(note); }
 
@@ -2635,11 +2643,11 @@ pub mod note_plan {
             Ok(note)
         })
         .tap("append_revision", |tx, note| {
-            let insert = Note::revisions()?.insert(note)?
-                .set(Revision::version()?, &note.version)?
+            let identity = Revision::identity()?;
+            let insert = Note::revisions()?.insert_with_key(note, &identity, note.version)?
                 .set(Revision::body()?, &note.body)?;
             let row = tx.insert(insert)?.ok_or(Failure::UnexpectedRow)?;
-            if row.note != note.id || row.version != note.version || row.body != note.body {
+            if identity.value(&row)? != (note.id, note.version) || row.body != note.body {
                 return Err(Failure::UnexpectedRow);
             }
             Ok(())
