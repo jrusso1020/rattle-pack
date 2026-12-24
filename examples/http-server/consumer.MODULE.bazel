@@ -1,4 +1,4 @@
 module(name = "hello_server")
 
 bazel_dep(name = "rattle")
-bazel_dep(name = "rattle_pack", version = "0.5.0")
+bazel_dep(name = "rattle_pack", version = "0.6.0")

@@ -36,7 +36,7 @@ In a new Cargo binary project next to `rattle-pack`, add `pack_db` to the existi
 pack_db = { path = "../rattle-pack/crates/db" }
 ```
 
-Without a local checkout, set `REV` to the full Git commit of the guide you're following and use the command below. The `v0.5.0` tag predates `pack_db`, even though the manifest still says `0.5.0`. If you're upgrading, see [the import changes](#moving-from-separate-database-packages).
+Without a local checkout, set `REV` to the full Git commit of the guide you're following and use the command below. The `v0.5.0` tag predates `pack_db`. Use a revision from 0.6.0 or later. If you're upgrading, see [the import changes](#moving-from-separate-database-packages).
 
 ```sh
 cargo add pack_db --git https://github.com/jrusso1020/rattle-pack.git --rev "$REV"
