@@ -36,7 +36,7 @@ In a new Cargo binary project next to `rattle-pack`, add `pack_db` to the existi
 pack_db = { path = "../rattle-pack/crates/db" }
 ```
 
-Without a local checkout, set `REV` to the full Git commit of the guide you're following and run this instead of adding the path dependency.
+Without a local checkout, set `REV` to the full Git commit of the guide you're following and use the command below. The `v0.5.0` tag predates `pack_db`, even though the manifest still says `0.5.0`. If you're upgrading, see [the import changes](#moving-from-separate-database-packages).
 
 ```sh
 cargo add pack_db --git https://github.com/jrusso1020/rattle-pack.git --rev "$REV"
@@ -244,6 +244,18 @@ See [typed writes and associations](../../docs/database.md#typed-writes-and-asso
 
 ## Moving from separate database packages
 
-Replace `pack_model`, `pack_repo` and `pack_postgres` dependencies in applications with `pack_db`. Import model types, `Database` and `Session` from the crate root. Driver-specific errors and `PgTransaction` live in `pack_db::postgres`. Schema declarations live in `pack_db::schema` so they stay distinct from the query types `Table` and `Column`. The old Cargo paths and Bazel labels have been removed. Replace the three application targets with `@rattle_pack//crates/db:pack_db`. The model target is now `//crates/db/model:pack_model` and the wire target is `//crates/db/pg_wire:pack_pg_wire`. Existing migration SQL stays unchanged.
+For a typed application, replace the old database dependencies with `pack_db`. For Bazel, use `@rattle_pack//crates/db:pack_db`.
 
-For driver authors, [model](model) provides the portable contracts and [pg_wire](pg_wire) implements the PostgreSQL protocol. Both build independently using only the standard library. The [PostgreSQL module](src/postgres.rs) connects them. Direct wire consumers can use `pack_pg_wire` from `crates/db/pg_wire`.
+| Previous import | Current import |
+| --- | --- |
+| `pack_model::Id` | `pack_db::Id` |
+| `pack_model::database::{Database, Session}` | `pack_db::{Database, Session}` |
+| `pack_postgres::Postgres` | `pack_db::Postgres` |
+| `pack_postgres::{Error, PgTransaction}` | `pack_db::postgres::{Error, PgTransaction}` |
+| `pack_repo::LocalRepo` | `pack_pg_wire::LocalRepo` for direct wire access |
+
+Only add [`pack_pg_wire`](pg_wire) if you use the low-level client directly. Pin it to the same Git revision as `pack_db`. For Bazel, its target is `@rattle_pack//crates/db/pg_wire:pack_pg_wire`.
+
+Schema declarations live in `pack_db::schema` so they stay distinct from the query types `Table` and `Column`. If you installed Notes or Dispatch from SQL files, check the [example upgrade paths](../../docs/database-compatibility.md#upgrading-an-existing-project) before running migrations.
+
+For driver authors, [`pack_model`](model) provides the portable contracts at `//crates/db/model:pack_model`. It and the wire client build independently using only the standard library. The [PostgreSQL module](src/postgres.rs) connects them.

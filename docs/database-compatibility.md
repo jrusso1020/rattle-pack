@@ -21,7 +21,9 @@ A bounded read returns at most 64 rows and 64 fields per row. For example, reque
 
 ## Upgrading an existing project
 
-Use the application’s migration version to choose the upgrade path. The two examples have independent histories.
+**Installed from the `v0.5.0` SQL files?** Those scripts created roles and tables without recording a version in `public.pack_migrations`. Running `--migrate` on that schema fails at version 1. Leave the old cluster intact and run `scripts/showcase notes` or `scripts/showcase dispatch` for a fresh disposable cluster. These commands do not transfer existing rows. There is no automatic adoption path.
+
+For an application using the [versioned runner](database.md#schema-migrations), choose the upgrade path by migration version. Notes and Dispatch have independent histories.
 
 | Starting schema | Run with the new binary | Returning to the previous binary |
 | --- | --- | --- |
