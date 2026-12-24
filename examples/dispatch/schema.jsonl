@@ -1,4 +1,4 @@
-{"format": 1, "schema": "public", "version": 4}
+{"format": 1, "schema": "public", "version": 5}
 {"partitioned": false, "table": "activity"}
 {"column": "ticket_id", "expression": null, "generation": "plain", "nullable": false, "table": "activity", "type": "bigint"}
 {"column": "version", "expression": null, "generation": "plain", "nullable": false, "table": "activity", "type": "bigint"}
@@ -36,5 +36,6 @@
 {"constraint": "tickets_version_check", "deferrable": false, "definition": "CHECK (version > 0)", "initially_deferred": false, "kind": "check", "table": "tickets", "validated": true}
 {"definition": "CREATE INDEX tickets_by_project ON public.tickets USING btree (project_id, id)", "index": "tickets_by_project", "primary": false, "table": "tickets", "unique": false, "valid": true}
 {"definition": "CREATE INDEX tickets_by_project_status ON public.tickets USING btree (project_id, status, id)", "index": "tickets_by_project_status", "primary": false, "table": "tickets", "unique": false, "valid": true}
+{"definition": "CREATE INDEX tickets_by_title ON public.tickets USING gin (title public.gin_trgm_ops)", "index": "tickets_by_title", "primary": false, "table": "tickets", "unique": false, "valid": true}
 {"definition": "CREATE UNIQUE INDEX tickets_pkey ON public.tickets USING btree (id)", "index": "tickets_pkey", "primary": true, "table": "tickets", "unique": true, "valid": true}
 {"definition": "CREATE UNIQUE INDEX tickets_public_id_key ON public.tickets USING btree (public_id)", "index": "tickets_public_id_key", "primary": false, "table": "tickets", "unique": true, "valid": true}

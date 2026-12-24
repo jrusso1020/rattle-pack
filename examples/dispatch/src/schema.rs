@@ -1,6 +1,7 @@
 //! Explicit administrative command for the disposable sandbox only.
 use pack_db::schema::{
-    AlterColumn, BigInt, Change, Column, DefaultValue, Index, Kind, SchemaError, Table, Text, Uuid,
+    AlterColumn, BigInt, Change, Column, DefaultValue, Index, IndexMethod, Kind, OperatorClass,
+    SchemaError, Table, Text, Uuid,
 };
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
@@ -85,7 +86,25 @@ GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;",
         )],
         &[Change::DropIndex("tickets_by_project_status")],
     )?;
-    Ok(vec![create, time, identifiers, lookup])
+    // This disposable database owns pg_trgm. Never adopt a shared installation.
+    let search = Migration::reversible_schema(
+        5,
+        "tickets_by_title",
+        PostgresSchema,
+        &[
+            Change::CreateExtension("pg_trgm"),
+            Change::CreateIndex(
+                Index::new("tickets_by_title", "tickets")
+                    .using(IndexMethod::Gin)
+                    .key(OperatorClass::GinTrgm("public").on("title")),
+            ),
+        ],
+        &[
+            Change::DropIndex("tickets_by_title"),
+            Change::DropExtension("pg_trgm"),
+        ],
+    )?;
+    Ok(vec![create, time, identifiers, lookup, search])
 }
 
 pub enum Mode {
@@ -107,7 +126,16 @@ pub fn run(mode: Mode) -> u8 {
         }
     };
     let result = match mode {
-        Mode::Status => db.migration_status(&changes),
+        Mode::Status => {
+            match db.extension_status("pg_trgm") {
+                Ok(status) => println!("pg_trgm: {:?}", status),
+                Err(error) => {
+                    eprintln!("Extension status failed: {:?}", error);
+                    return 1;
+                }
+            }
+            db.migration_status(&changes)
+        }
         Mode::Export => {
             return match db.export_schema(&changes) {
                 Ok(()) => 0,

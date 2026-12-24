@@ -71,6 +71,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Cast writable inputs | `cast!`, `Params`, `Column::cast` | [Dispatch input](../../examples/dispatch/src/input.rs) |
 | Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
 | [Build ordered and covering indexes](../../docs/database.md#index-methods-and-covering-columns) | `schema::Index`, `schema::IndexMethod`, `Order` | [Parcel queue and route search](examples/fields.rs) |
+| [Install extensions and specify operator classes](../../docs/database.md#extensions-and-operator-classes) | `schema::Change`, `schema::OperatorClass`, `Postgres::extension_status` | [Dispatch title search](../../examples/dispatch/src/schema.rs) |
 | [Name and enforce database rules](../../docs/database.md#named-checks-unique-keys-and-exclusions) | `schema::Check`, `schema::Unique`, `schema::Exclusion` | [Studio swaps](examples/constraints.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
 | Validate and decode a record | `model!`, `Id`, `Text`, `Model` | [Notes](../../examples/notes/src/model.rs) |
