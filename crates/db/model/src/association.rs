@@ -306,7 +306,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     }
 
     /// Scope a child update by both its key and the declared parent link.
-    /// Choose a child key unique within the parent. The link cannot be reassigned.
+    /// Choose a child key unique within the parent. Both keys stay fixed.
     pub fn update_by_key<T: BindValue>(
         self,
         parent: K::Key,
@@ -315,7 +315,7 @@ impl<P: Entity, C: Entity, K: ForeignKey> HasMany<P, C, K> {
     ) -> Result<Update<C>, BuildError> {
         let owner = self.foreign_column.name;
         let update = Update::new(C::table()?, key, value)?.filter(self.foreign_column, &parent)?;
-        Ok(update.protect_keys(owner, None))
+        Ok(update.protect_keys(owner, Some(key.name)))
     }
 
     /// Delete one child by its parent and a key unique within that parent.

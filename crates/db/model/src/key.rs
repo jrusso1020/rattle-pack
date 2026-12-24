@@ -192,14 +192,15 @@ impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> CompositeHasMany<P,
             .protect_keys(first.name, Some(second.name)))
     }
 
-    /// Scope an edit by the parent pair and a key unique within that parent.
+    /// Scope an edit by the parent pair and a locally unique child key. All three stay fixed.
     pub fn update_by_key<T: BindValue>(
         &self,
         parent: (A, B::Key),
         key: Column<C, T>,
         value: &T,
     ) -> Result<Update<C>, BuildError> {
-        self.foreign.update(parent)?.filter(key, value)
+        let update = self.foreign.update(parent)?.filter(key, value)?;
+        Ok(update.protect_child(key.name))
     }
 
     /// Delete a child only when the full parent pair matches.
