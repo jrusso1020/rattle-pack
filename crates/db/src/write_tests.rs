@@ -1634,6 +1634,10 @@ mod record_keys {
             Err(BuildError::ProtectedColumn)
         ));
         assert!(matches!(
+            edit()?.set_default(Comment::number()?),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
             edit()?.set(Comment::issue()?, &issue.slug),
             Err(BuildError::ProtectedColumn)
         ));

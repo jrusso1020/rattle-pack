@@ -1550,7 +1550,7 @@ pub mod ticket_changes {
 ```
 
 - Choose a child key unique within the parent. Authorize access to that parent in your application. The association supplies the key. Add a foreign key constraint in the migration to enforce referential integrity.
-- These builders protect every column in the declared parent link. `update_by_key` also protects the child key used to find the row. Trying to change one of these keys through the association returns `BuildError::ProtectedColumn`. To renumber a child, use an explicit model update scoped by the old child key and every owner column.
+- These builders protect every column in the declared parent link. `update_by_key` also protects the child key used to find the row. Trying to assign or reset one of these keys through the association returns `BuildError::ProtectedColumn`. To renumber a child, use an explicit model update scoped by the old child key and every owner column.
 - Conflict targets must include every protected column, including for find-or-create. A target that omits one returns `BuildError::ProtectedColumn` before execution.
 - Use `insert(&parent)` for a batch of known parents. Like `set_from`, `insert_by_key` is for a single insert and cannot be combined with find-or-create.
 

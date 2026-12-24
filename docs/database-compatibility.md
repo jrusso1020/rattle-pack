@@ -32,6 +32,7 @@ If `pg_trgm` is already installed, Dispatch rejects version 5 and leaves the exi
 
 When updating library consumers, check these source changes.
 
+- [`has_many` updates](database.md#writing-through-a-has-many-association) now keep the child key passed to `update_by_key` fixed. If you need to renumber a child, build an explicit model update scoped by the old child key and every owner column.
 - Prefer [`schema::Column::new`](database.md#typed-column-defaults) for typed DDL. Existing struct literals need `default: None` to preserve their behavior.
 - Custom drivers that override [`Database::optional`](database.md#looking-up-one-parent) can use the default implementation or accept `query: impl OptionalQuery<Output = M>`. Ordinary `db.optional(query)` calls still work.
 - Review exhaustive matches on `schema::Change`, `schema::DefaultValue`, `schema::SchemaError` and `migration::MigrationError`. The PostgreSQL driver adds `PoolTimeout`, `PoolQueueFull` and `QueryCanceled`. [Schema export](database.md#restoring-a-postgresql-structure) through a Unix proxy reports `DumpError::RequiresLoopback`.
