@@ -37,13 +37,16 @@ SQL
   grep -Fq 'Revert { version: 5' "$tmp/dependent"
   [[ $(sql -Atc "SELECT max(version) = 5 AND to_regclass('public.tickets_by_title') IS NOT NULL
     AND to_regclass('public.project_search') IS NOT NULL FROM pack_migrations") == t ]]
+  expect_schema_drift examples/dispatch/schema.jsonl 'Unexpected index "project_search" on "projects"'
   sql -q -c 'DROP INDEX public.project_search'
   docker exec "$client" /tmp/migrator --revert-to 3
   [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NULL
     AND to_regclass('public.tickets_by_title') IS NULL
     AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_trgm')") == t ]]
   check_structure_restore "$dispatch_binary" dispatch_app examples/dispatch/schema.jsonl
-  docker exec "$client" /tmp/migrator --migrate
+  # A step limit larger than the remaining two versions stops at the manifest.
+  docker exec "$client" /tmp/migrator --migrate --from 3 --step 10
+  docker exec "$client" /tmp/migrator --check-migrations
   [[ $(sql -Atc 'SELECT public_id FROM tickets WHERE id = 1') == "$ticket_key" ]]
   [[ $(sql -Atc "SELECT to_regclass('public.tickets_by_project_status') IS NOT NULL") == t ]]
   start_app "$dispatch_binary" --request-timeout-ms 3000

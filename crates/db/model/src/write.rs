@@ -38,6 +38,19 @@ fn check_write<M: Model>(column: Name, inserting: bool) -> Result<(), BuildError
     }
 }
 
+// All update and delete renderers, including bulk writes, share this rule.
+// A plain equality filter cannot substitute for a compare-and-increment lock.
+fn require_version<M: Model>(selected: Option<Name>) -> Result<(), BuildError> {
+    if let Some(column) = M::lock_column()? {
+        if selected != Some(column.name) {
+            return Err(BuildError::VersionRequired {
+                column: column.name,
+            });
+        }
+    }
+    Ok(())
+}
+
 // Compare only fields assigned by this statement. PostgreSQL compares NULLs
 // safely and keeps the timestamp of an unchanged row even during an upsert.
 fn update_clock(column: Name, prefix: &str, differences: Vec<String>) -> String {
@@ -63,6 +76,9 @@ impl WriteAction for New {
 
 impl WriteAction for Existing {
     fn check_field<M: Model>(&self, column: Name) -> Result<(), BuildError> {
+        if self.resets.contains(&column) {
+            return Err(BuildError::DuplicateColumn);
+        }
         check_write::<M>(column, false)
     }
 }
@@ -86,6 +102,8 @@ pub struct Existing {
     conditions: Vec<(Name, Vec<u8>)>,
     lock: Option<Name>,
     guards: Vec<Name>,
+    // DEFAULT is an expression, never a bound value or an explicit NULL.
+    resets: Vec<Name>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -151,12 +169,19 @@ impl<M: Model> Delete<M> {
         Ok(self)
     }
 
+    /// Compare the declared lock column without incrementing it.
+    pub fn expect_version(mut self, expected: Id) -> Result<Self, BuildError> {
+        self.scope = self.scope.expect_version(expected)?;
+        Ok(self)
+    }
+
     /// Compare the expected version atomically. The returned row retains its version.
     pub fn optimistic_lock(
         mut self,
         column: Column<M, Id>,
         expected: Id,
     ) -> Result<Self, BuildError> {
+        require_version::<M>(Some(column.name))?;
         self.scope = self.scope.compare_version(column, expected)?;
         Ok(self)
     }
@@ -169,6 +194,7 @@ impl<M: Model> Delete<M> {
 
     /// Preview a scoped deletion of all matches without RETURNING.
     pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
+        require_version::<M>(self.scope.action.lock)?;
         let sql = format!("DELETE FROM {}", self.scope.target());
         let conditions = std::mem::take(&mut self.scope.action.conditions);
         self.scope.finish(sql, conditions)
@@ -191,10 +217,15 @@ impl<'a, M: Model> Edit<'a, M> {
         key: Column<M, T>,
     ) -> Result<Self, BuildError> {
         let value = key.original(original)?.ok_or(BuildError::NullKey)?;
+        let mut update = Update::new(table, key, value)?;
+        if let Some(version) = M::lock_column()? {
+            let expected = *version.original(original)?.ok_or(BuildError::NullKey)?;
+            update = update.compare_version(version, expected)?;
+        }
         Ok(Self {
             original,
             key: key.name,
-            update: Update::new(table, key, value)?,
+            update,
         })
     }
 
@@ -237,6 +268,13 @@ impl<'a, M: Model> Edit<'a, M> {
         Ok(self)
     }
 
+    /// Request the database default. The stored value is unknown until the write.
+    pub fn set_default<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.reset(column.name)?;
+        self.update = self.update.set_default(column)?;
+        Ok(self)
+    }
+
     fn reset(&mut self, name: Name) -> Result<(), BuildError> {
         self.update.check(name)?;
         check_write::<M>(name, false)?;
@@ -244,18 +282,21 @@ impl<'a, M: Model> Edit<'a, M> {
             return Err(BuildError::ProtectedColumn);
         }
         self.update.fields.retain(|(field, _)| *field != name);
+        self.update.action.resets.retain(|field| *field != name);
         Ok(())
     }
 
     pub fn changed<T>(&self, column: &Column<M, T>) -> bool {
-        self.update
-            .fields
-            .iter()
-            .any(|(name, _)| *name == column.name)
+        self.update.action.resets.contains(&column.name)
+            || self
+                .update
+                .fields
+                .iter()
+                .any(|(name, _)| *name == column.name)
     }
 
     pub fn has_changes(&self) -> bool {
-        !self.update.fields.is_empty()
+        !self.update.is_empty()
     }
 
     /// The returned update keeps the edit's key protected against reassignment.
@@ -385,7 +426,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         Ok(self)
     }
 
-    fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
+    fn check_target(&self, name: Name) -> Result<(), BuildError> {
         self.check(name)?;
         self.action.check_field::<M>(name)?;
         if self.protected_keys.contains(&name) {
@@ -394,6 +435,11 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         if self.fields.iter().any(|(field, _)| *field == name) {
             return Err(BuildError::DuplicateColumn);
         }
+        Ok(())
+    }
+
+    fn check_assignment(&self, name: Name) -> Result<(), BuildError> {
+        self.check_target(name)?;
         if self.fields.len() >= MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
@@ -574,9 +620,22 @@ impl<M: Model> Update<M> {
                 conditions: Vec::new(),
                 lock: None,
                 guards: Vec::new(),
+                resets: Vec::new(),
             },
         }
         .filter(key, value)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.action.resets.is_empty()
+    }
+
+    /// Reset a writable field to its current database default. PostgreSQL
+    /// uses NULL if no default is defined. A reset touches the update clock.
+    pub fn set_default<T>(mut self, column: Column<M, T>) -> Result<Self, BuildError> {
+        self.check_target(column.name)?;
+        self.action.resets.push(column.name);
+        Ok(self)
     }
 
     /// Add a required equality, for example a parent key or expected state.
@@ -614,7 +673,17 @@ impl<M: Model> Update<M> {
 
     /// Compare a positive version and increment it in the same statement.
     pub fn optimistic_lock(self, column: Column<M, Id>, expected: Id) -> Result<Self, BuildError> {
-        check_write::<M>(column.name, false)?;
+        if M::lock_column()?.is_some() {
+            require_version::<M>(Some(column.name))?;
+        } else {
+            check_write::<M>(column.name, false)?;
+        }
+        self.compare_version(column, expected)
+    }
+
+    /// Check the model's declared version and increment it on a successful update.
+    pub fn expect_version(self, expected: Id) -> Result<Self, BuildError> {
+        let column = M::lock_column()?.ok_or(BuildError::NoLockVersion)?;
         self.compare_version(column, expected)
     }
 
@@ -637,31 +706,56 @@ impl<M: Model> Update<M> {
 
     /// Preview a scoped update of all matches without RETURNING.
     pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
-        if self.fields.is_empty() {
+        if self.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
+        require_version::<M>(self.action.lock)?;
+        // Clearing an eight-column link needs nine predicates. Keep every
+        // predicate bound and use static SQL NULL for an oversized clear.
+        let clear = self.fields.len() + self.action.conditions.len() > MAX_BINDINGS
+            && self.fields.iter().all(|(_, value)| value.is_none());
         let mut assignments = Vec::new();
         for (index, (name, _)) in self.fields.iter().enumerate() {
             if Some(*name) == self.action.lock {
                 return Err(BuildError::DuplicateColumn);
             }
-            assignments.push(format!("\"{name}\" = ${}", index + 1));
+            assignments.push(if clear {
+                format!(r#""{name}" = NULL"#)
+            } else {
+                format!(r#""{name}" = ${}"#, index + 1)
+            });
+        }
+        for name in &self.action.resets {
+            if Some(*name) == self.action.lock {
+                return Err(BuildError::DuplicateColumn);
+            }
+            assignments.push(format!(r#""{name}" = DEFAULT"#));
         }
         if let Some(name) = self.action.lock {
             assignments.push(format!("\"{name}\" = \"{name}\" + 1"));
         }
         if let Some(column) = self.table.updated_at {
-            if self.action.lock.is_some() {
+            // A default can be volatile and cannot be compared as a value.
+            if self.action.lock.is_some() || !self.action.resets.is_empty() {
                 assignments.push(format!(r#""{column}" = statement_timestamp()"#));
             } else {
                 let comparisons = self
                     .fields
                     .iter()
                     .enumerate()
-                    .map(|(i, (name, _))| format!(r#""{name}" IS DISTINCT FROM ${}"#, i + 1))
+                    .map(|(i, (name, _))| {
+                        if clear {
+                            format!(r#""{name}" IS NOT NULL"#)
+                        } else {
+                            format!(r#""{name}" IS DISTINCT FROM ${}"#, i + 1)
+                        }
+                    })
                     .collect();
                 assignments.push(update_clock(column, "", comparisons));
             }
+        }
+        if clear {
+            self.fields.clear();
         }
         let sql = format!("UPDATE {} SET {}", self.target(), assignments.join(", "));
         let conditions = std::mem::take(&mut self.action.conditions);

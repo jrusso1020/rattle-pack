@@ -1,5 +1,6 @@
 //! PostgreSQL sessions, migration rendering and errors for local development.
 pub mod catalog;
+pub mod cli;
 pub mod dump;
 mod explain;
 pub use explain::{ExplainError, PlanKind, QueryPlan};
@@ -7,25 +8,86 @@ mod locking;
 mod migration;
 mod schema;
 pub use locking::RowLock;
-pub use schema::PostgresSchema;
+pub use schema::{ConcurrentIndexError, PostgresSchema};
 
 use super::savepoint;
 use pack_model::database::{
-    Database, SavepointError, SavepointSession, Session, StreamingSession, TransactionIsolation,
+    Database, SandboxSession, SavepointError, SavepointSession, Session, StreamingSession,
+    TransactionIsolation,
 };
 use pack_model::{
     BulkSession, BulkStatement, ConstraintKind, Dialect, PageLimit, RawRow, RawRows,
     ReturningSession, WriteSession, WriteStatement,
 };
-pub use pack_pg_wire::{Constraint, Error, Isolation, Violation};
+pub use pack_pg_wire::{
+    CancelToken, Constraint, Error, Isolation, PoolOptions, PoolStats, QueryBatch, QueryEvent,
+    QueryKind, QueryLog, QueryOutcome, Violation,
+};
 use pack_pg_wire::{LocalRepo, Transaction};
 
-/// Private IPv4 loopback, trust authentication only. No connections are pooled.
+/// Clones share any configured pool. The default constructor uses trusted loopback.
+#[derive(Clone)]
 pub struct Postgres<'a>(LocalRepo<'a>);
 
 impl<'a> Postgres<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
         Ok(Self(LocalRepo::new(port, database, user)?))
+    }
+
+    /// Connect through a trusted local PostgreSQL TLS proxy on an absolute,
+    /// private Unix socket path. The proxy must verify the server identity
+    /// and provide a client certificate. PostgreSQL must require cert auth.
+    /// No TLS runs on the local Unix socket. No TCP fallback is attempted.
+    #[cfg(unix)]
+    pub fn via_mtls_proxy(socket: &str, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        Ok(Self(LocalRepo::via_mtls_proxy(socket, database, user)?))
+    }
+
+    /// Create a client with its own lazy pool of 1 to 64 connections.
+    /// The wait budget covers capacity only. Zero fails fast when busy.
+    /// Clones and clients derived with logging or caching share this pool.
+    pub fn with_pool(&self, capacity: usize, wait: std::time::Duration) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pool(capacity, wait)?))
+    }
+
+    /// Create a client with a new pool and the supplied checkout and idle limits.
+    pub fn with_pool_options(&self, options: PoolOptions) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pool_options(options)?))
+    }
+
+    /// Snapshot of this client's pool, or None for a client without pooling.
+    pub fn pool_stats(&self) -> Option<PoolStats> {
+        self.0.pool_stats()
+    }
+
+    /// Reuse up to 64 generated statements on each transaction connection.
+    /// Capacity zero (the default) keeps unnamed statements. The returned
+    /// client preserves the query log and leaves the original client unchanged.
+    pub fn with_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        Ok(Self(self.0.with_statement_cache(capacity)?))
+    }
+
+    /// Retain 1 to 64 generated statements per physical connection across
+    /// transactions on an existing pool. Use only with a stable, trusted
+    /// schema and role. Standalone operations clear retained statements.
+    pub fn with_pooled_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        Ok(Self(self.0.with_pooled_statement_cache(capacity)?))
+    }
+
+    /// Return a client that reports a new [CancelToken] for each standalone
+    /// operation or transaction. Clones share the listener and existing pool.
+    /// The listener holds a checkout. Forward the token and return promptly.
+    pub fn with_cancel_listener(
+        &self,
+        listener: impl Fn(CancelToken) + Send + Sync + 'static,
+    ) -> Self {
+        Self(self.0.with_cancel_listener(listener))
+    }
+
+    /// Return a client that records bounded diagnostics for new calls and
+    /// transactions. The original client keeps its current settings.
+    pub fn with_query_log(&self, log: &QueryLog) -> Self {
+        Self(self.0.with_query_log(log))
     }
 }
 
@@ -33,10 +95,23 @@ impl<'a> Postgres<'a> {
 pub struct PgTransaction(Transaction);
 
 impl PgTransaction {
+    /// Obtain a handle for [CancelToken::cancel_query] on another thread.
+    /// A cancellation attempt requires full rollback and retires this socket.
+    pub fn cancel_token(&mut self) -> Result<CancelToken, Error> {
+        self.0.cancel_token()
+    }
+
     /// Set a transaction-local timeout for each attempted lock acquisition.
     /// Accepts whole milliseconds from 1 to 2999, below the driver's I/O timeout.
     pub fn set_lock_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {
         self.0.set_lock_timeout(timeout)
+    }
+
+    /// Set the server budget for each subsequent statement in this transaction.
+    /// Accepts whole milliseconds from 1 to 2999. PostgreSQL reports a timeout
+    /// or external cancellation as [Error::QueryCanceled].
+    pub fn set_statement_timeout(&mut self, timeout: std::time::Duration) -> Result<(), Error> {
+        self.0.set_statement_timeout(timeout)
     }
 }
 
@@ -81,6 +156,7 @@ impl Session for PgTransaction {
                 | Error::SerializationFailure
                 | Error::Deadlock
                 | Error::LockNotAvailable
+                | Error::QueryCanceled
         )
     }
     fn commit(self) -> Result<(), Error> {
@@ -88,6 +164,12 @@ impl Session for PgTransaction {
     }
     fn rollback(self) -> Result<(), Error> {
         self.0.rollback()
+    }
+}
+
+impl SandboxSession for PgTransaction {
+    fn check_constraints(&mut self) -> Result<(), Error> {
+        self.0.check_constraints()
     }
 }
 
@@ -183,6 +265,15 @@ mod tests {
         assert!(Postgres::new(5432, "pack", "").is_err());
         let db = Postgres::new(5432, "pack", "pack_app").unwrap();
         assert!(db.dialect() == Dialect::Postgres);
+        assert!(db
+            .with_statement_cache(64)
+            .unwrap()
+            .with_statement_cache(0)
+            .is_ok());
+        assert!(matches!(
+            db.with_statement_cache(65),
+            Err(Error::InvalidInput)
+        ));
         assert!(db.select("DELETE FROM notes", &[], 1) == Err(Error::InvalidInput));
     }
 }

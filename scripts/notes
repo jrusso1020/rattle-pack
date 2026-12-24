@@ -20,6 +20,19 @@ notes_binary="$tmp/notes"
   . scripts/isolated-db
   start_database
   docker cp "$notes_binary" "$client:/tmp/migrator"
+  # Two different drafts for the same next version must never overwrite one another.
+  docker exec "$client" mkdir /tmp/drafts
+  docker exec "$client" /tmp/migrator --generate-migration /tmp/drafts notes_by_created --index notes created_at id
+  if docker exec "$client" /tmp/migrator --generate-migration /tmp/drafts another_change; then exit 1; fi
+  docker cp "$client:/tmp/drafts" "$tmp/"
+  grep -Fq 'Index::new("notes_by_created", "notes")' "$tmp"/drafts/v*.rs
+  docker exec "$client" /tmp/migrator --migration-sql 1 | cmp - examples/notes/src/migrations/001_notes.sql
+  code=0
+  docker exec "$client" /tmp/migrator --migrate --from 0 --step 0 2>"$tmp/usage" || code=$?
+  [[ $code == 2 ]]
+  code=0
+  docker exec "$client" /tmp/migrator --check-migrations || code=$?
+  [[ $code == 4 && $(sql -Atc "SELECT to_regclass('public.pack_migrations') IS NULL") == t ]]
   docker exec "$client" /tmp/migrator --migrate-to 1
   sql -q -c "INSERT INTO public.notes(body) VALUES ('original note'), ('second note')"
   docker exec "$client" /tmp/migrator --migrate-to 2
@@ -27,6 +40,12 @@ notes_binary="$tmp/notes"
   state=$(sql -Atc "SELECT id, body, created_at IS NOT NULL FROM public.notes ORDER BY id")
   [[ $state == $'1|original note|t\n2|second note|t' ]]
   [[ $(sql -Atc 'SELECT array_agg(version ORDER BY version) FROM public.pack_migrations') == '{1,2}' ]]
+  # Replaying this scheduled job must not consume the next version.
+  docker exec "$client" /tmp/migrator --migrate --from 2 --step 1
+  code=0
+  docker exec "$client" /tmp/migrator --migrate --from 2 --step 1 >"$tmp/stale" 2>&1 || code=$?
+  [[ $code == 1 && $(sql -Atc 'SELECT max(version) FROM public.pack_migrations') == 3 ]]
+  grep -Fq 'Expected schema version 2, found 3.' "$tmp/stale"
   docker exec "$client" /tmp/migrator --migrate
   [[ $(sql -Atc "SELECT count(*) FROM notes n JOIN note_revisions r
     ON n.id = r.note_id AND n.body = r.body AND n.version = r.version
@@ -45,7 +64,10 @@ notes_binary="$tmp/notes"
   docker exec "$client" /tmp/migrator --schema-snapshot | cmp - examples/notes/schema.jsonl
   echo 'Upgrade preserved both notes and histories. Public UUIDs survived a repeat install and index rollback.'
   if [[ -n ${PACK_TRANSACTION_EXAMPLE:-} ]]; then
-    docker cp "$PACK_TRANSACTION_EXAMPLE" "$client:/tmp/transaction"
+    # The container runs as a different user. Leave the caller's binary untouched.
+    cp "$PACK_TRANSACTION_EXAMPLE" "$tmp/transaction"
+    chmod 755 "$tmp/transaction"
+    docker cp "$tmp/transaction" "$client:/tmp/transaction"
     docker exec "$client" /tmp/transaction
     [[ $(sql -Atc 'SELECT count(*) FROM public.notes') == 3 ]]
     [[ $(sql -Atc 'SELECT count(*) FROM public.note_revisions') == 3 ]]
@@ -61,6 +83,7 @@ notes_binary="$tmp/notes"
   sql -q -c 'DROP INDEX public.revisions_by_version'
   docker exec "$client" /tmp/migrator --schema-snapshot >"$tmp/drift"
   grep -Fv '"index": "revisions_by_version"' examples/notes/schema.jsonl | cmp - "$tmp/drift"
+  expect_schema_drift examples/notes/schema.jsonl 'Missing index "revisions_by_version" on "note_revisions"'
   echo 'Snapshot detected a missing index at the same schema version.'
 )
 

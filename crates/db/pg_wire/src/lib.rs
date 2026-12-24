@@ -1,15 +1,27 @@
-//! Bounded PostgreSQL v3 queries and transactions for isolated loopback development.
-//! Only non-password authentication on a private loopback is supported.
+//! Bounded PostgreSQL v3 queries on private loopback or via a trusted local TLS proxy.
 
 #[cfg_attr(feature = "rust-compat", path = "rust_compat.rs")]
 mod verified;
 
+mod cancel;
+mod index;
+pub use cancel::CancelToken;
+mod pool;
+use pool::{Connection, Pool, Socket};
+pub use pool::{PoolOptions, PoolStats};
+mod query_log;
+pub use query_log::{QueryBatch, QueryEvent, QueryKind, QueryLog, QueryOutcome};
+
+mod statement;
+use statement::unnamed as prepare_nullable;
 mod transaction;
+mod transport;
+use transport::{Endpoint, Stream};
 
 pub use transaction::{Isolation, Transaction};
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +69,10 @@ impl std::fmt::Debug for Violation {
 pub enum Error {
     InvalidInput,
     Unavailable,
+    /// No pool slot became available within the checkout wait budget.
+    PoolTimeout,
+    /// The configured number of waiting callers was already reached.
+    PoolQueueFull,
     UnsupportedAuthentication,
     Rejected,
     Constraint(Violation),
@@ -64,6 +80,8 @@ pub enum Error {
     Deadlock,
     /// SQLSTATE 55P03, including NOWAIT conflicts and lock timeouts.
     LockNotAvailable,
+    /// SQLSTATE 57014, including statement deadlines and external cancellation.
+    QueryCanceled,
     Protocol,
     TooManyRows,
     /// The transaction cannot continue. A failed session can only be rolled back or dropped.
@@ -82,23 +100,125 @@ fn io_timeout() -> Duration {
     Duration::from_secs(3)
 }
 
-/// Connection settings. Standalone queries and transactions start fresh sessions.
+/// Connection settings. Calls start fresh sessions unless pooling is enabled.
+#[derive(Clone)]
 pub struct LocalRepo<'a> {
-    port: u16,
+    endpoint: Endpoint,
     database: &'a str,
     user: &'a str,
+    trace: query_log::Trace,
+    statement_capacity: usize,
+    retain_statements: bool,
+    pool: Option<Arc<Pool>>,
+    cancel_listener: Option<Arc<dyn Fn(CancelToken) + Send + Sync>>,
 }
 
 impl<'a> LocalRepo<'a> {
     pub fn new(port: u16, database: &'a str, user: &'a str) -> Result<Self, Error> {
-        if port == 0 || !valid_name(user) || !valid_name(database) {
+        if port == 0 {
+            return Err(Error::InvalidInput);
+        }
+        Self::at(Endpoint::Loopback(port), database, user)
+    }
+
+    /// The configured TCP port for clients that reconnect on loopback.
+    /// A Unix proxy has no corresponding loopback endpoint.
+    pub fn loopback_port(&self) -> Option<u16> {
+        match &self.endpoint {
+            Endpoint::Loopback(port) => Some(*port),
+            #[cfg(unix)]
+            Endpoint::Proxy(_) => None,
+        }
+    }
+
+    /// The private Unix socket must belong to a trusted proxy configured for
+    /// PostgreSQL TLS, server name and chain verification and a client key.
+    #[cfg(unix)]
+    pub fn via_mtls_proxy(socket: &str, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        if !socket.starts_with('/') || socket.ends_with('/') || socket.as_bytes().contains(&0) {
+            return Err(Error::InvalidInput);
+        }
+        Self::at(Endpoint::Proxy(Arc::new(socket.to_owned())), database, user)
+    }
+
+    fn at(endpoint: Endpoint, database: &'a str, user: &'a str) -> Result<Self, Error> {
+        if !valid_name(user) || !valid_name(database) {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
-            port,
+            endpoint,
             database,
             user,
+            trace: query_log::Trace::default(),
+            statement_capacity: 0,
+            retain_statements: false,
+            pool: None,
+            cancel_listener: None,
         })
+    }
+
+    /// Create a new lazy pool of 1 to 64 connections. Clones share it.
+    /// A zero wait fails immediately when all slots are occupied.
+    pub fn with_pool(&self, capacity: usize, wait: Duration) -> Result<Self, Error> {
+        self.with_pool_options(PoolOptions::new(capacity, wait))
+    }
+
+    /// Create a distinct pool with optional admission and idle limits.
+    pub fn with_pool_options(&self, options: PoolOptions) -> Result<Self, Error> {
+        Ok(Self {
+            pool: Some(Pool::new(options)?),
+            ..self.clone()
+        })
+    }
+
+    /// Snapshot of this client's pool, if enabled.
+    pub fn pool_stats(&self) -> Option<PoolStats> {
+        self.pool.as_ref().map(|pool| pool.stats())
+    }
+
+    /// Return a new client with the same settings, recording to this log.
+    pub fn with_query_log(&self, log: &QueryLog) -> Self {
+        Self {
+            trace: query_log::Trace::new(log),
+            ..self.clone()
+        }
+    }
+
+    /// Register a fresh token after checkout, once per standalone call or
+    /// transaction. The listener runs synchronously before the first command.
+    /// Forward the token to another thread and return without waiting.
+    pub fn with_cancel_listener(
+        &self,
+        listener: impl Fn(CancelToken) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            cancel_listener: Some(Arc::new(listener)),
+            ..self.clone()
+        }
+    }
+
+    /// Return a client with a cache for generated reads and writes on each
+    /// transaction connection. Zero disables reuse. The maximum is 64.
+    pub fn with_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        if capacity > statement::MAX_CAPACITY {
+            return Err(Error::InvalidInput);
+        }
+        Ok(Self {
+            statement_capacity: capacity,
+            retain_statements: false,
+            ..self.clone()
+        })
+    }
+
+    /// Opt in to retaining up to 64 generated statements per pooled socket
+    /// across explicit transactions. Requires a pool and positive capacity.
+    pub fn with_pooled_statement_cache(&self, capacity: usize) -> Result<Self, Error> {
+        if self.pool.is_none() || capacity == 0 {
+            return Err(Error::InvalidInput);
+        }
+        let mut db = self.with_statement_cache(capacity)?;
+        db.retain_statements = true;
+        Ok(db)
     }
 
     /// Use a fixed SQL statement with $1, $2, ... placeholders. Parameters
@@ -138,48 +258,75 @@ impl<'a> LocalRepo<'a> {
     /// Never supply request text as SQL. The prefix check only catches mistakes.
     pub fn select(&self, sql: &str, params: &[&[u8]], max_rows: usize) -> Result<Vec<Row>, Error> {
         let request = select_request(sql, params, max_rows)?;
-        transaction::read_only(self.connect()?, |stream| {
-            transaction::select(stream, &request, max_rows)
-        })
+        let timer = self.trace.start(QueryKind::Select);
+        timer.rows(self.connect().and_then(|stream| {
+            transaction::read_only(stream, |stream| {
+                transaction::select(stream, &request, max_rows)
+            })
+        }))
     }
 
     /// PostgreSQL 16+ generic plan for a trusted generated SELECT with placeholders.
     /// No parameter values are sent. Raw JSON may contain catalog expressions.
     pub fn explain(&self, sql: &str) -> Result<Vec<u8>, Error> {
         let request = plan_request(sql)?;
-        transaction::read_only(self.connect()?, |stream| explain(stream, &request))
+        let timer = self.trace.start(QueryKind::Explain);
+        let result = self
+            .connect()
+            .and_then(|stream| transaction::read_only(stream, |stream| explain(stream, &request)));
+        timer.finish(result, |_| None)
     }
 
     fn autocommit(&self, request: Vec<u8>, max_rows: usize) -> Result<Vec<Row>, Error> {
-        let mut stream = self.connect()?;
-        let result = exchange(&mut stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows);
-        if synchronized(&result) {
-            terminate(&mut stream);
-        }
-        result
+        let timer = self.trace.start(QueryKind::Statement);
+        timer.rows(self.connect().and_then(|mut conn| {
+            let result = conn.operation(|stream| {
+                exchange(stream, &request, AUTOCOMMIT, max_rows).map(|reply| reply.rows)
+            });
+            conn.finish(&result);
+            result
+        }))
     }
 
     /// Open a private session and begin one explicit transaction.
     pub fn begin(&self) -> Result<Transaction, Error> {
-        Transaction::begin(self.connect()?, None)
+        self.begin_transaction(None)
     }
 
     /// Start a private transaction with an explicit isolation level.
     pub fn begin_at(&self, level: Isolation) -> Result<Transaction, Error> {
-        Transaction::begin(self.connect()?, Some(level))
+        self.begin_transaction(Some(level))
     }
 
-    fn connect(&self) -> Result<TcpStream, Error> {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
-        let timeout = io_timeout();
-        let mut stream =
-            TcpStream::connect_timeout(&addr, timeout).map_err(|_| Error::Unavailable)?;
-        stream
-            .set_read_timeout(Some(timeout))
-            .map_err(|_| Error::Unavailable)?;
-        stream
-            .set_write_timeout(Some(timeout))
-            .map_err(|_| Error::Unavailable)?;
+    fn begin_transaction(&self, level: Option<Isolation>) -> Result<Transaction, Error> {
+        let trace = self.trace.transaction();
+        let timer = trace.start(QueryKind::Begin);
+        let retain = if self.retain_statements {
+            self.statement_capacity
+        } else {
+            0
+        };
+        let result = self
+            .checkout(retain)
+            .and_then(|stream| Transaction::begin(stream, level, trace, self.statement_capacity));
+        timer.finish(result, |_| None)
+    }
+
+    fn connect(&self) -> Result<Connection, Error> {
+        self.checkout(0)
+    }
+
+    fn checkout(&self, retain: usize) -> Result<Connection, Error> {
+        let mut conn = Connection::open(self.pool.as_ref(), || self.open_socket())?;
+        conn.configure_cache(retain)?;
+        if let Some(listener) = &self.cancel_listener {
+            listener(conn.cancel_token()?);
+        }
+        Ok(conn)
+    }
+
+    fn open_socket(&self) -> Result<Socket, Error> {
+        let mut stream = self.endpoint.open()?;
         let mut start = b"\0\x03\0\0user\0".to_vec();
         start.extend_from_slice(self.user.as_bytes());
         start.extend_from_slice(b"\0database\0");
@@ -188,9 +335,43 @@ impl<'a> LocalRepo<'a> {
         let mut packet = Vec::new();
         message(&mut packet, &start);
         stream.write_all(&packet).map_err(|_| Error::Unavailable)?;
-        authenticate(&mut stream)?;
-        Ok(stream)
+        let backend = authenticate(&mut stream)?.map(|key| Backend {
+            endpoint: self.endpoint.clone(),
+            key,
+        });
+        #[cfg(unix)]
+        if matches!(self.endpoint, Endpoint::Proxy(_)) {
+            check_proxy_session(&mut stream)?;
+        }
+        Ok(Socket {
+            stream,
+            backend,
+            statements: None,
+        })
     }
+}
+
+// Protocol 3.0 supplies a process ID and a private key, each four bytes.
+#[derive(Clone)]
+struct Backend {
+    endpoint: Endpoint,
+    key: [u8; 8],
+}
+
+// Catch an accidentally plaintext endpoint or a missing client certificate
+// before handing the socket to a caller. The proxy must verify the server.
+#[cfg(unix)]
+fn check_proxy_session(stream: &mut Stream) -> Result<(), Error> {
+    let query = prepare(
+        "SELECT ssl AND client_dn IS NOT NULL AND version IN ('TLSv1.2', 'TLSv1.3')
+         FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()",
+        &[],
+    )?;
+    let reply = exchange(stream, &query, AUTOCOMMIT, 1)?;
+    if reply.tag != b"SELECT 1\0" || reply.rows != [vec![Some(b"t".to_vec())]] {
+        return Err(Error::UnsupportedAuthentication);
+    }
+    Ok(())
 }
 
 // Generic planning requires the original placeholders with no Bind values.
@@ -205,7 +386,7 @@ fn plan_request(sql: &str) -> Result<Vec<u8>, Error> {
     Ok(packet)
 }
 
-fn explain(stream: &mut TcpStream, request: &[u8]) -> Result<Vec<u8>, Error> {
+fn explain(stream: &mut Stream, request: &[u8]) -> Result<Vec<u8>, Error> {
     stream.write_all(request).map_err(|_| Error::Unavailable)?;
     plan_response(stream)
 }
@@ -253,6 +434,7 @@ fn synchronized<T>(result: &Result<T, Error>) -> bool {
                 | Error::Constraint(_)
                 | Error::SerializationFailure
                 | Error::LockNotAvailable
+                | Error::QueryCanceled
                 | Error::Deadlock
                 | Error::TransactionAborted)
     )
@@ -273,42 +455,14 @@ fn message(packet: &mut Vec<u8>, body: &[u8]) {
 }
 
 fn prepare(sql: &str, params: &[&[u8]]) -> Result<Vec<u8>, Error> {
+    prepare_nullable(sql, &text_fields(params)?)
+}
+
+fn text_fields<'a>(params: &[&'a [u8]]) -> Result<Vec<Option<&'a [u8]>>, Error> {
     if params.len() > 16 {
         return Err(Error::InvalidInput);
     }
-    let mut fields = Vec::with_capacity(params.len());
-    for &value in params {
-        fields.push(Some(value));
-    }
-    prepare_nullable(sql, &fields)
-}
-
-fn prepare_nullable(sql: &str, params: &[Option<&[u8]>]) -> Result<Vec<u8>, Error> {
-    if sql.is_empty() || sql.len() > 8192 || sql.as_bytes().contains(&0) || params.len() > 16 {
-        return Err(Error::InvalidInput);
-    }
-    let mut parse = vec![0];
-    parse.extend_from_slice(sql.as_bytes());
-    parse.extend_from_slice(&[0, 0, 0]);
-    let mut bind = vec![0, 0, 0, 0];
-    bind.extend_from_slice(&(params.len() as u16).to_be_bytes());
-    for &value in params {
-        let Some(value) = value else {
-            verified::bind_null(&mut bind);
-            continue;
-        };
-        if value.len() > 8192 || value.contains(&0) || !verified::bind_text(&mut bind, value) {
-            return Err(Error::InvalidInput);
-        }
-    }
-    bind.extend_from_slice(&[0, 0]);
-    let mut packet = vec![b'P'];
-    message(&mut packet, &parse);
-    packet.push(b'B');
-    message(&mut packet, &bind);
-    // Execute the unnamed portal, then Sync. No simple query interpolation.
-    packet.extend_from_slice(b"E\0\0\0\x09\0\0\0\0\0S\0\0\0\x04");
-    Ok(packet)
+    Ok(params.iter().copied().map(Some).collect())
 }
 
 fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
@@ -356,7 +510,7 @@ fn read_message<R: Read>(stream: &mut R) -> Result<(u8, Vec<u8>), Error> {
     Ok((head[0], body))
 }
 
-fn authenticate<R: Read>(stream: &mut R) -> Result<(), Error> {
+fn authenticate<R: Read>(stream: &mut R) -> Result<Option<[u8; 8]>, Error> {
     let (tag, body) = read_message(stream)?;
     if tag == b'E' {
         return Err(Error::Rejected);
@@ -364,12 +518,18 @@ fn authenticate<R: Read>(stream: &mut R) -> Result<(), Error> {
     if tag != b'R' || body.as_slice() != [0, 0, 0, 0] {
         return Err(Error::UnsupportedAuthentication);
     }
+    let mut key = None;
     for _ in 0..64 {
         let (tag, body) = read_message(stream)?;
         match tag {
             b'E' => return Err(Error::Rejected),
-            b'K' | b'S' | b'N' => {}
-            b'Z' if verified::ready_state(body.as_slice(), b'I') => return Ok(()),
+            b'K' if key.is_none() && body.len() == 8 => {
+                let mut bytes = [0; 8];
+                bytes.copy_from_slice(&body);
+                key = Some(bytes);
+            }
+            b'S' | b'N' => {}
+            b'Z' if verified::ready_state(body.as_slice(), b'I') => return Ok(key),
             _ => return Err(Error::Protocol),
         }
     }
@@ -397,6 +557,7 @@ struct Reply {
 
 enum Phase {
     DescribePlan,
+    Close,
     Parse,
     Bind,
     Execute,
@@ -410,10 +571,21 @@ fn exchange<S: Read + Write>(
     cycle: Cycle,
     max_rows: usize,
 ) -> Result<Reply, Error> {
-    stream.write_all(request).map_err(|_| Error::Unavailable)?;
-    receive(stream, cycle, max_rows)
+    exchange_from(stream, request, cycle, max_rows, Phase::Parse)
 }
 
+fn exchange_from<S: Read + Write>(
+    stream: &mut S,
+    request: &[u8],
+    cycle: Cycle,
+    max_rows: usize,
+    phase: Phase,
+) -> Result<Reply, Error> {
+    stream.write_all(request).map_err(|_| Error::Unavailable)?;
+    receive_from(stream, cycle, max_rows, phase)
+}
+
+#[cfg(test)]
 fn receive<R: Read>(stream: &mut R, cycle: Cycle, max_rows: usize) -> Result<Reply, Error> {
     receive_from(stream, cycle, max_rows, Phase::Parse)
 }
@@ -449,6 +621,7 @@ fn receive_from<R: Read>(
             {
                 Phase::Execute
             }
+            (Phase::Close, b'3') if body.is_empty() => Phase::Parse,
             (Phase::Parse, b'1') if body.is_empty() => Phase::Bind,
             (Phase::Bind, b'2') if body.is_empty() => Phase::Execute,
             (Phase::Execute, b'D') => {
@@ -459,9 +632,10 @@ fn receive_from<R: Read>(
                 Phase::Execute
             }
             (Phase::Execute, b'C') => completion(cycle, body)?,
-            (Phase::DescribePlan | Phase::Parse | Phase::Bind | Phase::Execute, b'E') => {
-                Phase::Rejected(server_error(body.as_slice())?)
-            }
+            (
+                Phase::DescribePlan | Phase::Close | Phase::Parse | Phase::Bind | Phase::Execute,
+                b'E',
+            ) => Phase::Rejected(server_error(body.as_slice())?),
             (Phase::Complete(_), b'E') if cycle.command.is_none() && cycle.success == b'I' => {
                 // Sync can reject an implicit commit after CommandComplete.
                 Phase::Rejected(server_error(body.as_slice())?)
@@ -551,6 +725,7 @@ fn server_error(mut body: &[u8]) -> Result<Error, Error> {
                 b"40001" => Error::SerializationFailure,
                 b"40P01" => Error::Deadlock,
                 b"55P03" => Error::LockNotAvailable,
+                b"57014" => Error::QueryCanceled,
                 _ => Error::Rejected,
             });
         }
@@ -658,7 +833,43 @@ mod tests {
         message(out, body);
     }
 
-    fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {
+    #[cfg(unix)]
+    #[test]
+    fn proxy_requires_an_absolute_socket_path_and_valid_login() {
+        for path in ["", "app.sock", "/tmp/name\0.sock", "/"] {
+            assert!(matches!(
+                LocalRepo::via_mtls_proxy(path, "pack", "reader"),
+                Err(Error::InvalidInput)
+            ));
+        }
+        for (database, user) in [("", "reader"), ("pack", "bad user")] {
+            assert!(matches!(
+                LocalRepo::via_mtls_proxy("/run/pack/app.sock", database, user),
+                Err(Error::InvalidInput)
+            ));
+        }
+    }
+
+    #[test]
+    fn startup_accepts_at_most_one_protocol_3_0_backend_key() {
+        let startup = |keys: &[&[u8]]| {
+            let mut wire = Vec::new();
+            backend(&mut wire, b'R', &[0; 4]);
+            for key in keys {
+                backend(&mut wire, b'K', key);
+            }
+            backend(&mut wire, b'Z', b"I");
+            authenticate(&mut wire.as_slice())
+        };
+        let key = b"12345678";
+        assert_eq!(startup(&[]), Ok(None));
+        assert_eq!(startup(&[key]), Ok(Some(*key)));
+        assert_eq!(startup(&[key, key]), Err(Error::Protocol));
+        assert_eq!(startup(&[b"short"]), Err(Error::Protocol));
+        assert_eq!(startup(&[b"too long!"]), Err(Error::Protocol));
+    }
+
+    pub(super) fn command(rows: &[&[u8]], complete: &[u8], ready: &[u8]) -> Vec<u8> {
         let mut wire = Vec::new();
         backend(&mut wire, b'1', b"");
         backend(&mut wire, b'2', b"");
@@ -668,6 +879,113 @@ mod tests {
         backend(&mut wire, b'C', complete);
         backend(&mut wire, b'Z', ready);
         wire
+    }
+
+    #[test]
+    fn concurrent_index_requires_matching_completion_and_idle_or_reports_uncertainty() {
+        let confirm = |bytes: Vec<u8>| {
+            index::confirmed(
+                receive(&mut bytes.as_slice(), AUTOCOMMIT, 0),
+                b"CREATE INDEX\0",
+            )
+        };
+        assert_eq!(confirm(command(&[], b"CREATE INDEX\0", b"I")), Ok(()));
+        for bytes in [
+            command(&[], b"DROP INDEX\0", b"I"),
+            command(&[], b"CREATE INDEX\0", b"T"),
+            command(&[b"\0\0"], b"CREATE INDEX\0", b"I"),
+            vec![],
+        ] {
+            assert_eq!(confirm(bytes), Err(Error::UnknownOutcome));
+        }
+        let mut canceled = Vec::new();
+        backend(&mut canceled, b'E', b"C57014\0\0");
+        backend(&mut canceled, b'Z', b"I");
+        assert_eq!(confirm(canceled), Err(Error::QueryCanceled));
+    }
+
+    #[test]
+    fn concurrent_index_rejects_invalid_commands_and_budgets_before_checkout() {
+        let db = LocalRepo::new(1, "pack", "test").unwrap();
+        let lock = [b"7".as_slice(), b"1".as_slice()];
+        let sql = "CREATE INDEX CONCURRENTLY jobs_id ON public.jobs (id)";
+        for timeout in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_millis(i32::MAX as u64 + 1),
+        ] {
+            assert_eq!(
+                db.concurrent_index(sql, lock, timeout),
+                Err(Error::InvalidInput)
+            );
+        }
+        for invalid in [
+            "CREATE INDEX jobs_id ON public.jobs (id)",
+            "DROP INDEX CONCURRENTLY x; SELECT 1",
+            "BEGIN",
+        ] {
+            assert_eq!(
+                db.concurrent_index(invalid, lock, Duration::from_secs(1)),
+                Err(Error::InvalidInput)
+            );
+        }
+    }
+
+    #[test]
+    fn late_cancellation_preserves_confirmed_autocommit_and_retires_socket() {
+        use std::net::TcpListener;
+        use std::sync::mpsc::channel;
+        use std::thread;
+
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (send, tokens) = channel();
+        let repo = LocalRepo::new(server.local_addr().unwrap().port(), "pack", "fixture")
+            .unwrap()
+            .with_pool(1, Duration::ZERO)
+            .unwrap()
+            .with_cancel_listener(move |token| assert!(send.send(token).is_ok()));
+        let client = repo.clone();
+        let write = thread::spawn(move || {
+            client.query_one("UPDATE jobs SET worker_id = 1 RETURNING id", &[])
+        });
+
+        // Bound both waits if a regression prevents one of the connections.
+        let (accepted, peers) = channel();
+        let accepts = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = server.accept().unwrap();
+                stream.set_read_timeout(Some(io_timeout())).unwrap();
+                accepted.send(stream).unwrap();
+            }
+        });
+        let mut original = peers.recv_timeout(io_timeout()).unwrap();
+        let mut length = [0; 4];
+        original.read_exact(&mut length).unwrap();
+        let size = u32::from_be_bytes(length) as usize;
+        assert!((8..=256).contains(&size));
+        original.read_exact(&mut vec![0; size - 4]).unwrap();
+        let mut startup = Vec::new();
+        backend(&mut startup, b'R', &[0; 4]);
+        backend(&mut startup, b'K', b"12345678");
+        backend(&mut startup, b'Z', b"I");
+        original.write_all(&startup).unwrap();
+        for tag in b"PBES" {
+            assert_eq!(read_message(&mut original).unwrap().0, *tag);
+        }
+        let token = tokens.recv_timeout(io_timeout()).unwrap();
+        let cancel = thread::spawn(move || token.cancel_query());
+        let mut side = peers.recv_timeout(io_timeout()).unwrap();
+        accepts.join().unwrap();
+        side.read_exact(&mut [0; 16]).unwrap();
+        drop(side);
+        assert_eq!(cancel.join().unwrap(), Ok(true));
+        // Only now deliver confirmation of a write that already committed.
+        original
+            .write_all(&command(&[b"\0\x01\0\0\0\x017"], b"UPDATE 1\0", b"I"))
+            .unwrap();
+        assert_eq!(original.read(&mut [0]).unwrap(), 0);
+        assert_eq!(write.join().unwrap(), Ok(Some(vec![Some(b"7".to_vec())])));
+        assert_eq!(repo.pool_stats().unwrap().idle, 0);
     }
 
     #[test]

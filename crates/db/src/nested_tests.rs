@@ -917,3 +917,76 @@ mod composite {
         ));
     }
 }
+
+mod wide {
+    use super::*;
+
+    model! { struct TaskGroup("task_groups") {
+        org: Id, site: Id, floor: Id, aisle: Id, rack: Id, shelf: Id, bay: Id, slot: Id, revision: Id
+    } }
+    model! { struct Tag("tags") {
+        id: Id, org: Option<Id>, site: Option<Id>, floor: Option<Id>, aisle: Option<Id>,
+        rack: Option<Id>, shelf: Option<Id>, bay: Option<Id>, slot: Option<Id> => "slot_no"
+    } }
+    associations! {
+        has_many TaskGroup::tags(org, site, floor, aisle, rack, shelf, bay, slot)
+            => Tag::group(org?, site?, floor?, aisle?, rack?, shelf?, bay?, slot?);
+    }
+
+    #[test]
+    fn unlink_all_eight_keys_checks_the_child_and_every_owner_field() -> Result<(), BuildError> {
+        let owner =
+            TaskGroup::from_row(&row(&["1", "2", "3", "4", "5", "6", "7", "8", "1"])[0]).unwrap();
+        let tag = Tag::from_row(&row(&["9", "1", "2", "3", "4", "5", "6", "7", "8"])[0]).unwrap();
+        let current = WithChildren {
+            record: owner,
+            children: vec![tag],
+        };
+        let scope = || {
+            TaskGroup::tags()?.nested(
+                (id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8)),
+                Tag::id()?,
+                PageLimit::new(1).unwrap(),
+            )
+        };
+        for name in ["slot", "slot_no"] {
+            let cast = scope()?.cast(Some(&current), Ok(()), &[[(name, "4")]], |_| Ok(()));
+            assert_eq!(
+                cast.err(),
+                Some(vec![child(0, "form", FieldCode::InvalidValue)])
+            );
+        }
+        let draft = scope()?
+            .allow_unlink()
+            .cast(
+                Some(&current),
+                Ok(()),
+                &[[("id", "9"), ("_remove", "unlink")]],
+                |_| Ok(()),
+            )
+            .unwrap();
+        let mut tx = Tx::default();
+        let mut detached = vec![None; 9];
+        detached[0] = Some(b"9".to_vec());
+        tx.results.extend([
+            row(&["1", "2", "3", "4", "5", "6", "7", "8", "2"]),
+            vec![detached],
+        ]);
+        let result = draft
+            .apply(
+                &mut tx,
+                |write, ()| write.set(TaskGroup::revision()?, &id(2)),
+                |_, ()| panic!(),
+            )
+            .unwrap();
+        assert!(result.children.is_empty());
+        let (sql, params) = &tx.writes[1];
+        assert_eq!(sql.matches(" = NULL").count(), 8);
+        assert!(sql.contains(r#"WHERE "id" = $1"#) && sql.contains(r#""slot_no" = $9"#));
+        assert_eq!(
+            *params,
+            row(&["9", "1", "2", "3", "4", "5", "6", "7", "8"])[0]
+        );
+        Ok(())
+    }
+}

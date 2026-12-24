@@ -32,3 +32,26 @@ BEGIN
 END $checks$;
 SQL
 echo 'Independent SQL confirmed both organizations, the retained song, both unlink policies and MATCH FULL.'
+[[ $(sql -Atc 'SELECT org,list,take_no,number,label FROM cues ORDER BY org,list,take_no,number') == \
+  $'1|1|1|1|Start\n1|1|2|1|Lights\n2|1|1|1|Start' ]]
+sql -q <<'SQL'
+DO $checks$
+BEGIN
+    INSERT INTO cues(org,list,take_no,number,label) VALUES (2,1,2,1,'Missing');
+    RAISE EXCEPTION 'cue accepted for a take in another organization';
+EXCEPTION WHEN foreign_key_violation THEN NULL;
+END $checks$;
+SQL
+echo 'Only one take changed. The composite foreign key rejected an unrelated cue.'
+[[ $(sql -Atc 'SELECT org,list,take_no,title FROM recordings ORDER BY id') == \
+  $'1|||Guide\n1|1|3|Lead\n1|1|1|Drums' ]]
+[[ $(sql -Atc 'SELECT name FROM takes WHERE (org,list,number) = (1,1,3)') == Mix ]]
+sql -q <<'SQL'
+DO $checks$
+BEGIN
+    UPDATE recordings SET list = 1 WHERE title = 'Guide';
+    RAISE EXCEPTION 'incomplete recording link accepted';
+EXCEPTION WHEN check_violation THEN NULL;
+END $checks$;
+SQL
+echo 'The recording retained its organization and both edits rolled back after a stale unlink.'

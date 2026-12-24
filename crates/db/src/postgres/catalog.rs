@@ -8,6 +8,9 @@ use pack_model::{BindValue, FieldCode, Jsonb, Migration, Row};
 use pack_pg_wire::MAX_ROWS;
 use std::ops::ControlFlow;
 
+mod drift;
+pub use drift::{Difference, Drift, Object, SchemaDiff, SnapshotError};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CatalogError {
     InvalidNamespace,
@@ -233,7 +236,7 @@ WHERE n.nspname::text = $1
 ORDER BY t.relname::text COLLATE "C", m.section, m.pos, m.label COLLATE "C" LIMIT $2"#;
 
 const MAX_OBJECTS: usize = 8192;
-const MAX_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 
 /// Extension control files belong to the server. Installation is per database.
 #[derive(Debug, PartialEq, Eq)]
@@ -249,13 +252,50 @@ pub enum ExtensionStatus {
     },
 }
 
+/// One version supplied by the server's extension files.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExtensionVersion {
+    pub version: String,
+    pub installed: bool,
+}
+
+fn check_extension_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.len() > 63 || name.as_bytes().contains(&0) {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
 impl Postgres<'_> {
+    /// List server-supplied versions in byte order, independent of upgrade paths.
+    /// Unavailable extensions return an empty list. More than 64 versions
+    /// return an error instead of a partial list.
+    pub fn extension_versions(&self, name: &str) -> Result<Vec<ExtensionVersion>, Error> {
+        check_extension_name(name)?;
+        let rows = self.0.query_many(
+            r#"SELECT version, installed FROM pg_catalog.pg_available_extension_versions
+               WHERE name::text = $1 ORDER BY version COLLATE "C""#,
+            &[name.as_bytes()],
+            MAX_ROWS,
+        )?;
+        rows.into_iter()
+            .map(|fields| {
+                let row = Row::new(&fields, 2).map_err(|_| Error::Protocol)?;
+                let bytes = row.required(0).map_err(|_| Error::Protocol)?;
+                Ok(ExtensionVersion {
+                    version: std::str::from_utf8(bytes)
+                        .map_err(|_| Error::Protocol)?
+                        .to_owned(),
+                    installed: row.boolean(1).map_err(|_| Error::Protocol)?,
+                })
+            })
+            .collect()
+    }
+
     /// Inspect one extension without installing or changing it. An installed
     /// extension can outlive its server files, so its default version may be absent.
     pub fn extension_status(&self, name: &str) -> Result<ExtensionStatus, Error> {
-        if name.is_empty() || name.len() > 63 || name.as_bytes().contains(&0) {
-            return Err(Error::InvalidInput);
-        }
+        check_extension_name(name)?;
         let Some(fields) = self.0.query_one(
             "SELECT a.default_version, e.extversion, n.nspname
              FROM pg_catalog.pg_available_extensions a

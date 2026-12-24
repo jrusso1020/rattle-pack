@@ -1,17 +1,48 @@
 # pack_db
 
-One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16. Use the local driver only with disposable data on isolated loopback.
+One database dependency for Rattle applications. Define a schema, validate input, query typed records and run transactions against PostgreSQL 16 or 17. Use the local driver only with disposable data on isolated loopback.
+
+[Compare the API with Ecto and Active Record](../../docs/database-compatibility.md) or check [PostgreSQL version coverage](../../docs/database-compatibility.md#postgresql-versions).
 
 ## Add it to an application
 
-With sibling checkouts, add this to your Cargo manifest.
+Save the [schema example](#try-a-schema) as `src/main.rs` in a new application. Both routes below print SQL beginning with `CREATE TABLE public.books (` without connecting to PostgreSQL.
+
+### Native Rattle
+
+With a [built Rattle checkout](../../docs/verification.md#separate-crates) and `rattle-pack` next to your application, copy the [module configuration](../../README.md#use-a-package) into `MODULE.bazel`. Create `BUILD.bazel` alongside it.
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "database",
+    crate_edition = "2021",
+    deps = [
+        "@rattle_pack//crates/db:pack_db",
+        "@rattle//library/std",
+    ],
+)
+```
+
+Run `bazel run //:database` from your application directory.
+
+### Cargo compatibility
+
+In a new Cargo binary project next to `rattle-pack`, add `pack_db` to the existing dependencies table in `Cargo.toml`.
 
 ```toml
 [dependencies]
 pack_db = { path = "../rattle-pack/crates/db" }
 ```
 
-For Rattle, [configure the workspace](../../README.md#use-a-package) and depend on `@rattle_pack//crates/db:pack_db` and the standard library. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames.
+Without a local checkout, set `REV` to the full Git commit of the guide you're following and use the command below. The `v0.5.0` tag predates `pack_db`, even though the manifest still says `0.5.0`. If you're upgrading, see [the import changes](#moving-from-separate-database-packages).
+
+```sh
+cargo add pack_db --git https://github.com/jrusso1020/rattle-pack.git --rev "$REV"
+```
+
+Run `cargo run --offline`. Cargo resolves the model and PostgreSQL wire crates through `pack_db`. [Notes](../../examples/notes/Cargo.toml) adds only HTTP. [Dispatch](../../examples/dispatch/Cargo.toml) also uses streaming frames and structured logging.
 
 ## Try a schema
 
@@ -62,7 +93,7 @@ fn main() {
 }
 ```
 
-Run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs) with a renamed foreign key, an optional subtitle, a parent lookup and a conditional checkout. Read about [model types](../../docs/database.md#typed-models), [reusable filters](../../docs/database.md#grouped-filters) and [text patterns](../../docs/database.md#text-search).
+From the Rattle Pack root, run `cargo run --offline -p pack_db --example models` for a [complete model](examples/models.rs). It declares an author’s books with `associations!`, binds the author on insert and checks availability on update. Read about [model types](../../docs/database.md#typed-models), [reusable filters](../../docs/database.md#grouped-filters) and [text patterns](../../docs/database.md#text-search).
 
 Run `scripts/test-migrations` from the repository root to [install, upgrade and recover](examples/migrations.rs) on a private database. Read the [migration guide](../../docs/database.md#schema-migrations) for ordering, locks, validation and rollback. Keep the migration role separate from the serving role.
 
@@ -71,6 +102,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Cast writable inputs | `cast!`, `Params`, `Column::cast` | [Dispatch input](../../examples/dispatch/src/input.rs) |
 | Validate a field and translate errors | `#[validate(...)]`, `FieldCode::key` | [Loan form](examples/models.rs) |
 | [Build ordered and covering indexes](../../docs/database.md#index-methods-and-covering-columns) | `schema::Index`, `schema::IndexMethod`, `Order` | [Parcel queue and route search](examples/fields.rs) |
+| [Pin and upgrade an extension](../../docs/database.md#pinning-and-updating-an-extension) | `CreateExtensionAt`, `UpdateExtension`, `Postgres::extension_versions` | [Book title search](examples/lending.rs) |
 | [Install extensions and specify operator classes](../../docs/database.md#extensions-and-operator-classes) | `schema::Change`, `schema::OperatorClass`, `Postgres::extension_status` | [Dispatch title search](../../examples/dispatch/src/schema.rs) |
 | [Name and enforce database rules](../../docs/database.md#named-checks-unique-keys-and-exclusions) | `schema::Check`, `schema::Unique`, `schema::Exclusion` | [Studio swaps](examples/constraints.rs) |
 | Map constraint errors | `constraint`, `ConstraintKind`, `WriteError::Field` | [Room bookings](examples/constraints.rs) |
@@ -79,7 +111,9 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Generate UUID keys and link child records | `Uuid`, `schema::Uuid`, `associations!` | [Editions and copies](../../docs/database.md#uuid-keys-and-relationships) |
 | Store exact rates or amounts | `Decimal`, `validate::decimal`, `schema::Kind::FixedDecimal` | [Decimal fields and numeric equality](../../docs/database.md#exact-decimals) |
 | Use a named PostgreSQL schema | `PostgresSchema::in_schema`, `model!` | [Archive example](../../docs/database.md#schema-prefixes) |
+| [Draft a typed migration and preview SQL](../../docs/database.md#authoring-a-migration) | `postgres::cli::Draft`, `migration_modules!`, `postgres::cli::run` | [Notes registry](../../examples/notes/src/migrations.rs) and [Dispatch index](../../examples/dispatch/src/migrations/v0005.rs) |
 | [Revert installed versions](../../docs/database.md#reverting-migrations) | `Migration::reversible_schema`, `Migration::with_down`, `Database::revert_to` | [Index rollback and recovery](examples/migrations.rs) |
+| [Check schema drift](../../docs/database.md#checking-for-schema-drift) | `SchemaSnapshot::parse`, `SchemaSnapshot::diff`, `--schema-check` | [Missing revision index](../../scripts/notes) and [unexpected search index](../../scripts/dispatch) |
 | [Inspect a live schema](../../docs/database.md#inspecting-a-live-schema) | `Postgres::inspect_schema`, `Postgres::schema_snapshot` | [Archive metadata](examples/migrations.rs) and [Notes snapshot](../../examples/notes/schema.jsonl) |
 | [Restore a PostgreSQL structure](../../docs/database.md#restoring-a-postgresql-structure) | `Postgres::with_schema_dump`, `Postgres::export_schema` | [pack-db](tools/pack-db) and [both showcases](../../scripts/isolated-db) |
 | Add a column | `schema::Change::AddColumn` | [Notes migrations](../../examples/notes/src/schema.rs) |
@@ -99,6 +133,12 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Protect database defaults and creation-only fields | `#[generated]`, `#[insert_only]`, `default_values` | [Field write rules](../../docs/database.md#generated-and-insert-only-fields) |
 | Create or edit a record | `Book::insert`, `Book::update`, `Database` | [Standalone writes](examples/migrations.rs) |
 | Resume a scan or divide a job between workers | `page_by`, `batches`, `batches_in`, `next_batch` | [Composite cursors](../../docs/database.md#composite-cursors-and-worker-ranges) and [nullable and text keys](../../docs/database.md#nullable-and-text-cursors) |
+| Limit simultaneous workers and waiting callers | `postgres::PoolOptions`, `Postgres::with_pool_options`, `pool_stats` | [Connection pooling](../../docs/database.md#connection-pooling) |
+| Interrupt a read or write | `Postgres::with_cancel_listener`, `PgTransaction::cancel_token`, `CancelToken::cancel_query` | [Cancellation and rollback](../../docs/database.md#canceling-a-running-operation) |
+| Set a deadline on a statement | `PgTransaction::set_statement_timeout` | [Worker recovery](../../docs/database.md#statement-timeouts) |
+| [Reuse SQL across pooled transactions](../../docs/database.md#reusing-statements-across-transactions) | `Postgres::with_pooled_statement_cache` | [Stock counts and timing comparison](examples/bulk.rs) |
+| [Reuse generated SQL in one transaction](../../docs/database.md#reusing-prepared-statements) | `Postgres::with_statement_cache` | [Inventory import](examples/bulk.rs) |
+| Count and time calls without SQL or values | `Postgres::with_query_log`, `postgres::QueryLog` | [Query events](../../docs/database.md#counting-and-timing-queries) |
 | Inspect a plan without running the read | `db.explain`, `tx.explain`, `QueryPlan` | [PostgreSQL 16+ plans](../../docs/database.md#inspecting-a-query-plan) |
 | Stream a filtered result inside a transaction | `StreamingSession`, `stream_all`, `stream_fields` | [Streaming](../../docs/database.md#streaming-inside-a-transaction) |
 | Import a batch or change every match | `insert_all`, `update_all`, `delete_all` | [Inventory](examples/bulk.rs) |
@@ -108,18 +148,18 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Skip stale or repeated supplier quotes | `Conflict::if_newer` | [Versioned upserts](../../docs/database.md#accepting-only-newer-versions) |
 | Replace selected values on a unique conflict | `Conflict::on`, `replace`, `on_conflict` | [Supplier prices](examples/upserts.rs) |
 | Save only changed values | `book.edit`, `Edit::into_update` | [Tracking edits](../../docs/database.md#tracking-edits-to-a-loaded-record) |
-| Edit children under a two-column owner | `CompositeHasMany::nested`, `allow_unlink`, `save` | [Organization and set list](../../docs/database.md#nested-writes-with-composite-owners) |
+| Edit children under a composite owner | `KeyedHasMany::nested`, `allow_unlink`, `save` | [Set lists](../../docs/database.md#nested-writes-with-composite-owners) and [recordings](../../docs/database.md#unlinking-part-of-a-composite-key) |
 | Validate and save a parent and children together | `HasMany::nested`, `cast`, `save`, `apply` | [Nested changesets](../../docs/database.md#nested-changesets) |
 | Unlink or delete a loaded child during a save | `allow_unlink`, `allow_delete`, `ChildChange` | [Explicit removal](../../docs/database.md#removing-children-explicitly) |
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
 | Issue, activate or revoke a member’s card | `insert`, `update`, `delete` | [Has-one writes](../../docs/database.md#writing-through-a-has-one-association) |
-| [Distinguish stale edits from missing rows](../../docs/database.md#checked-writes) | `optimistic_lock`, `guard`, `update_checked`, `WriteOutcome` | [Notes revisions](../../examples/notes/src/model.rs) |
+| [Distinguish stale edits from missing rows](../../docs/database.md#checked-writes) | `#[lock_version]`, `expect_version`, `guard`, `update_checked`, `WriteOutcome` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Share books across UUID shelves | `through`, `replace_by_keys` | [Mixed keys](../../docs/database.md#mixing-uuid-and-integer-keys) |
 | Add, pin or remove a reading-list entry | `attach`, `update_link`, `detach` | [Many-to-many writes](../../docs/database.md#many-to-many-writes) |
 | Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
 | Delete one record with a version check | `Book::delete`, `optimistic_lock`, `delete_checked` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
-| Read by a pair of owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) |
+| Read by two to eight required owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) and [three-column links](../../docs/database.md#linking-three-or-more-columns) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |
 | Keep the loaded owner on each child | `with_inverse`, `WithParent` | [Reusing a loaded parent](../../docs/database.md#reusing-a-loaded-parent) |
@@ -141,6 +181,7 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Claim jobs without waiting for another worker | `LockingSession`, `RowLock`, `set_lock_timeout` | [Work queue](examples/locks.rs) |
 | Choose a transaction snapshot | `TransactionIsolation`, `Isolation` | [On-call roster](../../docs/database.md#transaction-isolation) |
 | Identify a failed step and roll back earlier writes | `plan`, `tap`, `then`, `run` | [Named steps](../../docs/database.md#named-transaction-steps) |
+| Test real writes and roll back successful results | `db.sandbox`, `db.sandbox_at`, `plan.sandbox`, `SandboxError` | [Testing with rollback](../../docs/database.md#testing-with-rollback) |
 | Commit several operations together | `Database`, `Session`, `Postgres` | [Transactions](examples/transaction.rs) |
 
 Run `scripts/showcase upserts` for [composite and partial unique keys](../../docs/database.md#upserts) and two writers competing for the same price. Existing `Change::Index` declarations now need `predicate: None` to keep their original SQL.
@@ -157,16 +198,16 @@ Run `scripts/showcase notes` from the repository root with the [showcase prerequ
 
 1. Insert a note with a bound value and decode its ID and [creation time](../../docs/database.md#utc-timestamps). Bind that instant in a filter and verify the minimum and maximum agree.
 2. Run a typed SELECT through the same session. The transaction sees the new note. A second connection cannot see it.
-3. Return an application error and check the note is absent after rollback.
+3. Return the ID from `db.sandbox` and check the note is absent after rollback.
 4. Submit an empty body and check PostgreSQL reports a typed check constraint error. The service's two test records remain intact.
-5. Start a [named transaction](../../docs/database.md#named-transaction-steps). Insert a note and revision, then attempt a duplicate. Check that the error identifies `duplicate_revision` and that both successful inserts rolled back.
+5. Test a [named transaction](../../docs/database.md#named-transaction-steps) with `plan.sandbox()`. Insert a note and revision and verify cleanup. Run the plan again with a duplicate revision step. Check that the error identifies `duplicate_revision` and that both successful inserts rolled back.
 6. Register an [after-commit callback](../../docs/database.md#transaction-callbacks) inside a savepoint. Check that a failed callback leaves one committed note and revision and the next callback still runs.
 
 Import `pack_db::{Database, Postgres, Session}`. Construct a client with `Postgres::new(5432, "pack", "pack_app")` inside the isolated sandbox.
 
 | Operation | Semantics |
 | --- | --- |
-| `db.all(select)` | A bounded page on a new read-only connection |
+| `db.all(select)` | A bounded page in a read-only transaction |
 | `db.next_batch(&mut scan)`, `tx.next_batch(&mut scan)` | Fetch one page and advance its [cursor](../../docs/database.md#keyset-pages-and-batch-reads) after successful decoding |
 | `db.pluck(select, fields)`, `db.pick(select, fields)` | [Select specific fields](../../docs/database.md#projections-and-aggregates) for a page or its first ordered row |
 | `db.pluck_one(select, fields)` | Read an optional projection and reject duplicates |
@@ -197,12 +238,24 @@ Custom session implementations provide `dialect` and `select` for generated read
 
 The [transaction error](model/src/database.rs) separates begin, operation, rollback and commit failures. A failed rollback preserves the operation error. Treat an unknown commit outcome as requiring reconciliation. The adapter never retries.
 
-Use only trusted generated SQL and static statements. No passwords, TLS, remote connections or pooling are supported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
+Use only trusted generated SQL and static statements. For local workers, [share a bounded pool](../../docs/database.md#connection-pooling) with `db.with_pool(4, wait)?`. On Unix, [connect through a local mutual TLS proxy](../../docs/database.md#postgresql-through-a-mutual-tls-proxy) with `Postgres::via_mtls_proxy`. Direct remote connections and passwords remain unsupported. The [driver contract](../../docs/database.md#adding-a-driver) explains portability and the limits of the text representation.
 
 See [typed writes and associations](../../docs/database.md#typed-writes-and-associations) for scope and rollback behavior. The [PostgreSQL checklist](../../docs/database-roadmap.md) tracks coverage and outstanding work.
 
 ## Moving from separate database packages
 
-Replace `pack_model`, `pack_repo` and `pack_postgres` dependencies in applications with `pack_db`. Import model types, `Database` and `Session` from the crate root. Driver-specific errors and `PgTransaction` live in `pack_db::postgres`. Schema declarations live in `pack_db::schema` so they stay distinct from the query types `Table` and `Column`. The old Cargo paths and Bazel labels have been removed. Replace the three application targets with `@rattle_pack//crates/db:pack_db`. The model target is now `//crates/db/model:pack_model` and the wire target is `//crates/db/pg_wire:pack_pg_wire`. Existing migration SQL stays unchanged.
+For a typed application, replace the old database dependencies with `pack_db`. For Bazel, use `@rattle_pack//crates/db:pack_db`.
 
-For driver authors, [model](model) provides the portable contracts and [pg_wire](pg_wire) implements the PostgreSQL protocol. Both build independently using only the standard library. The [PostgreSQL module](src/postgres.rs) connects them. Direct wire consumers can use `pack_pg_wire` from `crates/db/pg_wire`.
+| Previous import | Current import |
+| --- | --- |
+| `pack_model::Id` | `pack_db::Id` |
+| `pack_model::database::{Database, Session}` | `pack_db::{Database, Session}` |
+| `pack_postgres::Postgres` | `pack_db::Postgres` |
+| `pack_postgres::{Error, PgTransaction}` | `pack_db::postgres::{Error, PgTransaction}` |
+| `pack_repo::LocalRepo` | `pack_pg_wire::LocalRepo` for direct wire access |
+
+Only add [`pack_pg_wire`](pg_wire) if you use the low-level client directly. Pin it to the same Git revision as `pack_db`. For Bazel, its target is `@rattle_pack//crates/db/pg_wire:pack_pg_wire`.
+
+Schema declarations live in `pack_db::schema` so they stay distinct from the query types `Table` and `Column`. If you installed Notes or Dispatch from SQL files, check the [example upgrade paths](../../docs/database-compatibility.md#upgrading-an-existing-project) before running migrations.
+
+For driver authors, [`pack_model`](model) provides the portable contracts at `//crates/db/model:pack_model`. It and the wire client build independently using only the standard library. The [PostgreSQL module](src/postgres.rs) connects them.

@@ -74,6 +74,8 @@ impl ReadField for Binary {
 /// name. Binary limits count raw bytes. Text accepts a domain predicate.
 /// Use `#[generated]` when the database supplies the value and `#[insert_only]`
 /// for values that cannot change after creation. Both remain in RETURNING.
+/// Mark one required Id with `#[lock_version]` to require a version on updates
+/// and deletes. Give it a positive default in the database.
 /// Mark a required Timestamp with `#[updated_at]` for automatic typed
 /// updates. Supply a statement-time default for it in the database schema.
 /// Apply `#[validate(rule)]` to a field for each additional rule. A rule
@@ -178,6 +180,8 @@ macro_rules! declare_model {
         }
 
         impl $crate::Model for $record {
+            $( $crate::model!(@lock $field; $(#[$option $(($rule))?])*); )+
+
             fn field_write(column: &str) -> $crate::FieldWrite {
                 $(
                     if column == $crate::model!(@name $field $(, $source)?) {
@@ -226,6 +230,18 @@ macro_rules! declare_model {
             )
         }
     };
+    // Emit one reader per declaration. A second lock would define the same method twice.
+    (@lock $field:ident;) => {};
+    (@lock $field:ident; #[lock_version] $($rest:tt)*) => {
+        fn lock_column() -> ::std::result::Result<
+            ::std::option::Option<$crate::Column<Self, $crate::Id>>, $crate::BuildError
+        > {
+            Ok(::std::option::Option::Some(Self::$field()?))
+        }
+    };
+    (@lock $field:ident; #[$other:meta] $($rest:tt)*) => {
+        $crate::model!(@lock $field; $($rest)*);
+    };
     (@policy $kind:ident $mode:ident;) => { $crate::FieldWrite::$mode };
     (@policy $kind:ident $mode:ident; #[validate($rule:expr)] $($rest:tt)*) => {
         $crate::model!(@policy $kind $mode; $($rest)*)
@@ -236,11 +252,14 @@ macro_rules! declare_model {
     (@policy $kind:ident Writable; #[insert_only] $($rest:tt)*) => {
         $crate::model!(@policy $kind InsertOnly; $($rest)*)
     };
+    (@policy Id Writable; #[lock_version] $($rest:tt)*) => {
+        $crate::model!(@policy Id Generated; $($rest)*)
+    };
     (@policy Timestamp Writable; #[updated_at] $($rest:tt)*) => {
         $crate::model!(@policy Timestamp UpdatedAt; $($rest)*)
     };
     (@policy $kind:ident $mode:ident; $($rest:tt)+) => {
-        compile_error!("expected #[validate(rule)] or one write rule: #[generated], #[insert_only], or #[updated_at] on Timestamp")
+        compile_error!("expected #[validate(rule)] or one write rule: #[generated], #[insert_only], #[lock_version] on Id, or #[updated_at] on Timestamp")
     };
     (@name $field:ident) => { stringify!($field) };
     (@name $field:ident, $source:literal) => { $source };
@@ -305,7 +324,8 @@ macro_rules! declare_model {
 /// Declare both directions of a has_many or has_one relationship.
 /// Parent keys default to Id. Use `(id: Uuid)` for UUIDs and a trailing `?`
 /// on the foreign field for an optional link. Aliases are preserved.
-/// A has_many pair accepts (org, code), (org, code?) or (org?, code?) on the child.
+/// A has_many link accepts up to eight columns. Nullable child columns must
+/// come last and must be present or absent together, e.g. (org, list?, take?).
 #[macro_export]
 macro_rules! declare_associations {
     ($(
@@ -317,39 +337,54 @@ macro_rules! declare_associations {
                 => $child::$owner($($right)+));
         )+
     };
-    (@declare $vis:vis has_many $parent:ident :: $name:ident ($($fields:tt)+)
-            => $child:ident :: $owner:ident ($fa:ident, $fb:ident $($optional:tt)?)) => {
-        $crate::associations!(@pair $vis $parent::$name($($fields)+) => $child::$owner($fa, $fb, [], $($optional)?));
+    // Zip the two field lists, preserving the child nullability markers.
+    // The last child determines whether the inverse lookup is optional.
+    (@declare $vis:vis has_many $parent:ident :: $name:ident ($a:ident $(: $ta:ident)?, $($more:tt)+)
+            => $child:ident :: $owner:ident ($($right:tt)+)) => {
+        $crate::associations!(@parts [$vis $parent::$name => $child::$owner]
+            [] ($a $(: $ta)?, $($more)+) ($($right)+));
     };
-    (@declare $vis:vis has_many $parent:ident :: $name:ident ($($fields:tt)+)
-            => $child:ident :: $owner:ident ($fa:ident ?, $fb:ident ?)) => {
-        $crate::associations!(@pair $vis $parent::$name($($fields)+) => $child::$owner($fa, $fb, [?], ?));
+    (@parts $relation:tt [$($pairs:tt)*] ($pk:ident $(: $ty:ident)?, $($left:tt)+)
+            ($fk:ident, $($right:tt)+)) => {
+        $crate::associations!(@parts $relation [$($pairs)* ($pk [$($ty)?] $fk [])]
+            ($($left)+) ($($right)+));
     };
-    (@construct $parent:expr, $first:expr, $second:expr,) => {
-        Ok($crate::CompositeHasMany::new($parent, $crate::RecordKey::pair($first, $second)?))
+    (@parts $relation:tt [$($pairs:tt)*] ($pk:ident $(: $ty:ident)?, $($left:tt)+)
+            ($fk:ident ?, $($right:tt)+)) => {
+        $crate::associations!(@parts $relation [$($pairs)* ($pk [$($ty)?] $fk [?])]
+            ($($left)+) ($($right)+));
     };
-    (@construct $parent:expr, $first:expr, $second:expr, ?) => {
-        $crate::CompositeHasMany::optional($parent, $first, $second)
-    };
-    (@pair $vis:vis $parent:ident :: $name:ident ($a:ident $(: $ta:ident)?, $b:ident $(: $tb:ident)?)
-            => $child:ident :: $owner:ident ($fa:ident, $fb:ident, [$($first_opt:tt)?], $($optional:tt)?)) => {
+    (@parts [$vis:vis $parent:ident::$name:ident => $child:ident::$owner:ident]
+            [$(($pk:ident [$($ty:ident)?] $fk:ident [$($marker:tt)?]))+]
+            ($last:ident $(: $end:ident)?) ($field:ident $($optional:tt)?)) => {
         impl $parent {
             $vis fn $name() -> ::std::result::Result<
-                $crate::CompositeHasMany<Self, $child, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?, $($optional)?)>,
+                $crate::KeyedHasMany<Self, $child, (
+                    $($crate::associations!(@key $($ty)?,),)+
+                    $crate::associations!(@key $($end)?, $($optional)?),
+                )>,
                 $crate::BuildError,
             > {
-                // Typed columns erase Option, so check both markers against the record.
+                // Column readers erase Option. Check the record types as well.
                 let _: fn(&$child) -> (
-                    $crate::associations!(@key $($ta)?, $($first_opt)?),
-                    $crate::associations!(@key $($tb)?, $($optional)?),
-                ) = |row| (row.$fa, row.$fb);
-                $crate::associations!(@construct $crate::RecordKey::pair(Self::$a()?, Self::$b()?)?,
-                    $child::$fa()?, $child::$fb()?, $($optional)?)
+                    $($crate::associations!(@key $($ty)?, $($marker)?),)+
+                    $crate::associations!(@key $($end)?, $($optional)?),
+                ) = |row| ($(row.$fk,)+ row.$field);
+                $crate::KeyedHasMany::<Self, $child, (
+                    $($crate::associations!(@key $($ty)?,),)+
+                    $crate::associations!(@key $($end)?, $($optional)?),
+                )>::from_columns(
+                    ($(Self::$pk()?,)+ Self::$last()?),
+                    ($($child::$fk()?,)+ $child::$field()?),
+                )
             }
         }
         impl $child {
             $vis fn $owner() -> ::std::result::Result<
-                $crate::CompositeBelongsTo<Self, $parent, $crate::associations!(@key $($ta)?,), $crate::associations!(@key $($tb)?, $($optional)?)>,
+                $crate::KeyedBelongsTo<Self, $parent, (
+                    $($crate::associations!(@key $($ty)?,),)+
+                    $crate::associations!(@key $($end)?, $($optional)?),
+                )>,
                 $crate::BuildError,
             > {
                 Ok($parent::$name()?.inverse())

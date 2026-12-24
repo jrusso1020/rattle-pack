@@ -1,5 +1,8 @@
 //! Run scripts/showcase fields against a fresh disposable PostgreSQL database.
-use pack_db::schema::{ArrayType, Change, Column, Index, IndexMethod, Kind, Table};
+use pack_db::schema::{
+    AlterColumn::SetDefault, ArrayType, Change, Column, DefaultValue, Index, IndexMethod, Kind,
+    Table,
+};
 use pack_db::{
     db_enum, embed, model, validate, BindValue, BuildError, CastValue, CustomField, Database,
     EmbedSegment, Embedded, EmbeddedRecord, FetchError, FieldCode, Id, Jsonb, Migration, Order,
@@ -449,16 +452,176 @@ fn search_indexes() -> Migration {
     .unwrap()
 }
 
+// The existing route keeps its labels and stages. ADD COLUMN supplies
+// preferences to that route before SET DEFAULT changes future inserts.
+fn route_defaults() -> Migration {
+    let reminders = Column::new("reminder_minutes", Kind::Array(ArrayType::BigInt))
+        .default_value(DefaultValue::BigIntArray(&[60, 15]));
+    let preferences = Column::new("preferences", Kind::Jsonb)
+        .nullable()
+        .default_value(DefaultValue::Jsonb("{}"));
+    Migration::schema(
+        5,
+        "route_defaults",
+        PostgresSchema,
+        &[
+            Change::AddColumn("routes", reminders),
+            Change::AddColumn("routes", preferences),
+            Change::AlterColumn(
+                "routes",
+                "preferences",
+                SetDefault(DefaultValue::Jsonb(r#"{"copy":"driver's"}"#)),
+            ),
+            Change::AlterColumn(
+                "routes",
+                "labels",
+                SetDefault(DefaultValue::EmptyArray(ArrayType::Text)),
+            ),
+            Change::AlterColumn(
+                "routes",
+                "stages",
+                SetDefault(DefaultValue::TextArray(&["owner's hold"])),
+            ),
+        ],
+    )
+    .unwrap()
+}
+
+model! {
+    pub struct RouteSetup("routes") {
+        #[generated]
+        pub id: Id,
+        pub labels: PgArray<String>,
+        pub stages: PgArray<Stage>,
+        pub reminder_minutes: PgArray<i64>,
+        pub preferences: Option<Jsonb>,
+    }
+}
+
+fn start_routes(db: &Postgres<'_>) -> Result<(), BuildError> {
+    let setup = db
+        .insert(RouteSetup::insert()?.default_values()?)
+        .unwrap()
+        .unwrap();
+    assert_eq!(setup.labels, PgArray::new(vec![]).unwrap());
+    assert_eq!(
+        setup.stages,
+        PgArray::from_values(vec![Stage::OnHold]).unwrap()
+    );
+    assert_eq!(
+        setup.reminder_minutes,
+        PgArray::from_values(vec![60, 15]).unwrap()
+    );
+    assert_eq!(
+        setup.preferences,
+        Some(Jsonb::parse(br#"{"copy":"driver's"}"#).unwrap())
+    );
+
+    let opt_out = RouteSetup::insert()?.set_null(RouteSetup::preferences()?)?;
+    assert_eq!(db.insert(opt_out).unwrap().unwrap().preferences, None);
+    println!(
+        "Started two routes with default reminders. Only the second opted out of preferences."
+    );
+    Ok(())
+}
+
+fn concurrent_indexes(db: &Postgres<'static>, changes: &[Migration]) {
+    use pack_db::migration::MigrationSession;
+    use pack_db::postgres::{Constraint, Error};
+    use pack_db::ConcurrentIndexError::Driver;
+    use std::time::{Duration, Instant};
+
+    let admin = db.with_pool(1, Duration::ZERO).unwrap();
+    let budget = Duration::from_secs(15);
+    let name = "routes_by_stage";
+    let index = Index::new(name, "routes").key("stages");
+    let inspect = || {
+        let schema = db.inspect_schema("public").unwrap();
+        schema
+            .table("routes")
+            .unwrap()
+            .indexes
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| (i.valid, i.unique))
+    };
+
+    // A migration owns the lock. Timing out here must leave no index.
+    let mut migration = db.begin().unwrap();
+    assert_eq!(migration.migration_version(changes).unwrap(), 5);
+    assert_eq!(
+        admin.create_index_concurrently("public", &index, Duration::from_millis(100)),
+        Err(Driver(Error::QueryCanceled))
+    );
+    migration.rollback().unwrap();
+    assert_eq!(inspect(), None);
+
+    // The new routes share stages. Inspect the failed unique build before
+    // explicitly removing the index we just created on this disposable table.
+    assert!(matches!(
+        admin.create_index_concurrently("public", &index.clone().unique(), budget),
+        Err(Driver(Error::Constraint(v))) if v.kind == Constraint::Unique
+    ));
+    assert_eq!(inspect(), Some((false, true)));
+    admin
+        .drop_index_concurrently("public", name, budget)
+        .unwrap();
+    assert_eq!(inspect(), None);
+
+    // Poll outside the writer transaction for a fresh statistics snapshot.
+    // Once the build waits on this writer, update other rows independently.
+    let mut holder = db.begin().unwrap();
+    let first =
+        "UPDATE public.routes SET details = details WHERE room_grid IS NOT NULL RETURNING id";
+    assert_eq!(holder.query(first, &[], 1).unwrap().len(), 1);
+    let index = index.include(&["id"]);
+    let worker = admin.clone();
+    let plan = index.clone();
+    let build =
+        std::thread::spawn(move || worker.create_index_concurrently("public", &plan, budget));
+    let start = Instant::now();
+    let locked = "SELECT 1 FROM pg_catalog.pg_stat_progress_create_index
+                  WHERE relid = 'public.routes'::regclass AND command = 'CREATE INDEX CONCURRENTLY'
+                  AND phase = 'waiting for writers before build'";
+    while db.select(locked, &[], 1).unwrap().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "index build never waited for the first writer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut writer = db.begin().unwrap();
+    writer.set_lock_timeout(Duration::from_secs(1)).unwrap();
+    let next = "UPDATE public.routes SET details = details WHERE room_grid IS NULL RETURNING id";
+    assert_eq!(writer.query(next, &[], 2).unwrap().len(), 2);
+    writer.rollback().unwrap();
+    holder.rollback().unwrap();
+    build.join().unwrap().unwrap();
+    assert_eq!(admin.pool_stats().unwrap().idle, 1);
+    assert_eq!(db.migration_status(changes).unwrap().current(), 5);
+    assert_eq!(
+        admin.create_index_concurrently("public", &index, budget),
+        Err(Driver(Error::Rejected))
+    );
+    assert_eq!(inspect(), Some((true, false)));
+    println!("Rebuilt a failed unique index as a covering index while routes remained writable.");
+}
+
 fn main() {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
-    db.migrate(&[
+    let changes = [
         Migration::new(1, "parcels", SCHEMA),
         routes(),
         route_details(),
         search_indexes(),
-    ])
-    .unwrap();
+        route_defaults(),
+    ];
+    db.migrate_to(&changes, 4).unwrap();
     receive(&db).unwrap();
     unknown_stage(&db).unwrap();
     plan_route(&db).unwrap();
+    assert_eq!(db.migrate(&changes).unwrap().applied().len(), 1);
+    assert!(db.migrate(&changes).unwrap().applied().is_empty());
+    start_routes(&db).unwrap();
+    concurrent_indexes(&db, &changes);
 }

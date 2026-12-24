@@ -236,6 +236,7 @@ fn postgres_never_classifies_an_uncertain_commit_as_a_rollback() {
         Error::Deadlock,
         Error::Rejected,
         Error::LockNotAvailable,
+        Error::QueryCanceled,
     ] {
         assert!(PgTransaction::commit_rejected(&error));
     }

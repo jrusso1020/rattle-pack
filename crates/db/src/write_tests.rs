@@ -80,6 +80,107 @@ fn insert_preserves_source_slots_and_omitted_defaults() -> Result<(), BuildError
     Ok(())
 }
 
+model! {
+    struct Draft("drafts") {
+        id: Id,
+        #[lock_version]
+        revision: Id => "row_version",
+        published: bool,
+    }
+}
+
+#[test]
+fn declared_version_is_managed_on_every_write_path() -> Result<(), BuildError> {
+    let id = Id::new(5).unwrap();
+    let required = Some(BuildError::VersionRequired {
+        column: "row_version",
+    });
+    let readonly = Some(BuildError::ReadOnly {
+        column: "row_version",
+    });
+    let update = || Draft::update(Draft::id()?, &id)?.set(Draft::published()?, &true);
+    assert_eq!(
+        Draft::insert()?.set(Draft::revision()?, &id).err(),
+        readonly
+    );
+    assert_eq!(
+        update()?
+            .set_default(Column::<Draft, Id>::mapped("alias", "row_version")?)
+            .err(),
+        readonly
+    );
+    assert_eq!(
+        update()?
+            .filter(Draft::revision()?, &id)?
+            .bulk_statement()
+            .err(),
+        required
+    );
+    assert_eq!(
+        Draft::delete(Draft::id()?, &id)?.statement().err(),
+        required
+    );
+    assert_eq!(update()?.optimistic_lock(Draft::id()?, id).err(), required);
+    let insert = || {
+        Draft::insert()?
+            .set(Draft::id()?, &id)?
+            .set(Draft::published()?, &true)
+    };
+    let replace = super::Conflict::on(Draft::id()?).replace(Draft::published()?)?;
+    assert_eq!(insert()?.on_conflict(replace).err(), required);
+    let skip = insert()?
+        .on_conflict_do_nothing(Draft::id()?)?
+        .statement()?;
+    assert!(!skip
+        .sql()
+        .split(" RETURNING")
+        .next()
+        .unwrap()
+        .contains("row_version"));
+    assert_eq!(
+        Child::delete(Child::id()?, &id)?.expect_version(id).err(),
+        Some(BuildError::NoLockVersion)
+    );
+    Ok(())
+}
+
+#[test]
+fn edits_use_the_loaded_version_and_deletes_only_compare() -> Result<(), BuildError> {
+    let row = Draft {
+        id: Id::new(5).unwrap(),
+        revision: Id::new(2).unwrap(),
+        published: false,
+    };
+    let edit = || row.edit(Draft::id()?);
+    assert!(edit()?
+        .set(Draft::published()?, &false)?
+        .into_update()
+        .is_none());
+    let tracked = edit()?
+        .set(Draft::published()?, &true)?
+        .into_update()
+        .unwrap()
+        .statement()?;
+    let change = Draft::update(Draft::id()?, &row.id)?
+        .expect_version(row.revision)?
+        .set(Draft::published()?, &true)?
+        .statement()?;
+    assert_eq!(tracked.sql(), change.sql());
+    assert_eq!(tracked.bindings(), change.bindings());
+    assert!(tracked
+        .sql()
+        .contains(r#""row_version" = "row_version" + 1 WHERE "id" = $2 AND "row_version" = $3"#));
+    assert_eq!(tracked.bindings()[2], Some(b"2".to_vec()));
+    let delete = Draft::delete(Draft::id()?, &row.id)?
+        .expect_version(row.revision)?
+        .bulk_statement()?;
+    assert_eq!(
+        delete.sql(),
+        r#"DELETE FROM "public"."drafts" WHERE "id" = $1 AND "row_version" = $2"#
+    );
+    Ok(())
+}
+
 #[test]
 fn update_places_the_scope_and_version_after_assignments() -> Result<(), BuildError> {
     let id = Id::new(5).unwrap();
@@ -219,6 +320,73 @@ fn original() -> Child {
         memo: None,
         version: Id::new(3).unwrap(),
     }
+}
+
+#[test]
+fn reset_defaults_keep_scopes_and_do_not_bind_values() -> Result<(), BuildError> {
+    let row = original();
+    let update = || Parent::children()?.update_by_key(row.parent, Child::id()?, &row.id);
+    let statement = update()?
+        .set_default(Child::title()?)?
+        .set_null(Child::memo()?)?
+        .optimistic_lock(Child::version()?, row.version)?
+        .bulk_statement()?;
+    assert_eq!(
+        statement.sql(),
+        r#"UPDATE "records"."children" SET "memo" = $1, "title" = DEFAULT, "version" = "version" + 1 WHERE "id" = $2 AND "parent_id" = $3 AND "version" = $4"#
+    );
+    assert_eq!(
+        statement.bindings(),
+        [
+            None,
+            Some(b"4".to_vec()),
+            Some(b"7".to_vec()),
+            Some(b"3".to_vec())
+        ]
+    );
+    assert_eq!(
+        update()?.set_default(Child::parent()?).err(),
+        Some(BuildError::ProtectedColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_default(Child::memo()?)?
+            .set_null(Child::memo()?)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_null(Child::memo()?)?
+            .set_default(Child::memo()?)
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    assert_eq!(
+        update()?
+            .set_default(Child::version()?)?
+            .optimistic_lock(Child::version()?, row.version)?
+            .statement()
+            .err(),
+        Some(BuildError::DuplicateColumn)
+    );
+    Ok(())
+}
+
+#[test]
+fn edits_track_default_until_replaced_by_an_original_value() -> Result<(), BuildError> {
+    let row = original();
+    let edit = row
+        .edit(Child::id()?)?
+        .set(Child::title()?, &Text::parse(b"draft", 24).unwrap())?
+        .set_default(Child::title()?)?
+        .set_default(Child::memo()?)?;
+    assert!(edit.changed(&Child::title()?));
+    let edit = edit.set(Child::title()?, &row.title)?;
+    assert!(!edit.changed(&Child::title()?));
+    assert!(edit.has_changes());
+    assert!(edit.set_null(Child::memo()?)?.into_update().is_none());
+    Ok(())
 }
 
 #[test]
@@ -1403,6 +1571,25 @@ mod timestamps {
     }
 
     #[test]
+    fn reset_only_write_touches_clock_without_reading_the_default() -> Result<(), BuildError> {
+        let id = Id::new(1).unwrap();
+        let update = || Bin::update(Bin::id()?, &id);
+        assert_eq!(
+            update()?.set_default(Bin::updated()?).err(),
+            Some(BuildError::ReadOnly {
+                column: "changed_at"
+            })
+        );
+        let reset = update()?.set_default(Bin::code()?)?.bulk_statement()?;
+        assert_eq!(
+            reset.sql(),
+            r#"UPDATE "public"."bins" SET "code" = DEFAULT, "changed_at" = statement_timestamp() WHERE "id" = $1"#
+        );
+        assert_eq!(reset.bindings(), [Some(b"1".to_vec())]);
+        Ok(())
+    }
+
+    #[test]
     fn automatic_updates_use_mapped_columns_and_no_extra_bindings() -> Result<(), BuildError> {
         let id = Id::new(1).unwrap();
         let time = Bin::created()?.cast(b"2024-02-29T23:59:59Z").unwrap();
@@ -1545,6 +1732,10 @@ mod record_keys {
             || link.update_by_key((issue.team, issue.slug), Comment::number()?, &issue.number);
         assert!(matches!(
             edit()?.set(Comment::number()?, &issue.team),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
+            edit()?.set_default(Comment::number()?),
             Err(BuildError::ProtectedColumn)
         ));
         assert!(matches!(

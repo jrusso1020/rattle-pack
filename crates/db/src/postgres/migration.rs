@@ -4,6 +4,9 @@ use pack_model::migration::{Applied, MigrationSession, ReversibleMigrationSessio
 use pack_model::{Migration, Row};
 use pack_pg_wire::MAX_ROWS;
 
+// Both transactional migrations and standalone concurrent indexes use this pair.
+pub(super) const MIGRATION_LOCK: [&[u8]; 2] = [b"724001", b"1"];
+
 const LEDGER: &str = "CREATE TABLE IF NOT EXISTS public.pack_migrations (
     version integer PRIMARY KEY CHECK (version > 0),
     filename text NOT NULL,
@@ -19,8 +22,10 @@ const EXECUTOR: &str = "CREATE FUNCTION pg_temp.pack_apply(script text)
 impl MigrationSession for PgTransaction {
     fn lock_migrations(&mut self) -> Result<(), Error> {
         self.set_lock_timeout(std::time::Duration::from_secs(2))?;
-        self.0
-            .query_one("SELECT pg_advisory_xact_lock(724001, 1)", &[])?;
+        self.0.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1::integer, $2::integer)",
+            &MIGRATION_LOCK,
+        )?;
         Ok(())
     }
 

@@ -76,17 +76,17 @@ macro_rules! declare_db_enum {
             fn valid_declaration() -> bool { $crate::label_width(Self::LABELS) != 0 }
         }
     };
-    (@unique []) => {};
-    (@unique [$first:tt $(,$rest:tt)*]) => {
+    (@unique ["" $(,$rest:tt)*]) => { compile_error!("enum labels cannot be empty"); };
+    (@unique [$last:tt]) => {};
+    (@unique [$first:tt $(,$rest:tt)+]) => {
         const _: () = {
             macro_rules! distinct {
                 ($first) => { compile_error!("enum labels must be distinct") };
                 ($_other:tt) => {};
             }
-            distinct!("");
-            $(distinct!($rest);)*
+            $(distinct!($rest);)+
         };
-        $crate::db_enum!(@unique [$($rest),*]);
+        $crate::db_enum!(@unique [$($rest),+]);
     };
     ($(#[$attr:meta])* $vis:vis enum $name:ident : i64 { $($variant:ident => $code:literal),+ $(,)? }) => {
         $(#[$attr])*

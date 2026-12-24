@@ -22,3 +22,14 @@ docker exec "$client" /tmp/lending
   JOIN shelves s ON s.id=p.shelf_id ORDER BY s.name,p.book_id') == $'Astronomy|1|f\nStaff picks|1|t\nStaff picks|2|f' ]]
 echo 'Independent SQL confirmed the shared book and its shelf-specific feature after rollback.'
 echo 'Independent SQL confirmed both members, the original active card, three list entries, one pin and two surviving books.'
+
+[[ $(sql -At <<'SQL'
+SELECT (SELECT extversion = '1.6' FROM pg_extension WHERE extname = 'pg_trgm')
+   AND (SELECT max(version) = 7 FROM public.pack_migrations)
+   AND (SELECT i.indisvalid AND c.opcname = 'gin_trgm_ops'
+        FROM pg_index i JOIN pg_opclass c ON c.oid = i.indclass[0]
+        WHERE i.indexrelid = 'public.books_by_title'::regclass)
+   AND (SELECT array_agg(title) FROM books WHERE title ILIKE '%moon%') = ARRAY['The Moon'];
+SQL
+) == t ]]
+echo 'PostgreSQL confirmed pg_trgm 1.6 and the existing book-title index after the upgrade.'

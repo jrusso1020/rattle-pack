@@ -7,7 +7,11 @@ if (( $# == 0 )); then exec scripts/showcase bulk; fi
 . scripts/isolated-db
 start_database
 docker cp "$1" "$client:/tmp/bulk"
-docker exec "$client" /tmp/bulk
+if [[ ${PACK_DB_BENCH:-} == 1 ]]; then
+    docker exec "$client" /tmp/bulk --bench
+else
+    docker exec "$client" /tmp/bulk
+fi
 [[ $(sql -Atc 'SELECT sku, depot_id, aisle, state, version FROM stock') == 'south|2|B|pending|1' ]]
 echo 'Independent SQL confirmed the other depot stayed unchanged and no failed import rows survived.'
 [[ $(sql -Atc 'SELECT count(DISTINCT id), count(started_at) FROM import_runs') == '3|3' ]]

@@ -36,6 +36,7 @@ model! {
         pub title: Text(128),
         pub priority: Priority,
         pub status: TicketStatus,
+        #[lock_version]
         pub version: Id,
         #[generated]
         pub public_id: Uuid,
@@ -364,7 +365,7 @@ pub fn move_ticket(
         let update = Ticket::on_board()?
             .update((project, id))?
             .guard(Ticket::status()?, &prior)?
-            .optimistic_lock(Ticket::version()?, change.version)?
+            .expect_version(change.version)?
             .set(Ticket::status()?, &change.status)?;
         let ticket = match tx.update_checked(update)? {
             WriteOutcome::Applied(row) => row,
@@ -394,9 +395,11 @@ pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<
     let mut tickets = events.inner_join(Activity::parent()?)?;
     tickets.on(Ticket::project()?.eq(&project))?;
     let query = tickets.inner_join(Ticket::owner()?)?;
-    let mut rows = repo.all(query).map_err(|_| Problem::Storage)?;
-    let ((event, ticket), owner) = rows.pop().ok_or(Problem::Missing)?;
-    if !rows.is_empty() || owner.id != project || ticket.id != id || event.version != version {
+    let ((event, ticket), owner) = repo
+        .optional(query)
+        .map_err(|_| Problem::Storage)?
+        .ok_or(Problem::Missing)?;
+    if owner.id != project || ticket.id != id || event.version != version {
         return Err(Problem::Storage);
     }
     Ok(EventDetails {

@@ -8,10 +8,10 @@ The first vertical slice is a notes application. A new note accepts only a body.
 
 ## Storage contract
 
-1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes.
+1. Model a persisted note with a positive signed 64-bit identity, a body of 1–256 printable ASCII bytes, a positive version and a database-assigned creation time. Reject all-space input. Preserve spelling including punctuation and spaces. A validated body type keeps invalid values out of repository writes. Keep generated IDs and relationships out of writable form fields.
 2. Use an explicit table and versioned SQL migration. Repeat critical constraints in the database. Use a separate application role with just the required table and sequence privileges. Use generated or trusted static SQL with bound parameters. Check field counts, types and lengths when decoding a row.
-3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. A fresh connection keeps a bad session from affecting later requests.
-4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. The demonstration supports neither TLS nor password authentication. Production would need a supported authenticated adapter, authorization, resource budgets across clients, operational migration tooling and audit controls.
+3. Use [PostgreSQL v3 extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) over one local connection per operation. Require an idle ReadyForQuery and exactly the expected completion before returning data. A failed or ambiguous write must never retry automatically. The default opens a fresh connection. An opt-in [connection pool](#connection-pooling) resets the backend between uses.
+4. Start with an isolated development network, no personal data, no secrets and no published ports. Use local trust only inside that network. Notes and Dispatch use disposable loopback databases. To exercise client certificates, use the [mutual TLS example](#postgresql-through-a-mutual-tls-proxy). Production would need separate review of authentication, authorization, resource budgets, migration tooling and audit controls.
 
 ## Typed models
 
@@ -84,9 +84,33 @@ Like [Ecto composite keys](https://ecto.hexdocs.pm/Ecto.Schema.html#module-prima
 - For upserts, use `key.insert(point)?.on_conflict(key.conflict()?)?` to skip duplicates or add `.replace(...)` to the conflict policy. The database needs a matching unique index. Use the actual primary or unique key here. Adding a scope field such as the shelf to a lookup does not create a new index.
 - Pass `Shelf::identity()?.select((library, number))?` to `db.optional`. A second result signals a uniqueness error. Use `predicate` to compose a filter, `update` to change other fields, or `delete` to remove the matching record. Updating through a key protects all its columns.
 - Pass `Shelf::volumes()?.select(&shelf, limit)?` to `db.all` and `Volume::location()?.select(&volume)?` to `db.optional`. The association pairs columns in declaration order. Its writes bind both owner columns. A child key used by `update_by_key` or `delete_by_key` must be unique within the shelf.
-- Associations link one or two columns. For `insert_with_key`, list those foreign key fields first, in association order, then the local child ID. A mismatched prefix returns `BuildError::ProtectedColumn`. For other key shapes, bind the full tuple through the named key.
+- A required `has_many` link accepts one to eight `Id` or `Uuid` fields. For `insert_with_key`, list those foreign key fields first, in association order, then the local child ID. A mismatched prefix returns `BuildError::ProtectedColumn`. The combined key can contain up to eight fields. For an eight-field owner use `insert(&parent)` and set the local ID separately.
 - Enforce uniqueness in PostgreSQL and reference both parent columns with one foreign key. The migration uses `Table::primary_key` and [`Change::AddForeignKey`](#adding-a-foreign-key-to-existing-rows) for that reference. Determine the allowed library in your application before building the key. Independent queries on the model have no implicit scope.
 - Run `scripts/showcase migrations` to exercise a wrong-shelf delete, a missing parent and two libraries that share volume numbers.
+
+### Looking up one parent
+
+Use `optional` when a second match would be an error. Like [Ecto.Repo.one](https://hexdocs.pm/ecto/Ecto.Repo.html#c:one/2), it returns an empty result for a missing record. [Active Record's sole](https://api.rubyonrails.org/classes/ActiveRecord/FinderMethods.html#method-i-sole) also rejects duplicates but raises on a missing record.
+
+```rust
+pub fn one_shelf<D: pack_db::Database>(db: &D, library_id: pack_db::Id, number: pack_db::Id)
+    -> Result<Option<pack_db::WithChildren<library::Shelf, library::Volume>>, pack_db::FetchError<D::Error>>
+{
+    use library::{Shelf, Volume};
+    use pack_db::{Order, PageLimit};
+
+    let shelf = Shelf::identity()?.select((library_id, number))?;
+    let mut volumes = Volume::select(PageLimit::new(4).unwrap())?;
+    volumes.order_by(&Volume::number()?, Order::Asc)?;
+    db.optional(shelf.preload(Shelf::volumes()?, volumes))
+}
+```
+
+A missing shelf returns `Ok(None)`. An empty shelf returns `Ok(Some(...))` with an empty `children` list. The lookup requests up to two parents even on a one-row page. Two matches give `FetchError::TooManyRows`. Only a single match triggers the child queries, which keep their own limits. Use `session.optional` in a repeatable-read transaction when every statement must see the same snapshot.
+
+For joins, each result row counts. [Notes](../examples/notes/src/model.rs) compares two revisions with projected left joins and [Dispatch](../examples/dispatch/src/store.rs) loads an event with its ticket and project. Use a preload when one parent may have many matching children.
+
+Existing `db.optional::<Shelf>(query)` calls still work. Drivers that override `Database::optional` must accept `impl OptionalQuery<Output = M>` or use the default implementation.
 
 ### Reading composite associations
 
@@ -121,7 +145,39 @@ Choose the operation based on the result you need.
 
 A join compares both columns and checks both when decoding projected rows. A preload issues one query per populated level. Use `preload` for a shared page or `preload_per_parent` for a [separate limit](#per-parent-limits) on each group. Multiple queries can see different committed data. Use a suitable transaction isolation level when the entire tree needs a consistent snapshot.
 
-PostgreSQL batches bind two arrays and [expand them together](https://www.postgresql.org/docs/16/functions-array.html). Requesting shelves (2, 1) and (1, 2) excludes (1, 1). Up to 64 input records fit in one batch. Child groups follow the requested order, including empty groups. A standalone inverse query must have room for every distinct pair. Nested inverse queries derive their own limit and share the loaded parent within that level. Missing required parents and unexpected rows are errors.
+PostgreSQL batches bind one array per key field and [expand them together](https://www.postgresql.org/docs/16/functions-array.html). Requesting shelves (2, 1) and (1, 2) excludes (1, 1). Up to 64 input records fit in one batch. Child groups follow the requested order, including empty groups. A standalone inverse query must have room for every distinct key. Nested inverse queries derive their own limit and share the loaded parent within that level. Missing required parents and unexpected rows are errors.
+
+### Linking three or more columns
+
+In the [set list example](../crates/db/examples/nested.rs), each organization numbers its own set lists. Each list starts at take 1, and each take starts at cue 1. Declare the complete link on both sides so a cue update always checks the organization, list and take.
+
+```rust
+pub mod recording {
+    use pack_db::{associations, model, BuildError, Id, Text, Update};
+
+    model! {
+        pub struct Take("takes") { pub org: Id, pub list: Id, pub number: Id, pub name: Text(32) }
+    }
+    model! {
+        pub struct Cue("cues") {
+            pub org: Id, pub list: Id, pub take: Id => "take_no",
+            pub number: Id, pub label: Text(32),
+        }
+    }
+    associations! {
+        pub has_many Take::cues(org, list, number) => Cue::performance(org, list, take);
+    }
+
+    pub fn rename(take: &Take, number: Id, label: &Text) -> Result<Update<Cue>, BuildError> {
+        Take::cues()?.update_by_key((take.org, take.list, take.number), Cue::number()?, &number)?
+            .set(Cue::label()?, label)
+    }
+}
+```
+
+Use a [composite foreign key](https://hexdocs.pm/ecto/multi-tenancy-with-foreign-keys.html) in the database too. As in [Active Record](https://guides.rubyonrails.org/active_record_composite_primary_keys.html), specify the child fields in the same order as their parent fields. Use the complete tuple for a joined page checkpoint. A batch with eight key fields leaves seven of the 15 filter bindings for your own conditions. For optional links and changesets, see [unlinking part of a composite key](#unlinking-part-of-a-composite-key).
+
+Run `scripts/showcase nested` to see a cue edit, a rejected cross-organization reference and a page resumed for just one take.
 
 ### Resuming one shelf
 
@@ -453,7 +509,8 @@ pub mod deliveries {
 | Get the stored representation | `Stage::OnHold.as_str()` | `Service::Economy.as_i64()` |
 | Validate external bytes | `Delivery::stage()?.cast(b"waiting")` | `Delivery::service()?.cast(b"-2")` |
 
-- Duplicate label literals, empty string literals and repeated integer codes fail to compile. The model checks resolved labels for blank, invalid, oversized or equivalent values before building a column or table and reports `BuildError::InvalidFieldType`.
+- If Rattle reports a `compile_error!` at `db_enum!`, look for `""` or a repeated label literal. Rust distinguishes these two errors. Repeated integer codes also fail to compile.
+- The model checks resolved labels before building a column or table. Blank, invalid, oversized or equivalent values return `BuildError::InvalidFieldType`. This catches different spellings of the same value, such as `"open"` and `r"open"`.
 - Assign every mapping explicitly. Reordering variants preserves stored values. Labels are distinct, case-sensitive, nonblank printable ASCII up to 8,192 bytes. Integer codes are distinct signed 64-bit values. Unknown values return `None` from the direct lookup helpers. Column casts report field errors, including the usual length and text checks before membership. Only a missing optional value becomes `None` in a loaded record.
 - Use PostgreSQL `text` with a check constraint, an existing [native enum](https://www.postgresql.org/docs/16/datatype-enum.html) or `bigint` for the corresponding representation. Native enum labels have a separate server length limit and database-defined order. A typed query binds the stored label or code. The database determines sort order. No ordering trait is generated for the Rust enum.
 - For a new table, preview a checked text column with `schema::Text::new().one_of(Stage::LABELS)`. Freeze the actual label list in a recorded migration. Updating a live enum declaration must never change an installed migration. Before a new value can appear in stored rows or server defaults, update every reader that may see it.
@@ -551,12 +608,32 @@ pub mod inventory {
 | `#[insert_only]` | Yes | No |
 | `#[generated]` | No | No |
 | `#[updated_at]` | Database default | Maintained automatically |
+| [`#[lock_version]`](#declaring-a-lock-version) | Database default | Increment on a matching update. Reject replacement on conflict. |
 
 Run `scripts/showcase bulk` for the [complete inventory example](../crates/db/examples/bulk.rs). The database calculates `ready_to_ship` from the item's state and aisle. The example reads that value from the rows returned by a bulk edit and an upsert. Single writes and returning batches decode the full model projection. Count-only methods return counts. An insert that skips a conflict returns no row.
 
-- `BuildError::ReadOnly { column }` names the physical column. The rule covers `set`, `set_null`, tracked edits including unchanged assignments, link writes and optimistic increments. The check uses `Model::field_write`, so manually constructing a column for the same SQL name preserves the policy. Manual models default to `FieldWrite::Writable`.
+- `BuildError::ReadOnly { column }` names the physical column. The rule covers `set`, `set_null`, `set_default`, tracked edits including unchanged assignments, link writes and optimistic increments. The check uses `Model::field_write`, so manually constructing a column for the same SQL name preserves the policy. Manual models default to `FieldWrite::Writable`.
 - `default_values()` explicitly requests database defaults for every field. It uses one PostgreSQL statement per row in a batch. A plain empty builder returns `EmptyWrite`. Combining defaults and assignments returns `MixedDefaults`. Mixing different row shapes in a batch returns `InconsistentBatch`.
 - [Notes](../examples/notes/src/model.rs) leaves ID, creation time and UUID to PostgreSQL. [Dispatch](../examples/dispatch/src/store.rs) sets the project when creating a ticket and protects it during moves. Use input allowlists and database grants too. A model contract applies to that model's typed writes. Other models and direct SQL have their own rules.
+
+### Resetting a field to its default
+
+Omit a column on insert to accept its [database default](#typed-column-defaults). On update, omission leaves the field alone. Use `set_default` to ask PostgreSQL to evaluate the current default for each matching row.
+
+```rust
+pub fn reset_aisle(depot: pack_db::Id, item: pack_db::Id)
+    -> Result<pack_db::Update<inventory::Item>, pack_db::BuildError>
+{
+    use inventory::Item;
+    Item::update(Item::id()?, &item)?
+        .filter(Item::depot()?, &depot)?
+        .set_default(Item::aisle()?)
+}
+```
+
+- [PostgreSQL](https://www.postgresql.org/docs/16/sql-update.html) uses SQL NULL when no default is defined. A required column without a default can therefore reject a reset. Use `set_null` to explicitly clear a nullable column regardless of its default.
+- A reset uses no binding slot. The same protected columns and scope checks apply as for `set`. The [inventory example](../crates/db/examples/bulk.rs) restores five items to pending, clears their aisles and rejects a stale retry through the version predicate.
+- On a tracked edit, `set_default` counts as a change because the database computes the result. Assign the original value again to cancel it. A direct update rejects assigning the same column twice.
 
 ### Automatic timestamps
 
@@ -594,7 +671,7 @@ pub mod releases {
 
 - Use `Change::CreateTable(releases::table())` in a migration. For existing tables or custom names, add each column with `Kind::StatementTimestamp` and map the matching model field, for example `#[updated_at] pub modified: Timestamp => "changed_at"`. Existing rows receive the statement time when the column is added. A model can have one automatic update column and it must be a required `Timestamp`.
 - [PostgreSQL's statement clock](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) gives all changed rows in a statement the same instant. Different statements in one transaction or separate chunks of an import can have different times. Keep a version counter for concurrency checks. Existing `Kind::Timestamp { default_now: true }` uses the transaction start time.
-- An unchanged tracked edit returns `None` and emits no UPDATE. An explicit update or conflict replacement that assigns equal values, including two NULLs, preserves the old time. The statement can still affect the row and fire triggers. Incrementing an optimistic version advances the clock even when the other assignments match. Skipped conflicts and stale updates leave it untouched.
+- An unchanged tracked edit returns `None` and emits no UPDATE. Assigning equal bound values, including two NULLs, preserves the old time on updates and conflict replacements. An explicit `set_default` advances the clock even when the default happens to equal the old value. The statement can still affect the row and fire triggers. Incrementing an optimistic version advances the clock even when the other assignments match. Skipped conflicts and stale updates leave it untouched.
 - Only typed writes that include the update clock in their model projection maintain it. Give the writer SELECT and UPDATE privileges on that column. Other SQL writers must maintain it separately. No trigger is installed. See the [inventory example](../crates/db/examples/bulk.rs) for a replay with changed and unchanged rows.
 
 ### UUID keys and relationships
@@ -1130,6 +1207,147 @@ Run `db.all(price_neighbors(supplier)?)?`. With prices 50, 50, 80 and 125, each 
 - Call `range_by` on an unordered window, optionally after `partition_by`. Integer and ID orderings take nonnegative integer distances. A decimal ordering takes an exact `Decimal`. For date and timestamp keys, use `RangeInterval::Months`, `Days`, `Seconds` or `Microseconds`. Time-only keys accept seconds or microseconds. For example, `Preceding(RangeInterval::Days(1))` uses one calendar day. The sort direction determines which values come before or after the current row.
 - Each explicit offset, fallback, nth position or distance consumes a binding per occurrence. These values share the 15 filter slots with the scope. Run `scripts/showcase upserts` for [all three exclusions and nullable predecessors](../crates/db/examples/upserts.rs).
 
+## PostgreSQL through a mutual TLS proxy
+
+On Unix, `Postgres::via_mtls_proxy` connects to a trusted local stunnel service through a private Unix socket. The service verifies PostgreSQL's certificate and presents a client certificate for one application role. The database client uses the same models, transaction methods, pool and cancellation API as the loopback examples.
+
+```rust
+#[cfg(unix)]
+pub fn shipment_worker() -> Result<pack_db::Postgres<'static>, pack_db::postgres::Error> {
+    pack_db::Postgres::via_mtls_proxy(
+        "/run/pack-db/postgres.sock", "pack", "pack_worker",
+    )?.with_pool(2, std::time::Duration::from_secs(1))
+}
+```
+
+**The Unix socket is a trust boundary.** The local leg carries plaintext. Anyone who can reach the socket can use the proxy's identity. Run a dedicated service per role, keep the socket in an application-owned directory with mode `0700` under a trusted parent, and restrict the client private key to its owner. Never take a socket path from a request. The driver cannot verify the local service's identity or inspect its configuration.
+
+1. Configure PostgreSQL for [certificate authentication](https://www.postgresql.org/docs/16/auth-cert.html). Supply a server certificate with the intended DNS name, trust the client issuer and require `hostssl` with `cert` for the application's database, role and source address. Check the order of the rules and reject unencrypted alternatives. The example's certificate common name matches `pack_worker`.
+2. Adapt the [stunnel profile](../crates/db/examples/mtls/stunnel.conf). Set the private socket, destination, server DNS name, CA and client identity paths. Keep `protocol = pgsql`, `verifyChain = yes`, `checkHost` and the TLS minimum. [Server verification](https://www.stunnel.org/auth.html) requires both a trusted issuer and a matching identity. Start stunnel separately.
+3. Pass the absolute socket path to the constructor. Connections open on demand. Before application work, each new session must report TLS 1.2 or 1.3 and a client certificate in [`pg_stat_ssl`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-SSL-VIEW). This catches a direct plaintext socket. Only stunnel can verify the server name, and only PostgreSQL enforces the certificate-to-role mapping.
+4. Keep the proxy pointed at one server for the pool's lifetime. Cancellation opens a separate connection through the same socket. Drain clients and recreate the pool when changing targets or rotating identities. The socket read and write deadlines apply after the Unix connection opens. Local connection backlog waits have no separate deadline.
+
+There is no TCP fallback, password negotiation or in-process TLS. The [structure export tool](#restoring-a-postgresql-structure) requires a loopback connection. Proxy, TLS and PostgreSQL behavior are outside the Rattle proofs.
+
+Run `scripts/test-mtls` as an unprivileged Unix user with Cargo, Bash, Python 3, matching PostgreSQL 16 or 17 server and client tools, OpenSSL 3 and stunnel on PATH. The script uses a fresh private directory, short-lived test certificates, a loopback database and no existing cluster. It checks [a typed insert, reuse and cancellation](../crates/db/examples/mtls/main.rs), rejects the wrong role, missing client certificate, incorrect server name, unrelated CA and plaintext connection, then verifies the surviving row with SQL. The script checks stunnel diagnostics for verification failures. It was tested with stunnel 5.82. To use a separately built Linux Rattle executable on the same host, pass its path as the sole argument.
+
+## Connection pooling
+
+Create one client at service startup. Like [Ecto repositories](https://hexdocs.pm/ecto/Ecto.Repo.html), each configured pool has its own connection limit. [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/ConnectionPool.html) also exposes a checkout timeout and pool statistics. In `pack_db`, a transaction owns one slot until commit, rollback or drop. Use the transaction for all work inside it. Calling the repository again needs another slot.
+
+```rust
+pub fn worker_db() -> Result<pack_db::Postgres<'static>, pack_db::postgres::Error> {
+    use pack_db::postgres::PoolOptions;
+    use std::time::Duration;
+
+    let pool = PoolOptions::new(4, Duration::from_millis(100))
+        .max_waiters(8)
+        .idle_timeout(Duration::from_secs(60));
+    pack_db::Postgres::new(5432, "pack", "pack_app")?.with_pool_options(pool)
+}
+```
+
+Here four callers can use connections at once. Eight more can wait for up to 100 ms each. While all twelve places are taken, another request fails immediately with `Error::PoolQueueFull`. An admitted caller that exhausts its wait receives `Error::PoolTimeout`. Both errors occur before any application SQL on that checkout.
+
+- `with_pool(capacity, wait)` creates a new empty pool for the same address, database and role. Choose a capacity from 1 to 64. Connections open on demand. Clone this client to share its capacity across threads. Adding a query log or statement cache preserves the pool.
+- Use `with_pool_options` for optional limits. The default has no waiter count limit. With a positive wait, `max_waiters(0)` rejects overflow without queuing. A zero wait always returns `PoolTimeout` when busy. There is no ordering guarantee. The wait budget excludes network time. Socket operations still have their own three-second timeout.
+- A positive `idle_timeout` starts one maintenance thread per pool. Its clock starts when a clean socket returns. Even with no traffic, the worker closes expired idle sockets. Checkout also checks age before reuse. The last client or transaction to drop stops the worker. By default there is no worker or idle deadline.
+- `db.pool_stats()` returns `None` by default. A pooled client reports capacity, busy slots (including setup and cleanup), idle sockets, waiting callers and cumulative counts for checkout timeouts (`timeouts`), refused waiters (`queue_full`) and idle retirements (`retired`). Include `PoolTimeout` and `PoolQueueFull` in exhaustive matches on driver errors and `QueryOutcome`. The [query log](#counting-and-timing-queries) includes checkout and cleanup time in the operation that incurred it.
+- By default, returning a socket requires an idle reply and a successful [DISCARD ALL](https://www.postgresql.org/docs/16/sql-discard.html). This clears settings, prepared statements, temporary tables and session advisory locks. A failed reset closes the socket and preserves the confirmed operation result. Dropping an open transaction closes the connection.
+- On reuse the driver sends [Sync](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY) and checks the idle state. It replaces a dead connection before sending application SQL. It never replays a query or commit. The two extra round trips for reset and checkout are a tradeoff. Measure before enabling pooling.
+- Use one pool per trusted role in a disposable local database. Session reset does not isolate untrusted tenants or clear arbitrary extension state. Limit worker concurrency separately.
+
+[Notes](../examples/notes/src/main.rs) and [Dispatch](../examples/dispatch/src/main.rs) each handle one request at a time and reuse a single connection. Dispatch releases its connection after a minute of inactivity. Notes uses the basic pool without a timer. Their migration commands use separate clients. Run `scripts/showcase locks` for [two competing workers](../crates/db/examples/locks.rs) sharing a pool. It checks overflow, watches an idle session disappear from `pg_stat_activity` and confirms the active transaction keeps its original backend.
+
+## Reusing prepared statements
+
+If an import runs the same generated SQL many times in one transaction, enable a small statement cache on its client. The original client keeps its settings. A capacity of zero, the default, uses unnamed statements. Values from 1 through 64 set the maximum number of named statements on each transaction connection.
+
+```rust
+pub fn import_many<M: pack_db::Model>(
+    db: &pack_db::Postgres<'_>,
+    rows: Vec<pack_db::Insert<M>>,
+) -> pack_db::BulkResult<pack_db::postgres::Error> {
+    use pack_db::Database;
+    let imports = db.with_statement_cache(2).unwrap();
+    imports.insert_all(rows)
+}
+```
+
+Run `scripts/showcase bulk` for the [inventory import](../crates/db/examples/bulk.rs). Each stock item needs three bindings. The 16-binding limit gives 14 batches of five items and one final row. PostgreSQL's [session counters](https://www.postgresql.org/docs/16/view-pg-prepared-statements.html) confirm 15 executions across **two prepared INSERTs**. Reading the counts for two depots reuses one SELECT with different depot IDs. The second transaction starts with an empty cache.
+
+- Generated transactional reads, inserts, updates and deletes use exact SQL text as the key. Every execution binds fresh parameters, including SQL NULL. Returning records, affected counts and result limits are checked on every call. The cache holds SQL and internal statement names only. Keep data in bindings.
+- A hit skips Parse. On eviction, the driver closes the least recently used statement before parsing the new SQL in the same [protocol exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY). Every execution still makes a round trip. The [query log](#counting-and-timing-queries) records one event per operation. Prefer a single set-based query when possible.
+- Static `query` calls, cursors, EXPLAIN and transaction controls bypass the cache. Standalone reads use unnamed statements. With `with_statement_cache`, commit, rollback and disconnect discard the cache, even with pooling. To retain statements on the same socket, [opt in on a pooled client](#reusing-statements-across-transactions).
+- Keep the schema, role and search path stable during a cached transaction. A rejected statement invalidates its cache entry. A [savepoint](#savepoints) can recover an ordinary rejection. The driver closes the uncertain statement name before reusing its slot. It never retries a rejected write automatically.
+
+[Ecto's PostgreSQL adapter](https://hexdocs.pm/ecto_sql/Ecto.Adapters.Postgres.html) offers named and unnamed preparation. [Active Record](https://guides.rubyonrails.org/configuring.html#configuring-a-postgresql-database) limits the number of prepared statements per connection. Choose a capacity that fits the recurring SQL in one transaction and measure your workload before enabling it broadly.
+
+### Reusing statements across transactions
+
+Use `with_pooled_statement_cache` when separate transactions repeatedly generate the same SQL on a stable schema. The [inventory example](../crates/db/examples/bulk.rs) counts stock in two depots and rebinds the same insert with a different depot and aisle after a rollback.
+
+```rust
+pub fn inventory_workers<'a>(
+    db: &pack_db::Postgres<'a>,
+) -> Result<pack_db::Postgres<'a>, pack_db::postgres::Error> {
+    db.with_pool(2, std::time::Duration::from_secs(1))?
+        .with_pooled_statement_cache(8)
+}
+```
+
+Each physical connection keeps its own 1 to 64 most recently used statements. Two connections with eight slots each can retain up to 16 statements in total. Keep values in bind parameters. Use a single trusted application role, keep schema resolution stable and replace the pool after schema changes. PostgreSQL can [replan statements](https://www.postgresql.org/docs/16/sql-prepare.html) and reject queries after result types change.
+
+- After a confirmed commit or rollback, the driver resets settings, session authorization, cursors, listeners, advisory locks, temporary objects and sequence state. It checks the names and SQL of every retained protocol statement against the server. Any failed reset or mismatch retires the socket. The original transaction result stands.
+- An empty cache or a slot still invalidated by a rejected statement triggers `DISCARD ALL`. Standalone operations, a different capacity or a client without this opt-in clear retained names before their first command. Calling `with_statement_cache` on the derived client restores transaction-only behavior.
+- Reuse avoids parsing, but cleanup and checking the server catalog take time. For short transactions those costs can exceed the savings. Leave caching off until you measure your own workload.
+
+Run `PACK_DB_BENCH=1 scripts/showcase bulk` to compare unnamed, transaction-only and pooled statements on a disposable database. The benchmark rotates through three single-connection pools. Each transaction counts both depots and commits. Each mode warms up for 10 transactions and reports median and 95th percentile latency for the next 100, including checkout and cleanup. PostgreSQL must confirm 220 uses of one statement on the pooled client. Compare repeated runs on the same machine and server version. Timing has no pass threshold.
+
+## Counting and timing queries
+
+Use `Postgres::with_query_log` to find extra round trips without logging SQL. It returns a client with the same connection settings. Only calls made through that client and the transactions it opens contribute events. A fresh log per test or request keeps unrelated traffic out of your counts.
+
+For example, use the [Dispatch models](#writing-through-a-has-many-association) below to load a page of projects with their tickets. An empty page needs one SELECT. With projects present the second SELECT fetches the matching children together. This test catches an accidental query per project.
+
+```rust
+pub fn check_board_queries(db: &pack_db::Postgres<'_>) {
+    use pack_db::postgres::{QueryKind, QueryLog, QueryOutcome};
+    use pack_db::{Database, PageLimit};
+    use ticket_changes::{Project, Ticket};
+
+    let log = QueryLog::new(8).unwrap();
+    let observed = db.with_query_log(&log);
+    let limit = PageLimit::new(10).unwrap();
+    let board = Project::select(limit).unwrap()
+        .preload(Project::tickets().unwrap(), Ticket::select(limit).unwrap());
+    let projects = observed.all(board).unwrap();
+
+    let batch = log.drain();
+    assert_eq!(batch.dropped, 0);
+    assert_eq!(batch.events.len(), if projects.is_empty() { 1 } else { 2 });
+    for event in batch.events {
+        assert_eq!(event.kind, QueryKind::Select);
+        assert_eq!(event.outcome, QueryOutcome::Success);
+        println!("{:?} rows in {:?}", event.rows, event.elapsed);
+    }
+}
+```
+
+The log retains the newest 1–4096 events, depending on the capacity you choose. Clones share one buffer. `drain()` takes all retained events in recording order and resets the overwrite count. Check `dropped` before relying on a count or reconstructing a transaction.
+
+| Event field | What it measures |
+| --- | --- |
+| `kind` | One logical driver operation. Generated reads and writes have distinct kinds. Static SQL uses `Statement`. A standalone SELECT includes its internal read-only transaction. A cursor records one `Stream` across fetches. |
+| `transaction` | A log-local number shared by an explicit transaction's BEGIN, statements, savepoint operations and final command. Standalone operations use `None`. Numbers continue across drains. |
+| `elapsed` | Time after local validation through driver completion, including connection setup when needed. Stream timing includes visitor time. |
+| `rows` | Rows returned, rows visited for a stream, or affected rows for bulk writes without RETURNING. Controls, plans and failed calls have no count. |
+| `outcome` | A driver result such as `Success`, `Constraint(Unique)` or `UnknownOutcome`. Check the application's result for model decoding, validation and final commit status. |
+
+The recorder collects no SQL, bindings, row values, connection details, object names or server messages. Keep timings and counts private too. Calls rejected before driver execution, panics and implicit cleanup on disconnect do not produce completion events. A missing commit event cannot establish rollback. The log is for diagnostics and tests.
+
+Run `scripts/showcase migrations` to [count two SELECTs](../crates/db/examples/migrations.rs) in a preload that reuses each parent. Run `scripts/showcase notes` to [group a failed insert with its rollback](../crates/db/examples/transaction.rs). See also [Ecto telemetry](https://hexdocs.pm/ecto/Ecto.Repo.html#module-telemetry-events) and [Active Record instrumentation](https://guides.rubyonrails.org/active_support_instrumentation.html#sql-active-record).
+
 ## Inspecting a query plan
 
 On PostgreSQL 16 or later, use `db.explain(query)` to see how the planner expects to read the data. For example, check which scans feed the [price window report](#window-reports) before deciding whether to add an index.
@@ -1241,7 +1459,7 @@ Here both fields are required `Id` values. See [UUID keys and relationships](#uu
 let create = Note::insert()?.set(Note::body()?, &body)?;
 let note = db.insert(create)?;
 let edit = Note::identity()?.update(id)?
-    .optimistic_lock(Note::version()?, expected)?
+    .expect_version(expected)?
     .set(Note::body()?, &replacement)?;
 let changed = db.update(edit)?;
 ```
@@ -1253,6 +1471,18 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. Use [checked writes](#checked-writes) when callers need to distinguish a missing record from a conflict.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject implicit empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
+### Declaring a lock version
+
+Mark one required `Id` with `#[lock_version]` to prevent stale updates and deletes. [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs) both use a column named `version`. To map a different name, write `#[lock_version] pub revision: Id => "row_version",`. The declaration changes how the client builds writes. The [migration](../examples/notes/src/schema.rs) supplies a positive default with `BigInt::new().positive().default_value(1)`.
+
+- **On insert** omit the counter. Read its value from the returned record.
+- **For a request** pass the version the caller saw to `expect_version`. An update compares and increments that counter in one statement. A delete compares it and returns the removed row with its original version.
+- **For a [loaded record](#tracking-edits-to-a-loaded-record)** the editor uses the original counter. An unchanged edit sends no statement and leaves the version alone.
+
+An equality filter alone cannot authorize a versioned write. A missing lock or a lock on another field returns `BuildError::VersionRequired`. This applies to bulk updates and deletes as well. Replacement upserts cannot check the caller's version and are rejected. `ON CONFLICT DO NOTHING` remains available.
+
+Models without the attribute can still select a counter per write with `optimistic_lock(column, expected)`. Calling `expect_version` on such a model returns `BuildError::NoLockVersion`. Keep the attribute off history rows whose version is part of the inserted identity.
+
 ### Checked writes
 
 [Dispatch](../examples/dispatch/src/store.rs) moves a ticket only when the project, ticket, prior state and version all match. A ticket on another board should look missing. A stale edit on the right board should report a conflict.
@@ -1260,7 +1490,7 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 ```text
 let change = Ticket::on_board()?.update((project, id))?
     .guard(Ticket::status()?, &prior)?
-    .optimistic_lock(Ticket::version()?, expected)?
+    .expect_version(expected)?
     .set(Ticket::status()?, &next)?;
 let ticket = match tx.update_checked(change)? {
     WriteOutcome::Applied(ticket) => ticket,
@@ -1307,6 +1537,7 @@ pub mod ticket_changes {
             pub id: Id,
             pub project: Id => "project_id",
             pub title: Text(128),
+            #[lock_version]
             pub version: Id,
         }
     }
@@ -1321,7 +1552,7 @@ pub mod ticket_changes {
     {
         Project::tickets()?
             .update_by_key(project, Ticket::id()?, &ticket)?
-            .optimistic_lock(Ticket::version()?, version)?
+            .expect_version(version)?
             .set(Ticket::title()?, title)
     }
 
@@ -1334,7 +1565,7 @@ pub mod ticket_changes {
 ```
 
 - Choose a child key unique within the parent. Authorize access to that parent in your application. The association supplies the key. Add a foreign key constraint in the migration to enforce referential integrity.
-- These builders protect every column in the declared parent link. `update_by_key` also protects the child key used to find the row. Trying to change one of these keys through the association returns `BuildError::ProtectedColumn`. To renumber a child, use an explicit model update scoped by the old child key and every owner column.
+- These builders protect every column in the declared parent link. `update_by_key` also protects the child key used to find the row. Trying to assign or reset one of these keys through the association returns `BuildError::ProtectedColumn`. To renumber a child, use an explicit model update scoped by the old child key and every owner column.
 - Conflict targets must include every protected column, including for find-or-create. A target that omits one returns `BuildError::ProtectedColumn` before execution.
 - Use `insert(&parent)` for a batch of known parents. Like `set_from`, `insert_by_key` is for a single insert and cannot be combined with find-or-create.
 
@@ -1494,6 +1725,41 @@ Each update, delete and unlink matches the song ID **and both owner columns**. A
 | `owner(org?, list?)` | Two nullable fields and `MATCH FULL` | Clear both together |
 
 Place the required column first when only one component is nullable. The question marks must match the model. Add the [foreign key constraint](#adding-a-foreign-key-to-existing-rows) in the migration. PostgreSQL's default matching permits a half-filled nullable pair. `MATCH FULL` rejects it even for direct SQL writers. Inverse loads also reject a half-filled full pair with `BuildError::PartialKey`. Run `scripts/showcase nested` to exercise both unlink policies and recovery from a stale edit.
+
+### Unlinking part of a composite key
+
+A recording belongs to an organization even when it has no take. In the [recordings example](../crates/db/examples/nested.rs), the organization stays required. The list and take are both optional and must be cleared together.
+
+```rust
+pub mod recordings {
+    use super::recording::Take;
+    use pack_db::{associations, model, BuildError, Id, KeyedNested, PageLimit, Text};
+
+    model! {
+        pub struct Recording("recordings") {
+            pub id: Id, pub org: Id, pub list: Option<Id>,
+            pub take: Option<Id> => "take_no", pub title: Text(32),
+        }
+    }
+    associations! {
+        pub has_many Take::recordings(org, list, number)
+            => Recording::performance(org, list?, take?);
+    }
+
+    pub type Editor = KeyedNested<Take, Recording, (Id, Id, Option<Id>)>;
+
+    pub fn editor(take: &Take, limit: PageLimit) -> Result<Editor, BuildError> {
+        let key = (take.org, take.list, take.number);
+        Ok(Take::recordings()?.nested(key, Recording::id()?, limit)?.allow_unlink())
+    }
+}
+```
+
+The declaration can have two to eight fields. Mark every nullable field with `?` and place them after the required fields. In an explicit `KeyedNested` or `KeyedNestedChangeset` type, wrap only the last key type in `Option` to indicate an optional lookup. The model determines which columns clear. Pass a complete, authorized tuple to `nested` in either case.
+
+Use a foreign key on `(org, list, take_no)` with [PostgreSQL’s default matching](https://www.postgresql.org/docs/16/ddl-constraints.html#DDL-CONSTRAINTS-FK) and add `CHECK ((list IS NULL) = (take_no IS NULL))`. For a longer nullable suffix, require either all of those fields to be null or all of them to be present. Use `MATCH FULL` when every field is nullable. A half-filled suffix produces `BuildError::PartialKey` on inverse lookup or a decoding error on a left join.
+
+Only call `allow_unlink` for an authorized editor. The unlink checks the child ID and every original owner field before clearing the nullable fields. A stale reference aborts the save. Even with eight nullable fields the query fits the driver's 16 bindings by writing SQL `NULL` and binding all nine IDs. Run `scripts/showcase nested` to see a moved recording roll back a rename and an earlier title edit.
 
 ## Removing children explicitly
 
@@ -2022,7 +2288,7 @@ Start with `db.all(recent_loans::page(None, None)?)?`. If member 1 has IDs 14, 1
 
 - Apply filters to the child selection before joining. Give the complete child order to `join_per_parent`. Use a stable key unique within the parent. [Nullable and text tuples](#nullable-and-text-cursors) work here too. For ties, use a tuple such as `(version, id)`, matching directions and the full tuple in `after`. Call `after` once per member you want to resume. Keep the previous positions for any other members you want to stay on later pages. Concurrent changes can affect later reads.
 - Omit `select` for full records. Projected reads include any missing relationship and ordering columns for validation. The query preserves your parent ordering and appends missing parent key columns in ascending order. Keep foreign key columns out of the child order because they are constant within a group. A malformed group or a cursor that fails to advance returns `FetchError::InvalidCursor`.
-- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs up to two bindings per child ordering field, plus one extra binding for a two-column owner. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field key fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
+- Parent limit × child limit must fit in 64 rows. Allow up to 64 result columns, 64 filter terms, eight ordering fields per side and 14 bindings across filters and checkpoints. Both limits also use bindings. Each checkpoint costs up to two bindings per child ordering field, plus one extra binding for each owner field after the first. For example, with no filters you can resume seven members or four [composite shelves](#resuming-one-shelf) on a single child ID. A two-field child cursor allows three members or two shelves. An eight-field child cursor fits the first page only. For deeper relationships or larger parent pages, consider [per-parent preloads](#per-parent-limits).
 
 Run `scripts/showcase lending` to [compare both approaches](../crates/db/examples/lending.rs) across a tie. [Notes](../examples/notes/README.md) pages revisions newest first. [Dispatch](../examples/dispatch/README.md) filters tickets before taking two per project.
 
@@ -2620,6 +2886,55 @@ Use `tx.set_lock_timeout(Duration::from_millis(100))` to bound each lock acquisi
 
 [PostgreSQL](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS) can reject either a timed-out lock or a NOWAIT request with SQLSTATE 55P03. Match `FetchError::Adapter(postgres::Error::LockNotAvailable)` for a locked read or `WriteError::Adapter(postgres::Error::LockNotAvailable)` for a write. Exhaustive matches on the driver error need the new variant. Propagate it for a full rollback or wrap an expected conflict in a [savepoint](#savepoints) before trying another job. A deadlock requires rolling back the whole transaction.
 
+### Statement timeouts
+
+Use `tx.set_statement_timeout(Duration::from_millis(500))?` to give **each subsequent statement** in the transaction a PostgreSQL execution budget. Acceptable values are whole milliseconds from 1 through 2999. A [statement timeout](https://www.postgresql.org/docs/16/runtime-config-client.html#GUC-STATEMENT-TIMEOUT) includes lock waits. Set a shorter lock timeout when you want to distinguish lock contention early.
+
+| Error | What happened |
+| --- | --- |
+| `PoolQueueFull` | The pool refused a caller because the queue was full. |
+| `PoolTimeout` | The caller ran out of time to check out a connection. |
+| `LockNotAvailable` | A lock wait exceeded its own budget or NOWAIT found a conflict. |
+| `QueryCanceled` | PostgreSQL returned [57014](https://www.postgresql.org/docs/16/errcodes-appendix.html) for a statement timeout or another cancellation. |
+
+The [worker example](../crates/db/examples/locks.rs) sets the timeout inside a savepoint. A blocked read is canceled. Rolling back to the mark restores the previous setting and lets the worker claim a different job. Outside a savepoint, roll back the transaction. The driver never retries the statement. The query log records `SetStatementTimeout` for the control and `QueryCanceled` for the rejected statement.
+
+Each cursor fetch has a separate budget. Connection setup, client work and the overall transaction can take longer. Socket failure during commit can still leave the outcome unknown.
+
+### Canceling a running operation
+
+Use a [statement timeout](#statement-timeouts) for a fixed deadline. For caller-initiated cancellation, derive a client for one request. Its listener receives a fresh `CancelToken` on each checkout. Keep the original client for unrelated requests.
+
+```rust
+pub fn cancellable_read<Q: pack_db::ReadQuery>(
+    db: &pack_db::Postgres<'_>,
+    query: Q,
+    send: std::sync::mpsc::Sender<pack_db::postgres::CancelToken>,
+) -> Result<Vec<Q::Output>, pack_db::FetchError<pack_db::postgres::Error>> {
+    use pack_db::Database;
+    let worker = db.with_cancel_listener(move |token| {
+        let _ = send.send(token);
+    });
+    worker.all(query)
+}
+```
+
+On the receiving thread call `token.cancel_query()` while the operation is running. Registration happens synchronously after checkout and before execution. Forward the handle promptly. Waiting for a result or taking another pool slot inside the listener can stall the worker.
+
+A standalone read or `explain` gets its own handle. An operation that performs multiple checkouts, such as a preload, delivers a new handle for each. A typed `db.update(...)` runs in its own transaction and rolls back on cancellation. If you already have a transaction, `tx.cancel_token()?` gives you the same handle the listener received.
+
+The [queue example](../crates/db/examples/locks.rs) calls `peer.cancel_token()` before sending the worker to wait on a row lock. Both pool slots are busy. Cancellation uses a short-lived connection to the same endpoint and needs no pool slot.
+
+| Result from the requesting thread | What the worker should expect |
+| --- | --- |
+| `Ok(false)` | No request was sent. The transaction was idle, finished, handling transaction control or already targeted. A request made while idle does not queue up. |
+| `Ok(true)` | The [PostgreSQL cancellation exchange](https://www.postgresql.org/docs/16/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS) completed. Check the worker's result for `QueryCanceled` to confirm interruption. |
+| `Err(error)` | Delivery was uncertain. The worker still needs to finish or time out. |
+
+**Roll back an explicit transaction after a cancellation attempt.** If the operation succeeds during the race, the transaction returns `TransactionAborted` and refuses commit. Other failures keep their original error. A standalone read may still succeed. The driver retires the targeted connection in either case. For recovery inside a savepoint, use a [server deadline](#statement-timeouts).
+
+All handles from one transaction target whichever operation is running in it when the request arrives. Discard them when the transaction ends. They cannot reach a later borrower of the same socket. A stream visitor runs to the end of its current callback. The driver never interrupts commit, rollback or savepoint control. A server that omits its startup cancellation key returns `Error::Unavailable` from `cancel_token()`.
+
 ## Named transaction steps
 
 Use `db.plan` when several operations commit together and you need to know which one failed. [Notes](../examples/notes/src/model.rs) writes a note and appends a revision. [Dispatch](../examples/dispatch/src/store.rs) follows a ticket change with its activity. Both check the returned rows inside the same transaction.
@@ -2711,6 +3026,36 @@ pub mod note_plan {
 | `TransactionError::Commit(error)` | All steps succeeded, but the commit failed or its outcome is unknown. Reconcile durable state before retrying. |
 
 A plan never replays steps. Return an error to abort. For example, an `Ok(None)` from a scoped update counts as success until you convert it to a domain error. Run `scripts/showcase notes` for a [three-step example](../crates/db/examples/transaction.rs) that verifies a duplicate revision undoes both prior inserts.
+
+## Testing with rollback
+
+Use `db.sandbox` when a test needs real database behavior and should leave the original rows intact. It opens a dedicated transaction, runs your callback once, checks pending constraints, then rolls back. A successful test can return a value without inventing an application error to cancel a write.
+
+The [Notes plan above](#named-transaction-steps) can run unchanged in a test. Use a fresh instance of the plan each time. This example also shows how to test a single write directly.
+
+```rust
+pub fn test_note_writes(db: &pack_db::Postgres<'_>) {
+    use note_plan::Note;
+    use pack_db::{Database, PageLimit, Text, WriteSession};
+
+    let body = Text::parse(b"Test note", 256).unwrap();
+    let note = note_plan::create(db, body).sandbox().unwrap();
+    let mut lookup = Note::select(PageLimit::new(1).unwrap()).unwrap();
+    lookup.eq(&Note::id().unwrap(), &note.id).unwrap();
+    assert!(!db.exists(lookup).unwrap());
+
+    let change = Note::insert().unwrap().set(Note::body().unwrap(), &note.body).unwrap();
+    let saved = db.sandbox(|tx| tx.insert(change)).unwrap().unwrap();
+    assert_eq!(saved.body, note.body);
+}
+```
+
+- Keep all work that must roll back on the supplied `tx`. A released [savepoint](#savepoints) still belongs to the sandbox. A separate call on `db` uses another connection and can commit independently. Import `TransactionIsolation` to choose a level with `db.sandbox_at(Isolation::RepeatableRead, ...)`.
+- PostgreSQL checks deferred constraints with [`SET CONSTRAINTS ALL IMMEDIATE`](https://www.postgresql.org/docs/16/sql-set-constraints.html) after a successful callback. Run `scripts/showcase constraints` to see an [overlapping reservation](../crates/db/examples/constraints.rs) return a row and then fail validation. This also prevents an ignored statement rejection from passing the test on an aborted session.
+- `SandboxError::Begin` means the callback never ran. `Operation` retains the original error, including a failed plan step. Invalid plan names fail before opening a connection. `Check` identifies validation failure. For both `Operation` and `Check`, inspect `rollback` for a second error. `SandboxError::Rollback` means only cleanup failed. A panic drops the session without confirming rollback to the caller.
+- Use isolated test databases. Like [Ecto's sandbox](https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.Sandbox.html) and [Rails transactional tests](https://guides.rubyonrails.org/testing.html#transactions), this pattern scopes cleanup to the test transaction. Here ownership is explicit through a mutable borrow. Other processes and connections do not join automatically. [Sequence values](https://www.postgresql.org/docs/16/functions-sequence.html) can advance and external side effects survive. Use a disposable database with real commits to test after-commit callbacks, commit-time failures and cross-connection behavior.
+
+Run `scripts/showcase notes` for the [working example](../crates/db/examples/transaction.rs). The harness checks the final notes and revisions with an independent SQL connection.
 
 ## Transaction callbacks
 
@@ -2823,11 +3168,10 @@ Use ordinary transactions when all writes must succeed together. The ticket and 
 
 ## Tracking edits to a loaded record
 
-A [tracked edit](../crates/db/model/src/write.rs) compares assignments with the original typed values. Pass a unique key from the record. No additional SELECT runs. For a record with a version column, include an optimistic lock.
+A [tracked edit](../crates/db/model/src/write.rs) compares assignments with the original typed values. Pass a unique key from the record. No additional SELECT runs. With `#[lock_version]`, the editor checks the version read with the record. For a model without the attribute, add `.optimistic_lock(Ticket::version()?)?` to choose the counter explicitly.
 
 ```text
 let edit = ticket.edit(Ticket::id()?)?
-    .optimistic_lock(Ticket::version()?)?
     .set(Ticket::title()?, &new_title)?;
 
 if let Some(update) = edit.into_update() {
@@ -2886,7 +3230,80 @@ Run `scripts/showcase migrations` for the [complete consumer](../crates/db/examp
 - PostgreSQL parses whole bound scripts via a temporary invoker-rights function on the migration connection. Keep each script and name within the driver's 8192-byte parameter limit. Use trusted, transactional PostgreSQL SQL only. Exclude client commands, explicit transaction boundaries and nontransactional operations. Sequence increments and external effects may survive rollback.
 - An install error identifies the version. A failed rollback preserves the original error. On a commit error with an unknown outcome, inspect durable state before deciding what to do. The library never retries a migration automatically.
 
-Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype does not adopt untracked schemas, generate reverse migrations or authenticate remote connections.
+Both demos use a separate administrative command in the sandbox. Their HTTP services start with restricted roles. This local prototype requires tracked schemas and trusted local connections. Reversal requires an explicit script in the compiled manifest.
+
+### Scheduling migration batches
+
+Let your job runner choose when to start a batch. Pin the reviewed application binary, starting version and step count for that job. The count works like [Ecto's step option](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Migrate.html). The required starting version prevents two workers with the same instructions from consuming consecutive batches.
+
+For example, in the disposable Notes sandbox, with version 2 installed and five versions compiled, run `pack-notes --migrate --from 2 --step 1`. This installs version 3, leaving versions 4 and 5 pending. A second worker expecting version 2 stops. The next reviewed job can run `pack-notes --migrate --from 3 --step 2`. Dispatch accepts the same flags.
+
+```rust
+pub fn apply_batch<D: pack_db::Database>(
+    db: &D,
+    manifest: &[pack_db::Migration],
+    from: usize,
+    count: std::num::NonZeroUsize,
+) -> pack_db::migration::MigrationResult<D::Error>
+where
+    D::Tx: pack_db::migration::MigrationSession,
+{
+    db.migrate_steps(manifest, from, count)
+}
+```
+
+- Use `--from 0` for an empty history. The runner checks every installed version under the transaction lock, then compares the current version with `from`. A mismatch returns `MigrationError::UnexpectedVersion` before installing anything. Include this variant in exhaustive error matches.
+- A positive step count caps the number of versions in one transaction. It can exceed the remaining count. An already current manifest with the expected starting version succeeds with zero applications. The step count does not bound runtime or guarantee that an intermediate schema can serve traffic.
+- Like [Active Record's pending check](https://api.rubyonrails.org/classes/ActiveRecord/Migration.html#method-c-check_all_pending-21), `--check-migrations` lets a separate job require a current manifest. It never creates the ledger. Check the exit code before starting the service.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The requested batch succeeded, or the check found no pending migrations. A successful batch can leave work pending. |
+| 1 | The start version changed, history diverged or the operation failed. Inspect `--migration-status` and the error before scheduling another job. |
+| 2 | Invalid arguments, including zero steps or a missing starting version. |
+| 4 | `--check-migrations` found pending versions in a valid manifest. |
+
+`--migration-status` still succeeds when work is pending. Use [schema checks](#inspecting-a-live-schema) separately to detect changes outside the ledger. After an uncertain commit or a deliberate reversal, review the installed state and the job inputs. Never advance `--from` automatically on error.
+
+### Authoring a migration
+
+Use the application's own binary to draft a change. Generation and SQL preview work offline. Like [Ecto's generator](https://hexdocs.pm/ecto_sql/Mix.Tasks.Ecto.Gen.Migration.html) and [Rails migrations](https://guides.rubyonrails.org/active_record_migrations.html), the workflow starts with a named source file. Here the next version follows the compiled manifest so it fits the existing consecutive history check.
+
+Try this from the root of a **scratch checkout**. The first command writes one file in the Notes source tree.
+
+```sh
+cargo run --locked --offline -p pack-notes -- --generate-migration examples/notes/src/migrations notes_by_created --index notes created_at id
+```
+
+1. Review `examples/notes/src/migrations/v0006.rs`. The index uses the supplied key order and the migration name. Its reverse drops just that index.
+2. In [the Notes registry](../examples/notes/src/migrations.rs), change `db::migration_modules!(v0005);` to `db::migration_modules!(v0005, v0006);`. Only registered modules enter the manifest. Rebuild before generating another draft.
+3. Inspect both directions. These commands rebuild automatically and print the exact SQL, including its original whitespace. Treat the output as sensitive if the migration contains literals.
+
+```sh
+cargo run --locked --offline -p pack-notes -- --migration-sql 6
+cargo run --locked --offline -p pack-notes -- --migration-sql 6 --down
+```
+
+Run `--migration-status` and `--migrate` only inside your disposable database environment. Preview cannot verify live history, privileges or whether the referenced tables exist. Review any [snapshot](#inspecting-a-live-schema) changes before updating the expected schema. The checked-in showcase expects version 5.
+
+- For a nullable column, try `--generate-migration examples/dispatch/src/migrations add_resolution --add-column tickets resolution text` with `pack-dispatch`. See `--help` for supported types. Column removal could discard data, so this template has no reverse step.
+- For custom changes, omit the template flags. Fill in the empty change list before registration. An empty list fails schema validation. [Dispatch version 5](../examples/dispatch/src/migrations/v0005.rs) shows a custom index with an extension dependency.
+- Use lowercase ASCII names, digits and underscores, up to 63 bytes, with a letter or underscore first. Choose a trusted existing directory. The generator creates the version file exclusively, even when two drafts have different names. If interrupted, inspect any partial file before continuing. Resolve competing versions in source control before applying either one. Preserve every installed version.
+
+**Integrate with your own app.** Declare `mod migrations;` at the crate root, create `src/migrations/` and put `use pack_db as db;` and `db::migration_modules!();` in `src/migrations.rs`. Start with an empty vector or keep existing inline versions as [Notes](../examples/notes/src/schema.rs) does. Call `migrations::append_to(&mut changes)?` before passing the manifest to the command handler. A module that fails to build its schema leaves the vector unchanged.
+
+```rust
+pub fn migration_command(
+    db: &pack_db::Postgres<'_>,
+    changes: &[pack_db::Migration],
+    args: &[String],
+) -> u8 {
+    // Only call from a trusted administrative entry point. Omit argv[0].
+    pack_db::postgres::cli::run(db, changes, args)
+}
+```
+
+For custom tooling, use [`postgres::cli::Draft`](../crates/db/src/postgres/cli.rs) to render source in memory, `write_new` to create the file and `preview` to inspect a compiled version. Keep HTTP request data out of the administrative command handler.
 
 ### Inspecting a live schema
 
@@ -2909,17 +3326,64 @@ pub fn check_archive(
 }
 ```
 
-Use `schema_snapshot` when you also need a checked migration version. It holds the migration lock, checks the complete installed history and reads the catalog on the same connection. It leaves a missing ledger absent. A mismatched history returns an error. A matching history can still hide a manual change. Compare `snapshot.as_str()` with the reviewed snapshot to detect structural differences.
+Use `schema_snapshot` when you also need a checked migration version. It holds the migration lock, checks the complete installed history and reads the catalog on the same connection. It leaves a missing ledger absent. A mismatched history returns an error. A matching history can still hide a manual change. Use [`--schema-check` or `SchemaSnapshot::diff`](#checking-for-schema-drift) to locate structural differences.
 
 Run `scripts/showcase notes` or `scripts/showcase dispatch`. Each app exposes `--schema-snapshot` on its administrative binary inside the isolated database sandbox. The harness compares the result with [Notes](../examples/notes/schema.jsonl) or [Dispatch](../examples/dispatch/schema.jsonl). To update a snapshot after an intentional change, capture stdout from that command on a freshly migrated disposable database, inspect the diff and check it in with the migration.
 
 - **Format 1** uses JSON Lines. The header records the namespace and installed migration version. Tables sort by name, columns follow physical order, and constraints and indexes sort by name within each table. No application rows, object IDs or migration bodies are included. **Review expressions before sharing.** A default, constraint or index can contain sensitive literals.
 - The [catalog API](../crates/db/src/postgres/catalog.rs) covers ordinary and partitioned tables and excludes the reserved `public.pack_migrations` table. It requires schema usage and table-level SELECT on every included table. An empty schema has no tables. A missing schema returns `MissingSchema`. One cursor reads up to 8,192 objects in pages of 64. Each JSON record is limited to 8,192 bytes and the full snapshot to 1 MiB. Failure returns no partial snapshot.
-- Compare on PostgreSQL 16 with consistent server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
+- Compare snapshots using the same PostgreSQL version and server settings. PostgreSQL [reconstructs expressions](https://www.postgresql.org/docs/16/functions-info.html) and can change their formatting across releases. Coordinate DDL outside the migration runner separately. The snapshot omits grants, policies, partition bounds, triggers, functions, sequences, views and other database objects. For a restorable SQL file, use the [structure export](#restoring-a-postgresql-structure).
+
+### Checking for schema drift
+
+A migration can be recorded correctly even after someone drops an index by hand. Use `--migration-status` to see the installed and pending versions. Use `--schema-check FILE` to compare the current public schema with a reviewed [snapshot](#inspecting-a-live-schema). The command checks migration history under the same lock as snapshot capture. It never runs pending migrations, changes a table or rewrites the reference file.
+
+From the repository root, run `scripts/showcase notes` or `scripts/showcase dispatch` for a disposable demonstration. Inside their isolated environments, the administrative binaries accept either a local file or a stream of JSON Lines.
+
+```sh
+pack-notes --schema-check schema.jsonl
+pack-dispatch --schema-check - < schema.jsonl
+```
+
+Use the matching application's snapshot. In the [Notes demonstration](../scripts/notes) the migration version stays at 5, but the revision index disappears. The command reports the missing object and exits with code 3.
+
+```text
+Schema drift at version 5.
+Missing index "revisions_by_version" on "note_revisions"
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The installed version and covered objects match. Pending migrations may still exist. |
+| 1 | The check failed. Inspect the input, permissions, connection or migration history. |
+| 2 | Invalid command arguments. |
+| 3 | The observed version or structure differs. Review the reported changes before acting. |
+
+The library also compares two captures offline. Pass the reviewed snapshot first.
+
+```rust
+pub fn compare_snapshots(
+    reviewed: &str,
+    observed: &str,
+) -> Result<bool, pack_db::postgres::catalog::SnapshotError> {
+    use pack_db::postgres::catalog::SchemaSnapshot;
+    let expected = SchemaSnapshot::parse(reviewed)?;
+    let actual = SchemaSnapshot::parse(observed)?;
+    let report = expected.diff(&actual)?;
+    for change in &report.differences {
+        println!("{change}");
+    }
+    Ok(report.is_empty())
+}
+```
+
+- Use unedited format-1 output, including the final newline. Parsing enforces the capture limits and canonical JSON encoding. Both snapshots must describe the same namespace. Offline comparison cannot authenticate the source or check the live migration ledger.
+- The report compares partitioned table flags, columns and their physical order, constraints and indexes. A missing or unexpected table produces one finding. A renamed object appears as missing under its old name and unexpected under its new one. Version changes alone make `is_empty()` false.
+- Reports include escaped object names. They omit definitions and defaults, which can contain sensitive literals. Inspect the original snapshots privately to review a changed definition. The same [catalog coverage limits](#inspecting-a-live-schema) apply. Never accept a new snapshot automatically after a mismatch.
 
 ### Restoring a PostgreSQL structure
 
-Run `scripts/showcase notes` or `scripts/showcase dispatch` to try this in disposable PostgreSQL 16 containers. The [shared test](../scripts/isolated-db) exports an older, populated database and restores it in a second cluster. It compares the versioned schemas, checks the application tables are empty, applies the next migration and writes as the service role.
+Run `scripts/showcase notes` or `scripts/showcase dispatch` to try this in disposable PostgreSQL 16 containers. For PostgreSQL 17, prefix either command with `PACK_POSTGRES_VERSION=17`. The [shared test](../scripts/isolated-db) exports an older, populated database and restores it in a second cluster. It compares the versioned schemas, checks the application tables are empty, applies the next migration and writes as the service role.
 
 The [pack_db API](../crates/db/src/postgres/dump.rs) keeps the migration lock while it checks the installed history and [exports a snapshot](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION). Add a dedicated `--schema-export` branch to your administrative binary that calls `db.export_schema(&changes)` and exits successfully only on `Ok(())`. Reserve stdin and stdout for the [pack-db tool](../crates/db/tools/pack-db). The command waits for the tool to acknowledge the export. See [Notes](../examples/notes/src/schema.rs). For your own host integration, use `db.with_schema_dump(&changes, |source| ...)` and import `source.snapshot` before returning from the callback.
 
@@ -2934,9 +3398,12 @@ tool=crates/db/tools/pack-db
 "$tool" --container "$target_db" load --database pack --user postgres --input structure.sql
 ```
 
-Without `--container`, provide a local binary and PostgreSQL 16 `pg_dump` and `psql` on PATH in a private sandbox. The app supplies the source port, user and database. Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
+Without `--container`, provide a local binary and put `pg_dump` and `psql` on PATH in a private sandbox. Match the client tools to the server version. See [tested PostgreSQL versions](database-compatibility.md#postgresql-versions). Load uses loopback port 5432 unless you pass `--port`. Use simple ASCII names with letters, digits and underscores. These development commands assume isolated trust authentication.
 
-- **Scope.** Two reads share one snapshot. The first captures the database structure across schemas. The second includes only the verified `public.pack_migrations` rows when versions are installed. Application rows and current sequence values stay behind. Object grants are included. Provision roles, role settings, database permissions and required extension software separately. Original ownership, tablespace assignments, publications and subscriptions are omitted.
+For export, the host tools reconnect to `127.0.0.1` on the port supplied to `Postgres::new`, using the same database and user. A private proxy socket cannot be represented by that port. On a `via_mtls_proxy` client, `with_schema_dump` rejects the request with `DumpError::RequiresLoopback` before opening a connection or sharing a snapshot. The `--schema-export` command reports the error and exits with status 1.
+
+- **Scope.** Dump uses one snapshot for the structure across schemas, installed extensions and any verified `public.pack_migrations` rows. Application rows and current sequence values stay behind. Object grants are included. Provision roles, role settings, database permissions and required extension software separately. Original ownership, tablespace assignments, publications and subscriptions are omitted.
+- **Extensions.** Dump also uses `psql` to record installed extension names, schemas and versions (up to 1 MiB of JSON). PostgreSQL 16 can recreate an extension at the target server’s default version. If the installed set differs, load rolls back with `PDB02`. Replay the reviewed migrations on a fresh database to install pinned versions. Older exports lack this check. Regenerate them or verify versions separately.
 - **Safety.** Only use a trusted application, source database and file. A [dump can execute arbitrary code](https://www.postgresql.org/docs/16/backup-dump.html) and contain sensitive literals, including exact migration bodies. Keep it private. Use a dedicated empty target with no other writers. Load checks for existing user schemas, common public objects and additional extensions. It never cleans a database.
 - **Failure.** Dump creates a new owner-only file only after the app confirms success. [psql](https://www.postgresql.org/docs/16/app-psql.html) loads the structure in one transaction and stops on SQL errors. If the connection fails around commit, inspect the target before retrying. Verify `--schema-snapshot` against a reviewed baseline, then run `--migrate` for later versions. The lock coordinates pack_db migrations. Coordinate other DDL separately.
 
@@ -3038,12 +3505,38 @@ The queue index orders parcels within a stage and carries the room number for re
 
 - `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
 - `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
-- Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
-- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension` and `DropExtension`.
+- Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. For a table in use, consider a [concurrent build](#concurrent-indexes).
+- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/migrations/v0005.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`, `CreateExtension`, `CreateExtensionAt`, `UpdateExtension` and `DropExtension`.
+
+### Concurrent indexes
+
+Use a concurrent build when writers need to keep updating a table. [PostgreSQL](https://www.postgresql.org/docs/16/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY) scans the table twice and can wait for existing transactions. Like concurrent builds in [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migration.html#index/3) and [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/SchemaStatements.html#method-i-add_index), this operation runs outside a transaction block.
+
+```rust
+pub fn index_routes(db: &pack_db::Postgres<'_>) -> Result<(), pack_db::ConcurrentIndexError> {
+    use pack_db::schema::Index;
+    use std::time::Duration;
+
+    let index = Index::new("routes_by_stage", "routes")
+        .key("stages")
+        .include(&["id"]);
+    db.create_index_concurrently("public", &index, Duration::from_secs(30))
+}
+```
+
+Call this once from a trusted administrative job. Finish any open transaction on the table first. The connection holds the same advisory lock as the migration runner across PostgreSQL's internal commits. The timeout applies separately to acquiring the lock and executing the command. Use whole milliseconds from 1 through 2,147,483,647. Pool checkout has its own wait budget.
+
+Keep this operation out of migration scripts. It changes the live schema without recording a version. Review the [schema snapshot](#checking-for-schema-drift) after the operation and plan the same step for fresh installations. Reusing a name raises an error even if the existing index has the same definition.
+
+If the build fails, check for an active build and inspect the table with `db.inspect_schema("public")`. Compare the index name, definition, uniqueness and validity. A failed build can leave an invalid index that still enforces uniqueness. A lost reply (`Driver(Error::UnknownOutcome)`) can also mean the operation succeeded. Never retry or remove an index based on the error alone.
+
+After confirming ownership and dependencies, use `db.drop_index_concurrently("public", "routes_by_stage", timeout)` to remove one reviewed index. [Concurrent removal](https://www.postgresql.org/docs/16/sql-dropindex.html) uses `RESTRICT` and cannot remove an index backing a constraint. PostgreSQL disallows both operations on a partitioned parent.
+
+Run `scripts/showcase fields` to see [two writers and a failed unique build](../crates/db/examples/fields.rs). [Independent SQL](../scripts/test-fields) checks the replacement index and the unchanged ledger.
 
 ### Extensions and operator classes
 
-[Dispatch](../examples/dispatch/src/schema.rs) already searches ticket titles with a bound `ILIKE` pattern. Version 5 gives PostgreSQL the option to use a [trigram index](https://www.postgresql.org/docs/16/pgtrgm.html) even when the pattern starts with `%`. Short or common terms can still favor a different plan. Check [the query plan](https://www.postgresql.org/docs/16/using-explain.html) with representative data.
+[Dispatch](../examples/dispatch/src/migrations/v0005.rs) already searches ticket titles with a bound `ILIKE` pattern. Version 5 gives PostgreSQL the option to use a [trigram index](https://www.postgresql.org/docs/16/pgtrgm.html) even when the pattern starts with `%`. Short or common terms can still favor a different plan. Check [the query plan](https://www.postgresql.org/docs/16/using-explain.html) with representative data.
 
 ```rust
 pub fn title_search() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
@@ -3062,9 +3555,35 @@ pub fn title_search() -> Result<pack_db::Migration, pack_db::schema::SchemaError
 ```
 
 - Call `db.extension_status("pg_trgm")?` to inspect `pack_db::postgres::catalog::ExtensionStatus`. An extension can be unavailable, available on the server, or installed in this database. Installed status includes the schema and installed version. The server default version can be absent. Check the schema before choosing the operator class.
-- [Creating an extension](https://www.postgresql.org/docs/16/sql-createextension.html) runs server-provided code. Use reviewed extensions and a target schema where only trusted roles can create objects. The administrator must supply the extension files and installation privileges. The migration uses the server default version and installs objects in the migration schema. Use a static identifier such as `pg_trgm` or hyphenated components such as `uuid-ossp`.
+- [Creating an extension](https://www.postgresql.org/docs/16/sql-createextension.html) runs server-provided code. Use reviewed extensions and a target schema where only trusted roles can create objects. The administrator must supply the extension files and installation privileges. `CreateExtension` uses the server default version and installs objects in the migration schema. Use a static identifier such as `pg_trgm` or hyphenated components such as `uuid-ossp`.
 - Extensions are database-wide. The example assumes exclusive ownership and fails if `pg_trgm` is already installed. For a shared installation, provision it separately and include only the index steps in both directions. [Dropping an extension](https://www.postgresql.org/docs/16/sql-dropextension.html) uses `RESTRICT`. A second dependent index aborts the reversal and preserves the first index and migration history.
 - Apply a class to one key using `.on(...)`. Use `GinTrgm(schema)` or `GistTrgm(schema)` for text, `TextPattern` for B-tree text patterns, or `JsonbPath` for [GIN containment and JSON path searches](https://www.postgresql.org/docs/16/datatype-json.html#JSON-INDEXING). Keep the default JSONB class when you need key existence. `OperatorClass::Named { schema, name }` quotes each identifier separately and leaves method and type checks to PostgreSQL.
+
+### Pinning and updating an extension
+
+Use `CreateExtensionAt` for a specific version on a fresh database. For an existing installation, append a separate `UpdateExtension` step. Leave every applied migration unchanged. The extension belongs to the whole database, so coordinate updates with every application using it.
+
+```rust
+pub fn search_versions() -> Result<Vec<pack_db::Migration>, pack_db::schema::SchemaError> {
+    use pack_db::schema::Change;
+    use pack_db::{Migration, PostgresSchema};
+
+    let name = "pg_trgm";
+    Ok(vec![
+        Migration::schema(1, "search", PostgresSchema, &[
+            Change::CreateExtensionAt { name, version: "1.5" },
+        ])?,
+        Migration::schema(2, "upgrade_search", PostgresSchema, &[
+            Change::UpdateExtension { name, to: "1.6" },
+        ])?,
+    ])
+}
+```
+
+- `db.extension_versions("pg_trgm")?` lists [server-supplied versions](https://www.postgresql.org/docs/16/view-pg-available-extension-versions.html) with `version` and `installed` fields in byte order. An empty list means no available files. More than 64 rows returns `Error::TooManyRows`. Use `extension_status` to check the installed label even if the server files are gone.
+- PostgreSQL chooses the [update path](https://www.postgresql.org/docs/16/extend-extensions.html#EXTEND-EXTENSIONS-UPDATES) from installed scripts. A listed version can lack a path from the current one. Review the target and intermediate scripts before running [ALTER EXTENSION](https://www.postgresql.org/docs/16/sql-alterextension.html). Labels have no implied ordering. No downgrade is generated.
+- A pin controls installation. Repeating an applied migration checks the ledger. Check the live version separately after administrative changes. [Structure restores](#restoring-a-postgresql-structure) check against the source database at export time.
+- Run `scripts/showcase lending` to see [Lending](../crates/db/examples/lending.rs) build a title index on 1.5. An unavailable target after the 1.6 update rolls the batch back to 1.5. The example then applies just the reviewed update. [Independent SQL](../scripts/test-lending) checks the version, index and matching book.
 
 ### Named checks, unique keys and exclusions
 
@@ -3154,6 +3673,38 @@ pub fn poster_versions() -> Result<[pack_db::Migration; 2], pack_db::schema::Sch
 
 Run `scripts/showcase nested` to see a partial pair rejected, an old poster repaired and a song move rolled back at commit.
 
+### Typed column defaults
+
+Set a database default on the column when all writers should get the same value on omission. The [fields example](../crates/db/examples/fields.rs) upgrades a populated table and starts two routes. One accepts every default with `RouteSetup::insert()?.default_values()?`. The other uses `set_null(RouteSetup::preferences()?)` to opt out.
+
+```rust
+pub fn route_defaults() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::schema::{AlterColumn, ArrayType, Change, Column, DefaultValue, Kind};
+    use pack_db::{Migration, PostgresSchema};
+
+    let reminders = Column::new("reminder_minutes", Kind::Array(ArrayType::BigInt))
+        .default_value(DefaultValue::BigIntArray(&[60, 15]));
+    let preferences = Column::new("preferences", Kind::Jsonb).nullable()
+        .default_value(DefaultValue::Jsonb("{}"));
+    Migration::schema(5, "route_defaults", PostgresSchema, &[
+        Change::AddColumn("routes", reminders),
+        Change::AddColumn("routes", preferences),
+        Change::AlterColumn("routes", "preferences",
+            AlterColumn::SetDefault(DefaultValue::Jsonb(r#"{"copy":"driver's"}"#))),
+        Change::AlterColumn("routes", "labels",
+            AlterColumn::SetDefault(DefaultValue::EmptyArray(ArrayType::Text))),
+        Change::AlterColumn("routes", "stages",
+            AlterColumn::SetDefault(DefaultValue::TextArray(&["owner's hold"]))),
+    ])
+}
+```
+
+[PostgreSQL](https://www.postgresql.org/docs/16/ddl-alter.html) gives existing routes the initial reminders and `{}` for the new preferences column. Changing the default afterward leaves those preferences in place. Future inserts that omit preferences get `{"copy":"driver's"}`. SQL NULL and JSON `null` are distinct.
+
+- For a new table pass the same column to `Table::column`. Use one default per column. A kind that already supplies a default or identity generator rejects another.
+- `EmptyArray` accepts any supported element type. `TextArray` and `BigIntArray` accept one-dimensional lists of present values. The same size and encoding checks as `PgArray` and `Jsonb` apply. PostgreSQL checks types inherited from earlier versions. Your application still needs to validate custom enums and embedded record shapes.
+- Migration SQL is recorded in history. Use static values suitable for disclosure and append a version to change a default. Existing builders retain their SQL. If constructing `schema::Column` with a struct literal, add `default: None` or use `Column::new`. Custom renderers matching `DefaultValue` must handle the new variants and the column default.
+
 ### Changing an existing schema
 
 Append a version and use the new names as soon as each rename takes effect. Suppose version 1 created `items` with an index `items_by_name`, a populated `name` column, an integer `cost` with a default, and an obsolete `legacy_code`. After checking that every name is present, costs fit the new precision and the old codes can be discarded, install this as version 2.
@@ -3234,6 +3785,6 @@ Run `scripts/showcase migrations` for the [two-schema example](../crates/db/exam
 
 ## Further work
 
-Test cancellation and pool recovery before introducing session reuse. Keep generated IDs and relationships out of writable form fields.
+See the [compatibility guide](database-compatibility.md) for current limits and tested PostgreSQL versions, and the [checklist](database-roadmap.md) for release work.
 
 For proof boundaries, distinguish local validation and message construction from PostgreSQL's execution, durability and the external peer's behavior. Test the latter with real operations. Unmapped database failures return a generic response. No SQL, request bodies or driver errors should enter application logs.

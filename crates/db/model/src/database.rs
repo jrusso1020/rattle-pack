@@ -6,16 +6,17 @@ pub use callbacks::{CallbackError, CallbackTransaction, TransactionReport};
 mod plan;
 pub use plan::{PlanError, PlanResult, PlanSteps, TransactionPlan};
 
-use super::migration::{self, Migration, MigrationResult, MigrationSession};
+use super::key::TupleKey;
+use super::migration::{self, Migration, MigrationResult, MigrationSession, Target};
 use super::write::{
     run_batch, run_returning, BulkResult, BulkSession, CheckedWriteResult, Conflict,
     CreationResult, Delete, Insert, Lookup, ReturningResult, ReturningSession, Update, WriteError,
     WriteResult, WriteSession,
 };
 use super::{
-    Aggregates, AssociationKey, BatchCursor, BelongsTo, CompositeBelongsTo, CompositeHasMany,
-    CursorKey, Dialect, Entity, FetchError, Fields, ForeignKey, GroupBy, GroupedRows, HasMany,
-    HasOne, Loaded, LoadedParents, LoadedThrough, Model, PageLimit, Pluck, PreloadError,
+    Aggregates, AssociationKey, BatchCursor, BelongsTo, CursorKey, Dialect, Entity, FetchError,
+    Fields, ForeignKey, GroupBy, GroupedRows, HasMany, HasOne, KeyedBelongsTo, KeyedHasMany,
+    Loaded, LoadedParents, LoadedThrough, Model, OptionalQuery, PageLimit, Pluck, PreloadError,
     Projection, Query, RawRow, RawRows, ReadQuery, Select, Through,
 };
 use std::ops::ControlFlow;
@@ -37,7 +38,7 @@ pub trait BatchLoad<S: Model, T: Model, O> {
 }
 
 macro_rules! batch_load {
-    ($relation:ty, $output:ty, $model:ident, $($k:ident : $bound:ident),+) => {
+    ($relation:ty, $output:ty, $model:ident, $($k:ident : $bound:path),+) => {
         impl<S: $model, T: $model, $($k: $bound),+> BatchLoad<S, T, $output> for $relation {
             fn load_batch<E, F>(&self, records: &[S], query: Select<T>, execute: F)
                 -> Result<$output, PreloadError<E>>
@@ -51,10 +52,10 @@ macro_rules! batch_load {
 }
 batch_load!(HasMany<S, T, K>, ChildGroups<T, K::Key>, Model, K: ForeignKey);
 batch_load!(BelongsTo<S, T, K>, LoadedParents<T, K::Link>, Model, K: ForeignKey);
-batch_load!(CompositeHasMany<S, T, A, B>, ChildGroups<T, (A, B::Key)>, Entity, A: AssociationKey, B: ForeignKey);
-batch_load!(CompositeBelongsTo<S, T, A, B>, LoadedParents<T, B::Link>, Entity, A: AssociationKey, B: ForeignKey);
+batch_load!(KeyedHasMany<S, T, K>, ChildGroups<T, K::Value>, Entity, K: TupleKey<S, T>);
+batch_load!(KeyedBelongsTo<S, T, K>, LoadedParents<T, <K::Last as ForeignKey>::Link>, Entity, K: TupleKey<T, S>);
 
-fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
+pub(super) fn unique<T, E>(mut rows: Vec<T>) -> Result<Option<T>, FetchError<E>> {
     if rows.len() > 1 {
         return Err(FetchError::TooManyRows {
             limit: 1,
@@ -71,6 +72,12 @@ macro_rules! read_methods {
         /// Read records in the requested order and page.
         fn all<Q: ReadQuery>(&$($access)? self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
             query.run(self.dialect(), |sql, params, max| self.select(sql, params, max))
+        }
+
+        /// Read zero or one record, checking for a second match even on a one-row page.
+        /// Preloads check parents before loading children. Joins count matching rows.
+        fn optional<M>(&$($access)? self, query: impl OptionalQuery<Output = M>) -> Result<Option<M>, FetchError<Self::Error>> {
+            query.run_optional(self.dialect(), |sql, params, max| self.select(sql, params, max))
         }
 
         /// Read one field or a tuple of fields per row, preserving the page and order.
@@ -282,6 +289,34 @@ pub trait SavepointSession: Session {
         F: FnOnce(&mut Self) -> Result<T, E>;
 }
 
+/// A driver that can validate outstanding constraints before test rollback.
+/// The check runs only after the callback succeeds, on its original session.
+pub trait SandboxSession: Session {
+    /// Force deferred checks and reject an aborted transaction. This may
+    /// change constraint timing for the remainder of the transaction.
+    fn check_constraints(&mut self) -> Result<(), Self::Error>;
+}
+
+/// A sandbox never commits. Operation and check failures retain any
+/// additional failure to confirm rollback.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SandboxError<E, D> {
+    Begin(D),
+    Operation {
+        error: E,
+        rollback: Option<Box<D>>,
+    },
+    Check {
+        error: D,
+        rollback: Option<Box<D>>,
+    },
+    /// The callback and checks succeeded, but rollback was not confirmed.
+    Rollback(D),
+}
+
+/// A successful result confirms both validation and rollback.
+pub type SandboxResult<T, E, D> = Result<T, SandboxError<E, D>>;
+
 /// A failed commit may have an unknown outcome. No operation is replayed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransactionError<E, D> {
@@ -443,7 +478,7 @@ pub trait Database {
     where
         Self::Tx: MigrationSession,
     {
-        migration::run(self, changes, None)
+        migration::run(self, changes, Target::Status)
     }
 
     /// Apply all pending migrations in one transaction, with no automatic retry.
@@ -459,7 +494,23 @@ pub trait Database {
     where
         Self::Tx: MigrationSession,
     {
-        migration::run(self, changes, Some(target))
+        migration::run(self, changes, Target::Version(target))
+    }
+
+    /// Apply up to `count` pending versions atomically, starting only if the
+    /// verified history still ends at `from`. Use zero for an empty database.
+    /// A different starting version returns `MigrationError::UnexpectedVersion`
+    /// before any change is installed.
+    fn migrate_steps(
+        &self,
+        changes: &[Migration],
+        from: usize,
+        count: std::num::NonZeroUsize,
+    ) -> MigrationResult<Self::Error>
+    where
+        Self::Tx: MigrationSession,
+    {
+        migration::run(self, changes, Target::Steps { from, count })
     }
 
     /// Undo installed versions newer than the inclusive target, newest first.
@@ -472,16 +523,6 @@ pub trait Database {
     }
 
     read_methods!();
-
-    /// Look up a unique record. Fetch up to two matches regardless of the
-    /// original page size so a duplicate result cannot silently pass.
-    fn optional<M: Model>(
-        &self,
-        mut query: Select<M>,
-    ) -> Result<Option<M>, FetchError<Self::Error>> {
-        query.with_limit(PageLimit::new(2).unwrap());
-        unique(self.all(query)?)
-    }
 
     /// Fetch at most one matching child and reject duplicate matches.
     fn child<P: Model, C: Model, K: ForeignKey>(
@@ -592,6 +633,20 @@ pub trait Database {
         callbacks::run(self.begin(), op)
     }
 
+    /// Run a test on one dedicated session. On success, check deferred
+    /// constraints and return the value only after confirmed rollback.
+    /// Use only the supplied session. Other connections, sequence advances
+    /// and external effects are outside this scope. A panic drops the session.
+    fn sandbox<T, E>(
+        &self,
+        op: impl FnOnce(&mut Self::Tx) -> Result<T, E>,
+    ) -> SandboxResult<T, E, Self::Error>
+    where
+        Self::Tx: SandboxSession,
+    {
+        run_sandbox(self.begin(), op)
+    }
+
     /// Commit on success, explicitly roll back a callback error, preserve both
     /// errors if rollback fails. A failed commit is never followed by a retry.
     fn transaction<T, E, F>(&self, op: F) -> Result<T, TransactionError<E, Self::Error>>
@@ -619,6 +674,18 @@ pub trait TransactionIsolation: Database {
         callbacks::run(self.begin_at(level), op)
     }
 
+    /// Like [Database::sandbox] at a driver-supported isolation level.
+    fn sandbox_at<T, E>(
+        &self,
+        level: Self::Level,
+        op: impl FnOnce(&mut Self::Tx) -> Result<T, E>,
+    ) -> SandboxResult<T, E, Self::Error>
+    where
+        Self::Tx: SandboxSession,
+    {
+        run_sandbox(self.begin_at(level), op)
+    }
+
     /// Run once at the requested isolation level. The caller owns any retry.
     fn transaction_at<T, E, F>(
         &self,
@@ -630,6 +697,30 @@ pub trait TransactionIsolation: Database {
     {
         run_transaction(self.begin_at(level), op)
     }
+}
+
+fn run_sandbox<S: SandboxSession, T, E>(
+    session: Result<S, S::Error>,
+    op: impl FnOnce(&mut S) -> Result<T, E>,
+) -> SandboxResult<T, E, S::Error> {
+    let mut tx = session.map_err(SandboxError::Begin)?;
+    let value = match op(&mut tx) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(SandboxError::Operation {
+                error,
+                rollback: tx.rollback().err().map(Box::new),
+            })
+        }
+    };
+    if let Err(error) = tx.check_constraints() {
+        return Err(SandboxError::Check {
+            error,
+            rollback: tx.rollback().err().map(Box::new),
+        });
+    }
+    tx.rollback().map_err(SandboxError::Rollback)?;
+    Ok(value)
 }
 
 fn run_transaction<S: Session, T, E, F>(
@@ -1144,6 +1235,42 @@ mod tests {
             Migration::new(2, "two", "SELECT 1"),
             Migration::new(3, "three", "SELECT 1"),
         ]
+    }
+
+    #[test]
+    fn migration_steps_guard_history_before_preparing_a_batch() {
+        use std::num::NonZeroUsize;
+        let mut steps = Vec::from(changes());
+        steps.push(Migration::new(4, "four", "SELECT 1"));
+        let one = NonZeroUsize::new(1).unwrap();
+        let report = Fake("").migrate_steps(&steps, 2, one).unwrap();
+        assert_eq!(report.current(), 3);
+        assert_eq!(report.applied(), &report.installed()[2..3]);
+        assert_eq!(report.pending()[0].version, 4);
+        for expected in [1, 3] {
+            assert_eq!(
+                Fake("inspect").migrate_steps(&steps, expected, one),
+                Err(TransactionError::Operation(
+                    MigrationError::UnexpectedVersion {
+                        expected,
+                        current: 2
+                    }
+                ))
+            );
+        }
+        assert_eq!(
+            Fake("gap").migrate_steps(&steps, 1, one),
+            Err(TransactionError::Operation(MigrationError::Diverged {
+                version: 1
+            }))
+        );
+        // The limit can exceed the backlog without wrapping the target.
+        let report = Fake("")
+            .migrate_steps(&steps[..3], 2, NonZeroUsize::MAX)
+            .unwrap();
+        assert_eq!(report.current(), 3);
+        let report = Fake("inspect").migrate_steps(&steps[..2], 2, one).unwrap();
+        assert!(report.applied().is_empty() && report.pending().is_empty());
     }
 
     #[test]

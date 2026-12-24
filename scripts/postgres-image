@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Share the pinned test images between showcase and direct fixture runs.
+case ${PACK_POSTGRES_VERSION-16} in
+  16) echo postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa ;;
+  17) echo postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8 ;;
+  *) echo 'PACK_POSTGRES_VERSION must be 16 or 17.' >&2; exit 2 ;;
+esac

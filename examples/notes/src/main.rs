@@ -1,4 +1,5 @@
 //! A sequential HTTP/1.1 notes service for a disposable loopback environment.
+mod migrations;
 mod model;
 mod schema;
 
@@ -299,36 +300,19 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
-    let mut args = std::env::args().skip(1);
-    if let Some(flag) = args.next() {
-        let mode = match flag.as_str() {
-            "--migration-status" => schema::Mode::Status,
-            "--schema-snapshot" => schema::Mode::Snapshot,
-            "--schema-export" => schema::Mode::Export,
-            "--migrate" => schema::Mode::Apply,
-            "--migrate-to" | "--revert-to" => {
-                let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    return 2;
-                };
-                if flag == "--revert-to" {
-                    schema::Mode::RevertTo(version)
-                } else {
-                    schema::Mode::Through(version)
-                }
-            }
-            _ => return 2,
-        };
-        if args.next().is_some() {
-            return 2;
-        }
-        return schema::run(mode);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return schema::run(&args);
     }
     serve_local();
     0
 }
 
 fn serve_local() {
-    let repo = Postgres::new(5432, "pack", "pack_app").unwrap();
+    let repo = Postgres::new(5432, "pack", "pack_app")
+        .unwrap()
+        .with_pool(1, Duration::ZERO)
+        .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     println!("Ready on 127.0.0.1:8080");

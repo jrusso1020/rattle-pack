@@ -216,6 +216,13 @@ pub enum DefaultValue {
     BigInt(i64),
     Boolean(bool),
     Decimal(&'static str),
+    /// A complete document, including JSON null.
+    Jsonb(&'static str),
+    /// An empty array with an explicit PostgreSQL element type.
+    EmptyArray(ArrayType),
+    /// A one-dimensional list of present values.
+    TextArray(&'static [&'static str]),
+    BigIntArray(&'static [i64]),
     CurrentTimestamp,
     StatementTimestamp,
     RandomUuid,
@@ -237,6 +244,7 @@ pub enum AlterColumn {
 pub struct Column {
     pub name: Name,
     pub kind: Kind,
+    pub default: Option<DefaultValue>,
     pub nullable: bool,
     pub unique: bool,
 }
@@ -246,9 +254,17 @@ impl Column {
         Self {
             name,
             kind: kind.into(),
+            default: None,
             nullable: false,
             unique: false,
         }
+    }
+
+    /// Supply a typed default for CREATE TABLE or ADD COLUMN. A kind with
+    /// its own default or identity generator cannot take a second one.
+    pub fn default_value(mut self, value: DefaultValue) -> Self {
+        self.default = Some(value);
+        self
     }
 
     pub fn nullable(mut self) -> Self {
@@ -419,6 +435,17 @@ pub enum Change {
     /// Install a server-provided extension in this migration's schema.
     /// Fail if the database already has an extension with this name.
     CreateExtension(Name),
+    /// Install a specific server-provided version in this migration's schema.
+    CreateExtensionAt {
+        name: Name,
+        version: Name,
+    },
+    /// Update a database-wide extension via a server-provided path to this label.
+    /// PostgreSQL chooses the path. No reverse step is inferred.
+    UpdateExtension {
+        name: Name,
+        to: Name,
+    },
     /// Remove a database-wide extension without cascading to dependent objects.
     DropExtension(Name),
     AddCheck(Check),
@@ -473,6 +500,10 @@ pub enum Change {
 pub enum SchemaError {
     Empty,
     InvalidIdentifier(Name),
+    /// The named extension has a malformed install or update version.
+    InvalidExtensionVersion(Name),
+    /// A step in this change list already removed the named extension.
+    ExtensionNotInstalled(Name),
     Duplicate(Name),
     InvalidColumn(Name),
     InvalidKey(Name),
@@ -497,9 +528,14 @@ pub trait SchemaDialect {
     fn render(&self, schema: &Schema) -> Result<String, SchemaError>;
 }
 
-/// Check one static database identifier using the same grammar as model declarations.
+/// Check one database identifier using the same grammar as model declarations.
+pub fn is_identifier(name: &str) -> bool {
+    verified::valid_identifier(name.as_bytes())
+}
+
+/// Validate an identifier in a static declaration.
 pub fn identifier(name: Name) -> Result<(), SchemaError> {
-    if !verified::valid_identifier(name.as_bytes()) {
+    if !is_identifier(name) {
         return Err(SchemaError::InvalidIdentifier(name));
     }
     Ok(())
@@ -613,6 +649,52 @@ mod tests {
             CreateExtension("uuid-ossp"),
             DropExtension("uuid-ossp"),
             CreateExtension("uuid-ossp"),
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn extension_versions_validate_both_targets_and_track_local_drops() {
+        use Change::{CreateExtensionAt, DropExtension, UpdateExtension};
+        let name = "pg_trgm";
+        for bad in ["", "1--2", "-1", "1-", "1/2", "1\\2", "1\0", "1\n2"] {
+            assert_eq!(
+                rejected(&[CreateExtensionAt { name, version: bad }]),
+                SchemaError::InvalidExtensionVersion(name)
+            );
+            assert_eq!(
+                rejected(&[UpdateExtension { name, to: bad }]),
+                SchemaError::InvalidExtensionVersion(name)
+            );
+        }
+        assert_eq!(
+            rejected(&[UpdateExtension {
+                name: "bad.name",
+                to: "2"
+            }]),
+            SchemaError::InvalidIdentifier("bad.name")
+        );
+        assert_eq!(
+            rejected(&[DropExtension(name), UpdateExtension { name, to: "1.6" }]),
+            SchemaError::ExtensionNotInstalled(name)
+        );
+        assert_eq!(
+            rejected(&[
+                CreateExtensionAt {
+                    name,
+                    version: "1.5"
+                },
+                Change::CreateExtension(name)
+            ]),
+            SchemaError::Duplicate(name)
+        );
+        assert!(validate(&[
+            UpdateExtension { name, to: "1.6" },
+            DropExtension(name),
+            CreateExtensionAt {
+                name,
+                version: "1.5"
+            }
         ])
         .is_ok());
     }
@@ -803,6 +885,53 @@ mod tests {
                 )]),
                 SchemaError::InvalidIdentifier("bad name")
             );
+        }
+    }
+
+    #[test]
+    fn column_defaults_check_type_constraints_and_existing_generators() {
+        use DefaultValue as D;
+        let add = |kind, value| {
+            Change::AddColumn("items", Column::new("data", kind).default_value(value))
+        };
+        for (kind, value) in [
+            (Kind::Identity, D::BigInt(1)),
+            (Kind::BigInt(BigInt::new().positive()), D::BigInt(0)),
+            (Kind::Text(Text::new().one_of(&["new"])), D::Text("old")),
+            (Kind::Boolean(Some(false)), D::Boolean(true)),
+            (Kind::Uuid(Uuid::new().generated()), D::RandomUuid),
+            (Kind::StatementTimestamp, D::CurrentTimestamp),
+            (Kind::Jsonb, D::Text("{}")),
+            (Kind::Text(Text::new()), D::Jsonb("{}")),
+            (Kind::Array(ArrayType::Text), D::BigIntArray(&[1])),
+            (Kind::Array(ArrayType::Uuid), D::EmptyArray(ArrayType::Text)),
+            (Kind::Array(ArrayType::BigInt), D::TextArray(&["1"])),
+        ] {
+            assert_eq!(
+                rejected(&[add(kind, value)]),
+                SchemaError::InvalidColumn("data")
+            );
+        }
+        let table = Table::new("items").add("data", Kind::Jsonb);
+        assert_eq!(
+            rejected(&[
+                Change::CreateTable(table),
+                Change::AlterColumn("items", "data", AlterColumn::SetDefault(D::TextArray(&[])))
+            ]),
+            SchemaError::InvalidColumn("data")
+        );
+    }
+
+    #[test]
+    fn inherited_defaults_validate_values_without_a_local_declaration() {
+        for value in [
+            DefaultValue::Jsonb("{"),
+            DefaultValue::Jsonb(r#""\u0000""#),
+            DefaultValue::TextArray(&["x\0y"]),
+            DefaultValue::BigIntArray(&[i64::MIN; 500]),
+        ] {
+            let change = Change::AlterColumn("items", "data", AlterColumn::SetDefault(value));
+            assert_eq!(rejected(&[change]), SchemaError::InvalidColumn("data"));
         }
     }
 

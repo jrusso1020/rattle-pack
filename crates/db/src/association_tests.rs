@@ -2126,3 +2126,176 @@ mod optional_pairs {
         Ok(())
     }
 }
+
+mod wide {
+    use super::*;
+
+    model! { struct Zone("zones") {
+        site: Id, room: Uuid, floor: Id, aisle: Id, rack: Id, shelf: Id, bay: Id, slot: Id
+    } }
+    model! { struct Bin("bins") {
+        site: Id, room: Uuid => "room_ref", floor: Id, aisle: Id, rack: Id, shelf: Id, bay: Id, slot: Id,
+        number: Id
+    } }
+    associations! {
+        has_many Zone::bins(site, room: Uuid, floor, aisle, rack, shelf, bay, slot)
+            => Bin::zone(site, room, floor, aisle, rack, shelf, bay, slot);
+    }
+
+    model! { struct Issue("issues") { org: Id, board: Id, number: Id } }
+    model! { struct File("files") {
+        id: Id, org: Id, board: Option<Id>, issue: Option<Id>
+    } }
+    associations! {
+        has_many Issue::files(org, board, number) => File::owner(org, board?, issue?);
+        has_many Issue::invalid(board, org, number) => File::invalid(board?, org, issue?);
+    }
+
+    #[test]
+    fn optional_suffix_cannot_hide_a_partial_link() -> Result<(), BuildError> {
+        use crate::{Dialect, FetchError, ReadQuery};
+        assert!(matches!(Issue::invalid(), Err(BuildError::PartialKey)));
+        let owner = File::owner()?;
+        let mut file = File {
+            id: id(1),
+            org: id(2),
+            board: None,
+            issue: None,
+        };
+        assert!(owner.select(&file)?.is_none());
+        file.issue = Some(id(3));
+        assert!(matches!(owner.select(&file), Err(BuildError::PartialKey)));
+        // Only the file ID and organization were requested. The hidden
+        // board and issue fields must still agree on absence.
+        let query = File::select(one())?
+            .left_join(owner)?
+            .select(File::id()?, Issue::org()?)?;
+        let result = query.run(Dialect::Postgres, |_, _, _| {
+            Ok::<_, ()>(vec![vec![
+                Some(b"1".to_vec()),
+                Some(b"2".to_vec()),
+                None,
+                Some(b"3".to_vec()),
+                None,
+                None,
+                None,
+            ]])
+        });
+        assert!(matches!(
+            result,
+            Err(FetchError::Decode {
+                row: 0,
+                error: crate::RowError::Null { column: 2 }
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn all_eight_components_scope_batches_and_writes() -> Result<(), BuildError> {
+        let room = Uuid::from_bytes([1; 16]);
+        let zone = Zone {
+            site: id(1),
+            room,
+            floor: id(3),
+            aisle: id(4),
+            rack: id(5),
+            shelf: id(6),
+            bay: id(7),
+            slot: id(8),
+        };
+        let bins = Zone::bins()?;
+        assert!(matches!(
+            bins.insert(&zone)?.set(Bin::slot()?, &id(9)),
+            Err(BuildError::ProtectedColumn)
+        ));
+        let key = (
+            zone.site, room, zone.floor, zone.aisle, zone.rack, zone.shelf, zone.bay, zone.slot,
+        );
+        let change = bins.update_by_key(key, Bin::number()?, &id(1))?;
+        assert!(matches!(
+            change.set(Bin::slot()?, &id(9)),
+            Err(BuildError::ProtectedColumn)
+        ));
+        let mut full = Bin::select(one())?;
+        full.where_in(&Bin::number()?, &[id(1); 8])?;
+        assert!(matches!(
+            bins.preload_many(std::slice::from_ref(&zone), full, no_io),
+            Err(PreloadError::Build(BuildError::TooManyBindings))
+        ));
+        let groups = bins.preload_many(&[zone], Bin::select(one())?, |sql, params, _| {
+            assert!(sql.contains(
+                r#"WHERE ("site", "room_ref", "floor", "aisle", "rack", "shelf", "bay", "slot""#
+            ));
+            assert!(sql.contains("$2::uuid[]") && sql.contains("$8::bigint[]"));
+            assert_eq!(params[7], b"{8}");
+            let row = ["1", &room.to_string(), "3", "4", "5", "6", "7", "9", "1"]
+                .iter()
+                .map(|n| Some(n.as_bytes().to_vec()))
+                .collect();
+            Ok::<_, ()>(vec![row])
+        });
+        assert!(matches!(
+            groups,
+            Err(PreloadError::UnexpectedChild { row: 0 })
+        ));
+        Ok(())
+    }
+}
+
+#[test]
+fn optional_preload_checks_uniqueness_before_loading_children() -> Result<(), BuildError> {
+    use crate::{Dialect, FetchError, OptionalQuery};
+    for count in 0..=2 {
+        let query = Member::select(one())?
+            .preload(Member::books()?, Book::select(PageLimit::new(5).unwrap())?);
+        let mut calls = 0;
+        let result = query.run_optional(Dialect::Postgres, |_, params, max| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(max, 2);
+                assert_eq!(params, [b"2"]);
+                Ok::<_, ()>(
+                    (1..=count)
+                        .map(|n| vec![Some(n.to_string().into_bytes())])
+                        .collect(),
+                )
+            } else {
+                assert_eq!(max, 5);
+                Ok(vec![vec![Some(b"1".to_vec())]; 2])
+            }
+        });
+        assert_eq!(calls, if count == 1 { 2 } else { 1 });
+        match count {
+            0 => assert!(result.unwrap().is_none()),
+            1 => assert_eq!(result.unwrap().unwrap().children.len(), 2),
+            _ => assert!(matches!(
+                result,
+                Err(FetchError::TooManyRows {
+                    limit: 1,
+                    actual: 2
+                })
+            )),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_join_counts_rows_even_when_the_owner_is_the_same() -> Result<(), BuildError> {
+    use crate::{Dialect, FetchError, OptionalQuery};
+    let query = Member::select(one())?.inner_join(Member::books()?)?;
+    let result = query.run_optional(Dialect::Postgres, |_, params, max| {
+        assert_eq!(max, 2);
+        assert_eq!(params, [b"2"]);
+        Ok::<_, ()>(vec![vec![Some(b"1".to_vec()), Some(b"1".to_vec())]; 2])
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::TooManyRows {
+            limit: 1,
+            actual: 2
+        })
+    ));
+    Ok(())
+}

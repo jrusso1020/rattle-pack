@@ -1,10 +1,11 @@
 //! Typed association reads and parent-scoped writes.
 
+use super::key::TupleKey;
 use super::select::MAX_FILTER_BINDINGS;
 use super::{
-    verified, BindValue, BuildError, Column, CompositeBelongsTo, CompositeHasMany, Conflict,
-    Delete, Dialect, Entity, FetchError, Id, Insert, Model, PageLimit, Predicate, RawRows, Select,
-    Update, Uuid,
+    verified, BindValue, BuildError, Column, Conflict, Delete, Dialect, Entity, FetchError, Id,
+    Insert, KeyedBelongsTo, KeyedHasMany, Model, PageLimit, Predicate, RawRows, Select, Update,
+    Uuid,
 };
 
 mod replace;
@@ -12,8 +13,9 @@ pub use replace::{LinkChanges, LinkSession, ReplaceError, ReplaceResult};
 
 mod nested;
 pub use nested::{
-    ChildChange, CompositeNested, CompositeNestedChangeset, Nested, NestedCast, NestedChangeset,
-    NestedDraft, NestedError, NestedResult, NestedScope, NestedWrite, NestedWriteError,
+    ChildChange, CompositeNested, CompositeNestedChangeset, KeyedNested, KeyedNestedChangeset,
+    Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope,
+    NestedWrite, NestedWriteError,
 };
 
 pub(super) const MAX_CHILDREN: usize = 64;
@@ -814,7 +816,7 @@ impl<C: Model, P: Model, K: ForeignKey> From<BelongsTo<C, P, K>> for JoinKeys<C,
 
 // Reuse the same traversal direction and mapped keys as the join builder.
 macro_rules! association_filters {
-    ($relation:ident, $model:ident, $($k:ident : $bound:ident),+) => {
+    ($relation:ident, $model:ident, $($k:ident : $bound:path),+) => {
         impl<L: $model, R: Entity, $($k: $bound),+> $relation<L, R, $($k),+> {
             /// Match each source record with at least one related row.
             pub fn exists(self) -> Result<Predicate<L>, BuildError> {
@@ -837,8 +839,8 @@ macro_rules! association_filters {
 association_filters!(HasMany, Model, K: ForeignKey);
 association_filters!(HasOne, Model, K: ForeignKey);
 association_filters!(BelongsTo, Model, K: ForeignKey);
-association_filters!(CompositeHasMany, Entity, A: AssociationKey, B: ForeignKey);
-association_filters!(CompositeBelongsTo, Entity, A: AssociationKey, B: ForeignKey);
+association_filters!(KeyedHasMany, Entity, K: TupleKey<L, R>);
+association_filters!(KeyedBelongsTo, Entity, K: TupleKey<R, L>);
 
 impl<P: Model, J: Entity, T: Entity, A: ForeignKey, B: ForeignKey> Through<P, J, T, A, B> {
     /// Require a link with a visible target.

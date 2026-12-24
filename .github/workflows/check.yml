@@ -42,7 +42,8 @@ jobs:
           free -h
           df -h /var/tmp
           swap=$(sudo mktemp /var/tmp/rattle-swap.XXXXXXXX)
-          sudo dd if=/dev/zero of="$swap" bs=1M count=6144 status=none
+          # The linked database proofs exhaust 9 GiB total swap on hosted runners.
+          sudo dd if=/dev/zero of="$swap" bs=1M count=16384 status=none
           sudo mkswap "$swap"
           sudo swapon "$swap"
           free -h

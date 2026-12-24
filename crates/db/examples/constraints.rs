@@ -6,9 +6,9 @@ use pack_db::schema::{
 };
 use pack_db::{
     model, BuildError, ConstraintKind, Database, Date, FieldCode, FieldError, Id, Insert,
-    LocalTimestamp, Migration, PageLimit, PgRange, Postgres, PostgresSchema, SavepointError,
-    SavepointSession, Text, Time, Timestamp, TransactionError, WriteError, WriteResult,
-    WriteSession,
+    LocalTimestamp, Migration, PageLimit, PgRange, Postgres, PostgresSchema, SandboxError,
+    SavepointError, SavepointSession, Text, Time, Timestamp, TransactionError, WriteError,
+    WriteResult, WriteSession,
 };
 
 model! {
@@ -353,6 +353,18 @@ fn swap_times(db: &Postgres<'_>, (a, b): (Reservation, Reservation)) -> Result<(
             .filter(Reservation::during()?, &row.during)?
             .set(Reservation::during()?, &target.during)
     };
+
+    // A successful UPDATE can still violate a deferred constraint. Tests
+    // must catch the same conflict even though the sandbox never commits.
+    let overlap = move_to(&a, &b)?;
+    let trial = db.sandbox(|tx| {
+        let saved = tx.update(overlap)?.expect("pending reservation");
+        assert_eq!(saved.during, b.during);
+        Ok::<_, WriteError<Error>>(())
+    });
+    assert!(matches!(trial,
+        Err(SandboxError::Check { error: Error::Constraint(v), rollback: None })
+        if v.kind == Constraint::Exclusion && v.matches("public", "reservations", "occupied_time")));
 
     // A single move conflicts at commit, after the UPDATE returns a row.
     assert!(matches!(db.update(move_to(&a, &b)?),

@@ -6,7 +6,9 @@ use pack_model::schema::{
     Schema, SchemaDialect, SchemaError,
 };
 
+use super::{migration::MIGRATION_LOCK, Error, Postgres};
 use pack_model::Order;
+use std::time::Duration;
 
 /// Render validated schema declarations offline for the PostgreSQL adapter.
 pub struct PostgresSchema;
@@ -63,25 +65,38 @@ fn storage(kind: ColumnType) -> String {
     .to_owned()
 }
 
+fn default_sql(value: DefaultValue) -> String {
+    match value {
+        DefaultValue::Text(text) => literal(text),
+        DefaultValue::Decimal(number) => format!("{}::numeric", literal(number)),
+        DefaultValue::BigInt(n) => n.to_string(),
+        DefaultValue::Boolean(true) => "TRUE".into(),
+        DefaultValue::Boolean(false) => "FALSE".into(),
+        DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
+        DefaultValue::StatementTimestamp => "statement_timestamp()".into(),
+        DefaultValue::RandomUuid => "gen_random_uuid()".into(),
+        DefaultValue::Jsonb(text) => format!("{}::jsonb", literal(text)),
+        DefaultValue::EmptyArray(element) => {
+            format!("ARRAY[]::{}", storage(ColumnType::Array(element)))
+        }
+        DefaultValue::TextArray(values) => {
+            let items = values.iter().map(|s| literal(s)).collect::<Vec<_>>();
+            format!("ARRAY[{}]::text[]", items.join(", "))
+        }
+        DefaultValue::BigIntArray(values) => {
+            let items = values.iter().map(i64::to_string).collect::<Vec<_>>();
+            format!("ARRAY[{}]::bigint[]", items.join(", "))
+        }
+    }
+}
+
 fn alteration(action: AlterColumn) -> String {
     match action {
         AlterColumn::SetNotNull => "SET NOT NULL".into(),
         AlterColumn::DropNotNull => "DROP NOT NULL".into(),
         AlterColumn::DropDefault => "DROP DEFAULT".into(),
         AlterColumn::Type(ty) => format!("TYPE {}", storage(ty)),
-        AlterColumn::SetDefault(value) => {
-            let sql = match value {
-                DefaultValue::Text(text) => literal(text),
-                DefaultValue::Decimal(number) => format!("{}::numeric", literal(number)),
-                DefaultValue::BigInt(n) => n.to_string(),
-                DefaultValue::Boolean(true) => "TRUE".into(),
-                DefaultValue::Boolean(false) => "FALSE".into(),
-                DefaultValue::CurrentTimestamp => "CURRENT_TIMESTAMP".into(),
-                DefaultValue::StatementTimestamp => "statement_timestamp()".into(),
-                DefaultValue::RandomUuid => "gen_random_uuid()".into(),
-            };
-            format!("SET DEFAULT {sql}")
-        }
+        AlterColumn::SetDefault(value) => format!("SET DEFAULT {}", default_sql(value)),
     }
 }
 
@@ -98,6 +113,10 @@ fn column(namespace: &str, c: &Column) -> String {
     }
     if c.unique {
         sql.push_str(" UNIQUE");
+    }
+    if let Some(value) = c.default {
+        sql.push_str(" DEFAULT ");
+        sql.push_str(&default_sql(value));
     }
     match c.kind {
         Kind::Binary(max) => sql.push_str(&format!(" CHECK (octet_length({name}) <= {max})")),
@@ -233,7 +252,8 @@ fn foreign_key_sql(namespace: &str, fk: &ForeignKey) -> String {
     sql
 }
 
-fn index_sql(namespace: &str, index: &Index) -> String {
+fn index_sql(namespace: &str, index: &Index, concurrent: bool) -> String {
+    let mode = if concurrent { "CONCURRENTLY " } else { "" };
     let prefix = if index.unique { "UNIQUE " } else { "" };
     let method = match index.method {
         // Preserve the exact text of existing B-tree migrations.
@@ -245,7 +265,7 @@ fn index_sql(namespace: &str, index: &Index) -> String {
         IndexMethod::Brin => " USING brin",
     };
     let mut sql = format!(
-        "CREATE {prefix}INDEX {} ON {namespace}.{}{method} (",
+        "CREATE {prefix}INDEX {mode}{} ON {namespace}.{}{method} (",
         index.name, index.table
     );
     for (i, term) in index.keys.iter().enumerate() {
@@ -287,8 +307,57 @@ fn index_sql(namespace: &str, index: &Index) -> String {
     if let Some(test) = index.predicate {
         sql.push_str(&format!(" WHERE {}", predicate_sql(test)));
     }
-    sql.push_str(";\n");
+    if !concurrent {
+        sql.push_str(";\n");
+    }
     sql
+}
+
+/// A rejected concurrent build can still leave an invalid PostgreSQL index.
+/// Inspect the catalog before deciding whether to remove or rebuild it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConcurrentIndexError {
+    Schema(SchemaError),
+    Driver(Error),
+}
+
+fn concurrent_sql(namespace: &'static str, index: &Index) -> Result<String, SchemaError> {
+    identifier(namespace)?;
+    index.validate()?;
+    Ok(index_sql(&format!(r#""{namespace}""#), index, true))
+}
+
+impl Postgres<'_> {
+    /// Build a reviewed index outside the migration ledger. The timeout
+    /// applies separately to acquiring the migration lock and building the index.
+    /// A duplicate name is an error even if the existing index is invalid.
+    pub fn create_index_concurrently(
+        &self,
+        namespace: &'static str,
+        index: &Index,
+        timeout: Duration,
+    ) -> Result<(), ConcurrentIndexError> {
+        let sql = concurrent_sql(namespace, index).map_err(ConcurrentIndexError::Schema)?;
+        self.0
+            .concurrent_index(&sql, MIGRATION_LOCK, timeout)
+            .map_err(ConcurrentIndexError::Driver)
+    }
+
+    /// Remove one reviewed index by schema and name, without CASCADE.
+    /// Verify its identity and dependencies before calling this operation.
+    pub fn drop_index_concurrently(
+        &self,
+        namespace: &'static str,
+        name: &'static str,
+        timeout: Duration,
+    ) -> Result<(), ConcurrentIndexError> {
+        identifier(namespace).map_err(ConcurrentIndexError::Schema)?;
+        identifier(name).map_err(ConcurrentIndexError::Schema)?;
+        let sql = format!(r#"DROP INDEX CONCURRENTLY "{namespace}"."{name}" RESTRICT"#);
+        self.0
+            .concurrent_index(&sql, MIGRATION_LOCK, timeout)
+            .map_err(ConcurrentIndexError::Driver)
+    }
 }
 
 struct InSchema(&'static str);
@@ -394,7 +463,7 @@ impl SchemaDialect for InSchema {
                 Change::DropIndex(name) => {
                     sql.push_str(&format!("DROP INDEX {namespace}.{name} RESTRICT;\n"))
                 }
-                Change::CreateIndex(index) => sql.push_str(&index_sql(&namespace, index)),
+                Change::CreateIndex(index) => sql.push_str(&index_sql(&namespace, index, false)),
                 Change::Index {
                     name,
                     table,
@@ -406,7 +475,7 @@ impl SchemaDialect for InSchema {
                     index.keys = columns.iter().copied().map(IndexTerm::from).collect();
                     index.unique = *unique;
                     index.predicate = *predicate;
-                    sql.push_str(&index_sql(&namespace, &index));
+                    sql.push_str(&index_sql(&namespace, &index, false));
                 }
                 Change::ExpressionIndex {
                     name,
@@ -419,10 +488,18 @@ impl SchemaDialect for InSchema {
                     index.keys = keys.iter().copied().map(IndexTerm::from).collect();
                     index.unique = *unique;
                     index.predicate = *predicate;
-                    sql.push_str(&index_sql(&namespace, &index));
+                    sql.push_str(&index_sql(&namespace, &index, false));
                 }
                 Change::CreateExtension(name) => sql.push_str(&format!(
                     "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace};\n"
+                )),
+                Change::CreateExtensionAt { name, version } => sql.push_str(&format!(
+                    "CREATE EXTENSION \"{name}\" WITH SCHEMA {namespace} VERSION {};\n",
+                    literal(version)
+                )),
+                Change::UpdateExtension { name, to } => sql.push_str(&format!(
+                    "ALTER EXTENSION \"{name}\" UPDATE TO {};\n",
+                    literal(to)
                 )),
                 Change::DropExtension(name) => {
                     sql.push_str(&format!("DROP EXTENSION \"{name}\" RESTRICT;\n"))
@@ -492,6 +569,34 @@ mod tests {
                 "CREATE TABLE public.samples (\n    current_values {sql}[] NOT NULL,\n    previous_values {sql}[]\n);\n"
             ));
         }
+    }
+
+    #[test]
+    fn column_and_alter_defaults_share_literal_quoting() {
+        let tags = DefaultValue::TextArray(&["O'Brien", r"A\B", "NULL", "", "x,y"]);
+        let table = Table::new("items")
+            .column(Column::new("tags", Kind::Array(ArrayType::Text)).default_value(tags))
+            .column(
+                Column::new("body", Kind::Jsonb)
+                    .default_value(DefaultValue::Jsonb(r#"{"owner":"O'Brien"}"#)),
+            );
+        let migration = Migration::schema(
+            1,
+            "items",
+            PostgresSchema,
+            &[
+                Change::CreateTable(table),
+                Change::AlterColumn("items", "tags", AlterColumn::SetDefault(tags)),
+            ],
+        )
+        .unwrap();
+        let sql = migration.sql();
+        assert_eq!(
+            sql.matches(r"DEFAULT ARRAY['O''Brien', E'A\\B', 'NULL', '', 'x,y']::text[]")
+                .count(),
+            2
+        );
+        assert!(sql.contains(r#"body jsonb NOT NULL DEFAULT '{"owner":"O''Brien"}'::jsonb"#));
     }
 
     #[test]
@@ -608,6 +713,34 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
     }
 
     #[test]
+    fn extension_versions_are_literals_and_updates_target_the_database() {
+        let migration = Migration::schema(
+            1,
+            "search",
+            PostgresSchema::in_schema("addons"),
+            &[
+                Change::CreateExtensionAt {
+                    name: "pg_trgm",
+                    version: "1.5",
+                },
+                Change::UpdateExtension {
+                    name: "pg_trgm",
+                    to: "2.0-rc1's",
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            migration.sql(),
+            concat!(
+                "CREATE EXTENSION \"pg_trgm\" WITH SCHEMA \"addons\" VERSION '1.5';\n",
+                "ALTER EXTENSION \"pg_trgm\" UPDATE TO '2.0-rc1''s';\n",
+            )
+        );
+        assert!(migration.down_sql().is_none());
+    }
+
+    #[test]
     fn extension_indexes_qualify_each_class_before_key_ordering() {
         let search = Index::new("search", "items")
             .using(IndexMethod::Gin)
@@ -646,6 +779,33 @@ CREATE UNIQUE INDEX items_by_label ON public.items (label);
                 "DROP EXTENSION \"pg_trgm\" RESTRICT;\n"
             ))
         );
+    }
+
+    #[test]
+    fn concurrent_indexes_preserve_options_and_validate_before_checkout() {
+        let index = Index::new("ranked", "entries")
+            .order_by("rank", Order::Desc)
+            .include(&["id"])
+            .unique()
+            .predicate(IndexPredicate::IsNotNull("rank"));
+        assert_eq!(
+            concurrent_sql("archive", &index).unwrap(),
+            r#"CREATE UNIQUE INDEX CONCURRENTLY ranked ON "archive".entries (rank DESC) INCLUDE (id) WHERE rank IS NOT NULL"#
+        );
+        let db = Postgres::new(1, "pack", "test").unwrap();
+        let wait = Duration::from_secs(1);
+        assert!(matches!(
+            db.create_index_concurrently("public", &Index::new("bad", "entries").key("a b"), wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
+        assert!(matches!(
+            db.drop_index_concurrently("public", "a.b", wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
+        assert!(matches!(
+            db.create_index_concurrently("a.b", &index, wait),
+            Err(ConcurrentIndexError::Schema(_))
+        ));
     }
 
     #[test]

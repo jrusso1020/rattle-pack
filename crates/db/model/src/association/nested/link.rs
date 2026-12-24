@@ -1,6 +1,9 @@
 //! Operations that depend on the shape of the owner key.
 //! The cast, transaction and child identity rules are shared.
-use super::super::super::{CompositeHasMany, Delete};
+use super::super::super::{
+    key::{association_widths, TupleKey},
+    Delete, KeyedHasMany,
+};
 use super::*;
 
 pub trait Link<P: Entity, C: Entity> {
@@ -80,23 +83,26 @@ impl<P: Entity, C: Entity, K: ForeignKey> Link<P, C> for HasMany<P, C, K> {
     }
 }
 
-/// A trusted pair scopes new and preloaded parents alike.
-pub struct Pair<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> {
-    relation: CompositeHasMany<P, C, A, B>,
-    expected: (A, B::Key),
+/// A trusted identity scopes both new and preloaded parents.
+pub struct Scoped<P: Entity, C: Entity, K: TupleKey<P, C>> {
+    relation: KeyedHasMany<P, C, K>,
+    expected: K::Value,
 }
 
-impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> CompositeHasMany<P, C, A, B> {
-    /// Pass a trusted parent identity for creation or an edit. The child key is
-    /// assigned by the database and must be unique within the parent.
+impl<P: Entity, C: Entity, K: TupleKey<P, C>> KeyedHasMany<P, C, K>
+where
+    Scoped<P, C, K>: Link<P, C, Owner = K::Value>,
+{
+    /// Supply the authorized parent identity for creation or an edit.
+    /// The database assigns child IDs unique within the parent.
     pub fn nested<I: AssociationKey>(
         self,
-        expected: (A, B::Key),
+        expected: K::Value,
         key: Column<C, I>,
         limit: PageLimit,
-    ) -> Result<CompositeNested<P, C, A, B, I>, BuildError> {
+    ) -> Result<KeyedNested<P, C, K, I>, BuildError> {
         NestedScope::new(
-            Pair {
+            Scoped {
                 relation: self,
                 expected,
             },
@@ -106,95 +112,80 @@ impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> CompositeHasMany<P,
     }
 }
 
-impl<P: Entity, C: Entity, A: AssociationKey, B: AssociationKey, I: AssociationKey>
-    NestedScope<P, C, Pair<P, C, A, Option<B>>, I>
-{
-    /// Clear the nullable part of a loaded child's link. A required tenant stays intact.
-    #[must_use]
-    pub fn allow_unlink(mut self) -> Self {
-        self.unlink = true;
-        self
-    }
+// A successful unlink preserves every required field, including tenant IDs.
+fn detached<C: Model, T: AssociationKey>(column: Column<C, T>, row: &C, value: &T) -> bool {
+    let expected = if column.nullable { None } else { Some(value) };
+    column.original(row) == Ok(expected)
 }
 
-impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> Link<P, C> for Pair<P, C, A, B> {
-    type Owner = (A, B::Key);
-    fn owner(&self, record: &P) -> Option<Self::Owner> {
-        self.relation
-            .owner
-            .value(record)
-            .ok()
-            .filter(|key| *key == self.expected)
-    }
-    fn matches(&self, row: &C, owner: Self::Owner, unlinked: bool) -> bool {
-        if !unlinked {
-            return self.relation.link(row) == Ok(Some(owner));
+macro_rules! nested_key {
+    ($($t:ident $i:tt),+; $last:tt) => {
+        impl<P: Entity, C: Entity, $($t: AssociationKey,)+ F: AssociationKey, I: AssociationKey>
+            NestedScope<P, C, Scoped<P, C, ($($t,)+ Option<F>)>, I>
+        {
+            /// Clear the nullable suffix of a loaded child's link.
+            #[must_use]
+            pub fn allow_unlink(mut self) -> Self {
+                self.unlink = true;
+                self
+            }
         }
-        let (first, second) = self.relation.foreign.columns();
-        let expected = if first.nullable { None } else { Some(&owner.0) };
-        first.original(row) == Ok(expected) && second.original(row) == Ok(None)
-    }
-    fn can_unlink(&self) -> bool {
-        self.relation.foreign.columns().1.nullable
-    }
-    fn reserved(&self, name: &[u8]) -> bool {
-        let (first, second) = self.relation.foreign.columns();
-        reserved(first, name) || reserved(second, name)
-    }
-    fn parent_write(&self, owner: Option<Self::Owner>) -> Result<NestedWrite<P>, BuildError> {
-        let key = &self.relation.owner;
-        let (first, second) = key.columns();
-        Ok(NestedWrite(match owner {
-            Some(id) => Action::Update(key.update(id)?),
-            None => Action::Insert(
-                Insert::new(P::table()?)
-                    .set(first, &self.expected.0)?
-                    .set(second, &self.expected.1)?
-                    .protect_keys(first.name, Some(second.name)),
-            ),
-        }))
-    }
-    fn child_write<I: AssociationKey>(
-        &self,
-        owner: Self::Owner,
-        key: Column<C, I>,
-        id: Option<I>,
-    ) -> Result<NestedWrite<C>, BuildError> {
-        let (first, second) = self.relation.foreign.columns();
-        Ok(NestedWrite(match id {
-            Some(id) => Action::Update(self.relation.update_by_key(owner, key, &id)?),
-            None => Action::Insert(
-                Insert::new(C::table()?)
-                    .set(first, &owner.0)?
-                    .set(second, &owner.1)?
-                    .protect_keys(first.name, Some(second.name))
-                    .protect_child(key.name),
-            ),
-        }))
-    }
-    fn delete<I: AssociationKey>(
-        &self,
-        owner: Self::Owner,
-        key: Column<C, I>,
-        id: &I,
-    ) -> Result<Delete<C>, BuildError> {
-        self.relation.delete_by_key(owner, key, id)
-    }
-    fn unlink<I: AssociationKey>(
-        &self,
-        owner: Self::Owner,
-        key: Column<C, I>,
-        id: &I,
-    ) -> Result<Update<C>, BuildError> {
-        let (first, second) = self.relation.foreign.columns();
-        let update = Update::new(C::table()?, key, id)?
-            .filter(first, &owner.0)?
-            .filter(second, &owner.1)?
-            .set_null(second)?;
-        if first.nullable {
-            update.set_null(first)
-        } else {
-            Ok(update)
+
+        impl<P: Entity, C: Entity, $($t: AssociationKey,)+ F: ForeignKey>
+            Link<P, C> for Scoped<P, C, ($($t,)+ F)>
+        {
+            type Owner = ($($t,)+ F::Key);
+
+            fn owner(&self, record: &P) -> Option<Self::Owner> {
+                self.relation.owner_key().value(record).ok().filter(|key| *key == self.expected)
+            }
+            fn matches(&self, row: &C, owner: Self::Owner, unlinked: bool) -> bool {
+                if !unlinked {
+                    return self.relation.link(row) == Ok(Some(owner));
+                }
+                let fields = self.relation.foreign.columns();
+                $(detached(fields.$i, row, &owner.$i) &&)+ detached(fields.$last, row, &owner.$last)
+            }
+            fn can_unlink(&self) -> bool {
+                self.relation.foreign.columns().$last.nullable
+            }
+            fn reserved(&self, name: &[u8]) -> bool {
+                let fields = self.relation.foreign.columns();
+                $(reserved(fields.$i, name) ||)+ reserved(fields.$last, name)
+            }
+            fn parent_write(&self, owner: Option<Self::Owner>) -> Result<NestedWrite<P>, BuildError> {
+                let key = self.relation.owner_key();
+                Ok(NestedWrite(match owner {
+                    Some(id) => Action::Update(key.update(id)?),
+                    None => Action::Insert(key.insert(self.expected)?),
+                }))
+            }
+            fn child_write<I: AssociationKey>(
+                &self, owner: Self::Owner, key: Column<C, I>, id: Option<I>,
+            ) -> Result<NestedWrite<C>, BuildError> {
+                Ok(NestedWrite(match id {
+                    Some(id) => Action::Update(self.relation.update_by_key(owner, key, &id)?),
+                    None => Action::Insert(self.relation.foreign_key().insert(owner)?.protect_child(key.name)),
+                }))
+            }
+            fn delete<I: AssociationKey>(
+                &self, owner: Self::Owner, key: Column<C, I>, id: &I,
+            ) -> Result<Delete<C>, BuildError> {
+                self.relation.delete_by_key(owner, key, id)
+            }
+            fn unlink<I: AssociationKey>(
+                &self, owner: Self::Owner, key: Column<C, I>, id: &I,
+            ) -> Result<Update<C>, BuildError> {
+                let fields = self.relation.foreign.columns();
+                let mut update = Update::new(C::table()?, key, id)?
+                    $(.filter(fields.$i, &owner.$i)?)+
+                    .filter(fields.$last, &owner.$last)?;
+                $(if fields.$i.nullable {
+                    update = update.set_null(fields.$i)?;
+                })+
+                update.set_null(fields.$last)
+            }
         }
-    }
+    };
 }
+association_widths!(nested_key);

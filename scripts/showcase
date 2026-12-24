@@ -36,6 +36,13 @@ case "$mode" in
       exit 2
     fi ;;
 esac
+# Reject unsupported database versions before starting a native build.
+case "$mode" in
+  lab|ci-core|ci-models|ci-typed_query|ci-associations|ci-proofs|ci-server|ci-transaction) ;;
+  *)
+    image=$(scripts/postgres-image)
+    echo "Using ${image%@*} for the disposable database." ;;
+esac
 docker info >/dev/null
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
   tools=$(cd "$RATTLE_TOOLS" && pwd)
@@ -61,20 +68,27 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
   debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
   bash -ec '
     export PATH=/tools/bin:$PATH
+    # Only the executable is reused. Keep one client proof cache at a time.
+    build_client() {
+      local cache
+      cache=$(mktemp -d)
+      XDG_CACHE_HOME="$cache" rattle-run --proved --threads 3 --build-only -o "$1" "$2" >/dev/null
+      rm -r -- "$cache"
+    }
     case "$1" in
       ci|ci-proofs) scripts/rattle ;;
       ci-core|ci-models|ci-typed_query|ci-associations) scripts/rattle "$1" ;;
     esac
     if [[ $1 == ci || $1 == ci-apps || $1 == ci-notes || $1 == ci-server ]]; then
       scripts/stage /tmp/parameter-example crates/db/pg_wire/examples/parameter.rs pg_wire
-      rattle-run --proved --threads 3 --build-only -o /tmp/parameter /tmp/parameter-example >/dev/null
+      build_client /tmp/parameter /tmp/parameter-example
     elif [[ $1 == lab || $1 == both || $1 == all ]]; then
       scripts/rattle demo
     fi
     for example in "${@:2}"; do
       echo "Building $example"
       scripts/stage "/tmp/$example-example" "crates/db/examples/$example.rs" db
-      rattle-run --proved --threads 3 --build-only -o "/tmp/$example" "/tmp/$example-example" >/dev/null
+      build_client "/tmp/$example" "/tmp/$example-example"
     done
     case "$1" in
       notes|both|all|ci|ci-apps|ci-notes|ci-server)
@@ -90,7 +104,7 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
       notes|both|all|ci|ci-apps|ci-notes|ci-transaction)
         echo "Building transaction"
         scripts/stage /tmp/tx-example crates/db/examples/transaction.rs db
-        rattle-run --proved --threads 3 --build-only -o /tmp/transaction /tmp/tx-example >/dev/null ;;
+        build_client /tmp/transaction /tmp/tx-example ;;
     esac
     case "$1" in
       dispatch|console|all|ci|ci-apps) scripts/rattle dispatch /tmp/dispatch ;;

@@ -28,11 +28,15 @@ mod enumeration;
 mod jsonb;
 mod key;
 pub use crate::declare_db_enum as db_enum;
+pub use crate::declare_migration_modules as migration_modules;
 pub use crate::declare_model as model;
 #[doc(hidden)]
 pub use enumeration::label_width;
 pub use jsonb::Jsonb;
-pub use key::{CompositeBelongsTo, CompositeHasMany, KeyPair, KeyTriple, RecordKey};
+pub use key::{
+    CompositeBelongsTo, CompositeHasMany, KeyPair, KeyTriple, KeyedBelongsTo, KeyedHasMany,
+    RecordKey,
+};
 pub mod database;
 pub mod migration;
 pub mod schema;
@@ -55,18 +59,20 @@ pub use write::{
 
 pub use association::{
     AssociationKey, BelongsTo, ChildChange, CompositeNested, CompositeNestedChangeset, ForeignKey,
-    HasMany, HasOne, JoinKeys, LinkChanges, LinkSession, Loaded, LoadedParents, LoadedThrough,
-    Nested, NestedCast, NestedChangeset, NestedDraft, NestedError, NestedResult, NestedScope,
-    NestedWrite, NestedWriteError, PreloadError, ReplaceError, ReplaceResult, Through,
+    HasMany, HasOne, JoinKeys, KeyedNested, KeyedNestedChangeset, LinkChanges, LinkSession, Loaded,
+    LoadedParents, LoadedThrough, Nested, NestedCast, NestedChangeset, NestedDraft, NestedError,
+    NestedResult, NestedScope, NestedWrite, NestedWriteError, PreloadError, ReplaceError,
+    ReplaceResult, Through,
 };
 pub use select::{
     count_rows, Aggregate, Aggregates, AtDepth, BatchCursor, BindValue, BuildError, Column,
     Correlation, Cte, CtePage, CursorKey, Dialect, Entity, FieldPage, Fields, FrameBound,
     FrameExclusion, FrameMode, GroupBy, GroupedRows, Having, Inner, Inverse, Join, JoinPath,
     JoinedFields, JoinedPage, JoinedPageFields, Left, LikePattern, Navigation, OptionalColumn,
-    Order, Over, PathFields, Pluck, Predicate, Preload, PreloadMany, Projected, Projection,
-    RangeInterval, Ranking, ReadQuery, Recursive, Select, SetPair, Siblings, SingleQuery, Subquery,
-    Table, Window, WindowQuery, WithChild, WithChildren, WithParent, WithRelations,
+    OptionalQuery, Order, Over, PathFields, Pluck, Predicate, Preload, PreloadMany, Projected,
+    Projection, RangeInterval, Ranking, ReadQuery, Recursive, Select, SetPair, Siblings,
+    SingleQuery, Subquery, Table, Window, WindowQuery, WithChild, WithChildren, WithParent,
+    WithRelations,
 };
 
 use std::marker::PhantomData;
@@ -335,6 +341,11 @@ pub enum FieldWrite {
 
 /// An application type that can check and decode its raw selected fields.
 pub trait Model: Sized {
+    /// A declared optimistic lock uses the same column reader as tracked edits.
+    fn lock_column() -> Result<Option<Column<Self, Id>>, BuildError> {
+        Ok(None)
+    }
+
     /// Model-wide assignment policy, keyed by the mapped SQL name.
     fn field_write(_column: &str) -> FieldWrite {
         FieldWrite::Writable

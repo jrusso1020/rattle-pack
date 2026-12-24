@@ -8,7 +8,7 @@ use super::super::{
 };
 use super::{HasMany, MAX_CHILDREN};
 mod link;
-use link::{Link, Pair};
+use link::{Link, Scoped};
 
 /// A failed association cast. Child indexes always refer to submitted rows.
 /// Snapshot indexes refer to the caller's preloaded collection.
@@ -49,11 +49,15 @@ impl<B, I: Copy> ChildChange<B, I> {
 pub type Nested<P, C, K = Id, I = Id> = NestedScope<P, C, HasMany<P, C, K>, I>;
 /// The cast result for a scalar relationship.
 pub type NestedChangeset<P, C, A, B, K = Id, I = Id> = NestedDraft<P, C, A, B, HasMany<P, C, K>, I>;
+/// A composite owner with two to eight fields and a generated child key.
+pub type KeyedNested<P, C, K, I = Id> = NestedScope<P, C, Scoped<P, C, K>, I>;
+/// A nested draft with owner field types K in declaration order.
+pub type KeyedNestedChangeset<P, C, X, Y, K, I = Id> = NestedDraft<P, C, X, Y, Scoped<P, C, K>, I>;
 /// A two-column owner and a generated child key.
-pub type CompositeNested<P, C, A, B, I = Id> = NestedScope<P, C, Pair<P, C, A, B>, I>;
+pub type CompositeNested<P, C, A, B, I = Id> = KeyedNested<P, C, (A, B), I>;
 /// Parent and child inputs X and Y scoped by the two owner fields A and B.
 pub type CompositeNestedChangeset<P, C, X, Y, A, B, I = Id> =
-    NestedDraft<P, C, X, Y, Pair<P, C, A, B>, I>;
+    KeyedNestedChangeset<P, C, X, Y, (A, B), I>;
 
 /// An association ready to [cast](NestedScope::cast) parent and child inputs.
 pub struct NestedScope<P: Entity, C: Entity, L: Link<P, C>, I: AssociationKey> {

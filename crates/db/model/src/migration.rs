@@ -4,6 +4,21 @@ use super::database::{Database, Session, TransactionError};
 use super::schema::{self, Change, SchemaDialect, SchemaError};
 use super::verified;
 
+/// Register reviewed sibling modules in execution order. Each module defines
+/// `pub(super) fn migration() -> Result<Migration, SchemaError>`. The generated
+/// `append_to` function extends an existing manifest or starts an empty one.
+#[macro_export]
+macro_rules! declare_migration_modules {
+    ($($module:ident),* $(,)?) => {
+        $(mod $module;)*
+        pub fn append_to(changes: &mut Vec<$crate::Migration>) -> Result<(), $crate::schema::SchemaError> {
+            let pending: Vec<$crate::Migration> = vec![$($module::migration()?),*];
+            changes.extend(pending);
+            Ok(())
+        }
+    };
+}
+
 /// A reviewed script embedded by the consumer. Versions start at one.
 /// Identity includes the exact name and forward SQL, including whitespace.
 /// An optional reverse script belongs to the current trusted manifest.
@@ -174,6 +189,7 @@ pub enum MigrationError<E> {
     UnknownTarget { target: usize, latest: usize },
     Backward { current: usize, target: usize },
     Diverged { version: usize },
+    UnexpectedVersion { expected: usize, current: usize },
     Lock(E),
     History(E),
     Prepare(E),
@@ -182,6 +198,12 @@ pub enum MigrationError<E> {
 }
 
 pub type MigrationResult<E> = Result<MigrationReport, TransactionError<MigrationError<E>, E>>;
+
+/// Check version order, names and script bodies offline using the same
+/// preflight as the installer. This cannot check installed history or execute SQL.
+pub fn validate_manifest(changes: &[Migration]) -> Result<(), MigrationError<()>> {
+    validate(changes)
+}
 
 fn validate<E>(changes: &[Migration]) -> Result<(), MigrationError<E>> {
     for (index, change) in changes.iter().enumerate() {
@@ -237,10 +259,19 @@ fn lock_and_check<S: MigrationSession>(
     }
 }
 
+pub(super) enum Target {
+    Status,
+    Version(usize),
+    Steps {
+        from: usize,
+        count: std::num::NonZeroUsize,
+    },
+}
+
 pub(super) fn run<D: Database + ?Sized>(
     db: &D,
     changes: &[Migration],
-    target: Option<usize>,
+    target: Target,
 ) -> MigrationResult<D::Error>
 where
     D::Tx: MigrationSession,
@@ -277,7 +308,8 @@ pub(super) fn revert<D: Database + ?Sized>(
 where
     D::Tx: ReversibleMigrationSession,
 {
-    with_history(db, changes, Some(target), |session, previous, current| {
+    let target = Target::Version(target);
+    with_history(db, changes, target, |session, previous, current| {
         // The same interval as an upgrade, walked in reverse.
         let count = verified::migration_count(current, previous, changes.len()).ok_or(
             MigrationError::Forward {
@@ -314,7 +346,7 @@ where
 fn with_history<D: Database + ?Sized>(
     db: &D,
     changes: &[Migration],
-    target: Option<usize>,
+    target: Target,
     execute: impl FnOnce(&mut D::Tx, usize, usize) -> Result<(), MigrationError<D::Error>>,
 ) -> MigrationResult<D::Error>
 where
@@ -322,7 +354,7 @@ where
 {
     validate(changes).map_err(TransactionError::Operation)?;
     let latest = changes.len();
-    if let Some(target) = target {
+    if let Target::Version(target) = target {
         if target > latest {
             return Err(TransactionError::Operation(MigrationError::UnknownTarget {
                 target,
@@ -332,7 +364,21 @@ where
     }
     db.transaction(|session| {
         let previous = lock_and_check(session, changes)?;
-        let current = target.unwrap_or(previous);
+        let current = match target {
+            Target::Status => previous,
+            Target::Version(version) => version,
+            Target::Steps { from, count } => {
+                // A second worker must not consume the next batch after waiting
+                // for the first worker to commit and release the lock.
+                if from != previous {
+                    return Err(MigrationError::UnexpectedVersion {
+                        expected: from,
+                        current: previous,
+                    });
+                }
+                previous.saturating_add(count.get()).min(latest)
+            }
+        };
         execute(session, previous, current)?;
         let mut entries = Vec::with_capacity(latest);
         for change in changes {

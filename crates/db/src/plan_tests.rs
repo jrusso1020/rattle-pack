@@ -2,6 +2,80 @@ use super::test_session::{Label, Trace};
 use super::*;
 
 #[test]
+fn sandboxed_plan_validates_before_begin_and_returns_only_after_rollback() {
+    let db = Trace::default();
+    let plan = |name| {
+        db.plan("create", |tx| tx.event("create"))
+            .then(name, |tx, ()| {
+                tx.event("child")?;
+                Ok(42)
+            })
+    };
+    assert!(matches!(
+        plan("create").sandbox(),
+        Err(SandboxError::Operation {
+            error: PlanError::DuplicateName { .. },
+            rollback: None
+        })
+    ));
+    assert!(db.events().is_empty());
+    assert_eq!(plan("child").sandbox(), Ok(42));
+    assert_eq!(
+        db.events(),
+        ["begin", "create", "child", "check", "rollback"]
+    );
+}
+
+#[test]
+fn sandbox_skips_checks_on_failure_and_keeps_both_errors() {
+    let db = Trace {
+        fail: Some("rollback"),
+        ..Trace::default()
+    };
+    let result = db.plan("create", |_| Err::<(), _>("invalid")).sandbox();
+    assert_eq!(
+        result,
+        Err(SandboxError::Operation {
+            error: PlanError::Step {
+                name: "create",
+                error: "invalid"
+            },
+            rollback: Some(Box::new("rollback"))
+        })
+    );
+    assert_eq!(db.events(), ["begin", "rollback"]);
+    assert_eq!(
+        db.sandbox(|_| Ok::<_, ()>(42)),
+        Err(SandboxError::Rollback("rollback"))
+    );
+}
+
+#[test]
+fn sandbox_never_runs_a_test_after_failed_begin_or_returns_a_failed_check() {
+    let db = Trace {
+        fail: Some("begin"),
+        ..Trace::default()
+    };
+    assert_eq!(
+        db.sandbox(|_| -> Result<(), ()> { panic!("unexpected callback") }),
+        Err(SandboxError::Begin("begin"))
+    );
+    assert_eq!(db.events(), ["begin"]);
+    let db = Trace {
+        fail: Some("check"),
+        ..Trace::default()
+    };
+    assert_eq!(
+        db.sandbox_at("repeatable", |tx| tx.event("write")),
+        Err(SandboxError::Check {
+            error: "check",
+            rollback: None
+        })
+    );
+    assert_eq!(db.events(), ["repeatable", "write", "check", "rollback"]);
+}
+
+#[test]
 fn plan_inspects_without_io_and_passes_typed_results_in_order() {
     struct Record(String);
     let db = Trace::default();

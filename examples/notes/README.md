@@ -1,6 +1,6 @@
 # Notes over HTTP and PostgreSQL
 
-Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the versioned migrations, runs a real TCP client and tears everything down. No host database or published ports are involved.
+Run `scripts/showcase notes` from the repository root with the [showcase prerequisites](../../README.md#see-it-work). It builds the Rattle server, starts a disposable PostgreSQL 16 cluster, applies the versioned migrations, runs a real TCP client and tears everything down. No host database or published ports are involved. For PostgreSQL 17, run `PACK_POSTGRES_VERSION=17 scripts/showcase notes`.
 
 ```text
 POST /notes       201 Created, assigned id 1
@@ -14,7 +14,9 @@ Unavailable database returned a framed 500 response.
 
 ## Inspect the schema
 
-The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target.
+Run `cargo run --locked --offline -p pack-notes -- --migration-sql 5` to see the index SQL without a database. Add `--down` to inspect its reverse. Follow the [authoring guide](../../docs/database.md#authoring-a-migration) to generate a new version and add it to the [registry](src/migrations.rs).
+
+The [compiled Notes command](src/schema.rs) calls `db.migration_status` for `--migration-status` and `db.migrate` for `--migrate`. Use `--migrate-to VERSION` for an inclusive forward target. For a [scheduled batch](../../docs/database.md#scheduling-migration-batches), `--migrate --from 2 --step 1` installs only version 3 and refuses a stale start. Run `--check-migrations` before serving. Exit 4 means versions are still pending.
 
 The showcase checks the first four [typed schema changes](../../docs/database.md#typed-schema-changes) against the original SQL files.
 
@@ -22,11 +24,11 @@ The showcase checks the first four [typed schema changes](../../docs/database.md
 2. [Add a creation timestamp](src/migrations/002_created_at.sql). Older notes get the time of the upgrade.
 3. [Create revision history](src/migrations/003_revisions.sql) and backfill the first revision for each existing note.
 4. [Assign a unique UUID](src/migrations/004_public_id.sql) to each note. The test checks that both [UUIDs](../../docs/database.md#uuid-keys-and-relationships) survive a repeat install.
-5. Add [a version-first index](src/schema.rs) on revisions. The sandbox uses [`--revert-to 4`](../../docs/database.md#reverting-migrations) to remove only this index, then `--migrate` to reinstall it. Versions 1 through 4 have no reverse steps.
+5. Add [a version-first index](src/migrations/v0005.rs) on revisions. The sandbox uses [`--revert-to 4`](../../docs/database.md#reverting-migrations) to remove only this index, then `--migrate` to reinstall it. Versions 1 through 4 have no reverse steps.
 
 On a separate fresh cluster the showcase runs status, applies the full manifest, verifies a repeat is a no-op and starts the restricted HTTP service.
 
-The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl).
+The administrative `--schema-snapshot` command prints [versioned table metadata](../../docs/database.md#inspecting-a-live-schema). The showcase compares both a fresh install and an upgrade with the reviewed [schema snapshot](schema.jsonl). The [`--schema-check` command](../../docs/database.md#checking-for-schema-drift) reports a missing revision index even when the recorded version is correct.
 
 The [structure export](../../docs/database.md#restoring-a-postgresql-structure) restores version 4 into an empty cluster. Missing `pack_app` makes the restore roll back. With the role in place, the example checks that notes and revisions are empty, upgrades to version 5 and inserts a note as `pack_app`.
 
@@ -50,7 +52,7 @@ The [Note declaration](src/model.rs) defines [named keys](../../docs/database.md
 
 ## Edit a note
 
-`PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) uses the same plan with `revise_note` as the first step. [`update_checked`](../../docs/database.md#checked-writes) reports `Missing` or `Conflict` so the application can stop the plan before `append_revision`. The harness revokes permission to append a revision and checks the previous body and history survive.
+`PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) starts the plan with `revise_note`. It checks the [declared lock version](../../docs/database.md#declaring-a-lock-version) with `expect_version` and records the new version in the revision key. [`update_checked`](../../docs/database.md#checked-writes) reports `Missing` or `Conflict` so the application can stop the plan before `append_revision`. The harness revokes permission to append a revision and checks the previous body and history survive.
 
 `GET /notes?history=edited` returns the IDs of notes with a recorded revision above version 1. Use `history=any` for notes with any revision, including their initial version, and `history=missing` to find gaps. These [association filters](../../docs/database.md#association-filters) return up to ten IDs in ascending order, one per line, without note bodies. Append `&after=2` to continue after note 2. Repeated or invalid parameters return 400. `HEAD` returns the same content length.
 

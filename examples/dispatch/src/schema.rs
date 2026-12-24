@@ -1,9 +1,9 @@
 //! Explicit administrative command for the disposable sandbox only.
+use pack_db::postgres::cli;
 use pack_db::schema::{
-    AlterColumn, BigInt, Change, Column, DefaultValue, Index, IndexMethod, Kind, OperatorClass,
-    SchemaError, Table, Text, Uuid,
+    AlterColumn, BigInt, Change, Column, DefaultValue, Index, Kind, SchemaError, Table, Text, Uuid,
 };
-use pack_db::{Database, Migration, Postgres, PostgresSchema};
+use pack_db::{Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
     let id = Column::new("id", Kind::Identity);
@@ -86,102 +86,30 @@ GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;",
         )],
         &[Change::DropIndex("tickets_by_project_status")],
     )?;
-    // This disposable database owns pg_trgm. Never adopt a shared installation.
-    let search = Migration::reversible_schema(
-        5,
-        "tickets_by_title",
-        PostgresSchema,
-        &[
-            Change::CreateExtension("pg_trgm"),
-            Change::CreateIndex(
-                Index::new("tickets_by_title", "tickets")
-                    .using(IndexMethod::Gin)
-                    .key(OperatorClass::GinTrgm("public").on("title")),
-            ),
-        ],
-        &[
-            Change::DropIndex("tickets_by_title"),
-            Change::DropExtension("pg_trgm"),
-        ],
-    )?;
-    Ok(vec![create, time, identifiers, lookup, search])
+    let mut changes = vec![create, time, identifiers, lookup];
+    crate::migrations::append_to(&mut changes)?;
+    Ok(changes)
 }
 
-pub enum Mode {
-    Status,
-    Snapshot,
-    Export,
-    Apply,
-    Through(usize),
-    RevertTo(usize),
-}
-
-pub fn run(mode: Mode) -> u8 {
+pub fn run(args: &[String]) -> u8 {
     let db = Postgres::new(5432, "pack", "postgres").unwrap();
     let changes = match migrations() {
         Ok(changes) => changes,
         Err(error) => {
-            println!("Invalid schema: {:?}", error);
+            eprintln!("Invalid schema: {:?}", error);
             return 1;
         }
     };
-    let result = match mode {
-        Mode::Status => {
-            match db.extension_status("pg_trgm") {
-                Ok(status) => println!("pg_trgm: {:?}", status),
-                Err(error) => {
-                    eprintln!("Extension status failed: {:?}", error);
-                    return 1;
-                }
+    if args == ["--migration-status"] {
+        match db.extension_status("pg_trgm") {
+            Ok(status) => println!("pg_trgm: {:?}", status),
+            Err(error) => {
+                eprintln!("Extension status failed: {:?}", error);
+                return 1;
             }
-            db.migration_status(&changes)
-        }
-        Mode::Export => {
-            return match db.export_schema(&changes) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("Schema export failed: {:?}", error);
-                    1
-                }
-            };
-        }
-        Mode::Snapshot => {
-            return match db.schema_snapshot("public", &changes) {
-                Ok(snapshot) => {
-                    print!("{}", snapshot.as_str());
-                    0
-                }
-                Err(error) => {
-                    eprintln!("Schema snapshot failed: {:?}", error);
-                    1
-                }
-            };
-        }
-        Mode::Apply => db.migrate(&changes),
-        Mode::Through(version) => db.migrate_to(&changes, version),
-        Mode::RevertTo(version) => db.revert_to(&changes, version),
-    };
-    match result {
-        Ok(report) => {
-            println!(
-                "Schema version {}. Applied {}, pending {}.",
-                report.current(),
-                report.applied().len(),
-                report.pending().len()
-            );
-            for entry in report.reverted().iter().rev() {
-                println!("Reverted {} {}", entry.version, entry.name);
-            }
-            for entry in report.pending() {
-                println!("Pending {} {}", entry.version, entry.name);
-            }
-            0
-        }
-        Err(error) => {
-            println!("Migration failed: {:?}", error);
-            1
         }
     }
+    cli::run(&db, &changes, args)
 }
 
 const CREATE_ROLE: &str =

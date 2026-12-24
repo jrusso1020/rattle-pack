@@ -1,6 +1,7 @@
 //! A project board for isolated loopback development.
 mod access;
 mod input;
+mod migrations;
 mod output;
 mod schema;
 mod store;
@@ -10,8 +11,7 @@ mod tests;
 
 use access::AccessLog;
 use output::{list, Json};
-use pack_db::Postgres;
-use pack_db::{FieldError, Id, Uuid};
+use pack_db::{postgres::PoolOptions, FieldError, Id, Postgres, Uuid};
 use pack_http::{encode_json_response, encode_response, Request, RequestParser, Status};
 use pack_http_server::RequestStream;
 use std::io::{ErrorKind, Read, Write};
@@ -251,46 +251,32 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
-    let mut args = std::env::args().skip(1);
-    if let Some(flag) = args.next() {
-        if flag == "--request-timeout-ms" {
-            let Some(ms) = args.next().and_then(|s| s.parse::<u64>().ok()) else {
-                return 2;
-            };
-            if ms == 0 || args.next().is_some() {
-                return 2;
-            }
-            serve_local(Some(Duration::from_millis(ms)));
-            return 0;
-        }
-        let mode = match flag.as_str() {
-            "--migration-status" => schema::Mode::Status,
-            "--schema-snapshot" => schema::Mode::Snapshot,
-            "--schema-export" => schema::Mode::Export,
-            "--migrate" => schema::Mode::Apply,
-            "--migrate-to" | "--revert-to" => {
-                let Some(version) = args.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    return 2;
-                };
-                if flag == "--revert-to" {
-                    schema::Mode::RevertTo(version)
-                } else {
-                    schema::Mode::Through(version)
-                }
-            }
-            _ => return 2,
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|flag| flag == "--request-timeout-ms")
+    {
+        let Some(ms) = args.get(1).and_then(|s| s.parse::<u64>().ok()) else {
+            return 2;
         };
-        if args.next().is_some() {
+        if ms == 0 || args.len() != 2 {
             return 2;
         }
-        return schema::run(mode);
+        serve_local(Some(Duration::from_millis(ms)));
+    } else if args.is_empty() {
+        serve_local(None);
+    } else {
+        return schema::run(&args);
     }
-    serve_local(None);
     0
 }
 
 fn serve_local(request_timeout: Option<Duration>) {
-    let repo = Postgres::new(5432, "pack", "dispatch_app").unwrap();
+    let pool = PoolOptions::new(1, Duration::ZERO).idle_timeout(Duration::from_secs(60));
+    let repo = Postgres::new(5432, "pack", "dispatch_app")
+        .unwrap()
+        .with_pool_options(pool)
+        .unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     let mut log = AccessLog::new(std::io::stderr());

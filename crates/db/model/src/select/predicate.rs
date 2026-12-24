@@ -61,7 +61,7 @@ enum Expression {
         bytewise: bool,
         null_matches: Option<bool>,
     },
-    Pairs([(&'static str, bool); 2]),
+    Tuples(Vec<(&'static str, bool)>),
     Test {
         column: &'static str,
         op: Operator,
@@ -478,21 +478,22 @@ impl<M: Model, K: AssociationKey> Column<M, K> {
             vec![key_array(ids.iter().copied())],
         )
     }
+
+    pub(crate) fn key_array(
+        self,
+        values: impl Iterator<Item = K>,
+    ) -> ((&'static str, bool), Vec<u8>) {
+        ((self.name, K::UUID), key_array(values))
+    }
 }
 
 impl<M: Model> Predicate<M> {
-    pub(crate) fn any_pair<A: AssociationKey, B: AssociationKey>(
-        first: Column<M, A>,
-        second: Column<M, B>,
-        keys: &[(A, B)],
-    ) -> Self {
+    pub(crate) fn any_tuple<const N: usize>(parts: [((&'static str, bool), Vec<u8>); N]) -> Self {
+        let (columns, bindings) = parts.into_iter().unzip();
         Self {
-            expr: Expression::Pairs([(first.name, A::UUID), (second.name, B::UUID)]),
+            expr: Expression::Tuples(columns),
             terms: 1,
-            bindings: vec![
-                key_array(keys.iter().map(|pair| pair.0)),
-                key_array(keys.iter().map(|pair| pair.1)),
-            ],
+            bindings,
             model: PhantomData,
         }
     }
@@ -658,7 +659,7 @@ impl Scope<'_> {
 impl Expression {
     fn allowed(&self, columns: &[&str]) -> bool {
         match self {
-            Self::Pairs(parts) => parts.iter().all(|(name, _)| columns.contains(name)),
+            Self::Tuples(parts) => parts.iter().all(|(name, _)| columns.contains(name)),
             Self::False => true,
             Self::Test { column, .. } | Self::Cursor { column, .. } => columns.contains(column),
             Self::Outer { inner, .. } => columns.contains(inner),
@@ -688,7 +689,7 @@ impl Expression {
             Self::False
             | Self::Cursor { .. }
             | Self::Test { .. }
-            | Self::Pairs(_)
+            | Self::Tuples(_)
             | Self::Subquery { .. } => true,
         }
     }
@@ -826,7 +827,7 @@ impl Expression {
                 expr.render(sql, sqlite, number, scope);
                 sql.push(b')');
             }
-            Self::Pairs(columns) => {
+            Self::Tuples(columns) => {
                 sql.push(b'(');
                 for (index, (column, _)) in columns.iter().enumerate() {
                     if index > 0 {
