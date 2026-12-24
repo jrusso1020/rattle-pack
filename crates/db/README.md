@@ -111,12 +111,12 @@ Run `scripts/test-migrations` from the repository root to [install, upgrade and 
 | Unlink or delete a loaded child during a save | `allow_unlink`, `allow_delete`, `ChildChange` | [Explicit removal](../../docs/database.md#removing-children-explicitly) |
 | Write one child in a collection | `insert`, `insert_by_key`, `update_by_key`, `delete_by_key` | [Has-many writes](../../docs/database.md#writing-through-a-has-many-association) |
 | Issue, activate or revoke a member’s card | `insert`, `update`, `delete` | [Has-one writes](../../docs/database.md#writing-through-a-has-one-association) |
-| Prevent stale edits | `optimistic_lock`, `WriteSession` | [Notes revisions](../../examples/notes/src/model.rs) |
+| [Distinguish stale edits from missing rows](../../docs/database.md#checked-writes) | `optimistic_lock`, `guard`, `update_checked`, `WriteOutcome` | [Notes revisions](../../examples/notes/src/model.rs) |
 | Share books across UUID shelves | `through`, `replace_by_keys` | [Mixed keys](../../docs/database.md#mixing-uuid-and-integer-keys) |
 | Add, pin or remove a reading-list entry | `attach`, `update_link`, `detach` | [Many-to-many writes](../../docs/database.md#many-to-many-writes) |
 | Replace a complete reading list and preserve pins | `replace`, `replace_by_keys`, `replace_in` | [Set replacement](../../docs/database.md#replacing-a-reading-list) |
 | Load a card, an optional borrower or a reading list | `has_one`, `has_many`, `through` | [Lending](examples/lending.rs) |
-| Delete one record with a version check | `Book::delete`, `optimistic_lock` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
+| Delete one record with a version check | `Book::delete`, `optimistic_lock`, `delete_checked` | [Scoped deletes](../../docs/database.md#scoped-deletes) |
 | Read by a pair of owner columns | `inner_join`, `children_many`, `parents`, `preload_per_parent` | [Composite reads](../../docs/database.md#reading-composite-associations) |
 | Load parents, children and grandchildren | `preload`, `WithChildren`, `db.all` | [Nested preloads](../../docs/database.md#nested-preloads) |
 | Follow a book to its borrower and optional card | `preload`, `WithParent`, `WithChild` | [Mixed relationships](../../docs/database.md#loading-a-borrower-and-card) |

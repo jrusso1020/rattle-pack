@@ -3,8 +3,8 @@ use crate::input::{Filters, Move, NewTicket, TicketFilter};
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     associations, db_enum, model, BuildError, ConstraintKind, Database, FieldError, Id,
-    LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Session, Text,
-    Timestamp, TransactionError, Uuid, WithChildren, WriteError, WriteSession,
+    LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Text, Timestamp,
+    TransactionError, Uuid, WithChildren, WriteError, WriteOutcome, WriteSession,
 };
 
 model! {
@@ -363,18 +363,13 @@ pub fn move_ticket(
         };
         let update = Ticket::on_board()?
             .update((project, id))?
-            .filter(Ticket::status()?, &prior)?
+            .guard(Ticket::status()?, &prior)?
             .optimistic_lock(Ticket::version()?, change.version)?
             .set(Ticket::status()?, &change.status)?;
-        let Some(ticket) = tx.update(update)? else {
-            let existing = tx
-                .exists(ticket_lookup(project, TicketKey::Internal(id))?)
-                .map_err(|_| Problem::Storage)?;
-            return Err(if !existing {
-                Problem::Missing
-            } else {
-                Problem::Conflict
-            });
+        let ticket = match tx.update_checked(update)? {
+            WriteOutcome::Applied(row) => row,
+            WriteOutcome::Missing => return Err(Problem::Missing),
+            WriteOutcome::Conflict => return Err(Problem::Conflict),
         };
         if ticket.id != id
             || ticket.project != project

@@ -8,8 +8,9 @@ pub use plan::{PlanError, PlanResult, PlanSteps, TransactionPlan};
 
 use super::migration::{self, Migration, MigrationResult, MigrationSession};
 use super::write::{
-    run_batch, run_returning, BulkResult, BulkSession, Conflict, CreationResult, Delete, Insert,
-    Lookup, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
+    run_batch, run_returning, BulkResult, BulkSession, CheckedWriteResult, Conflict,
+    CreationResult, Delete, Insert, Lookup, ReturningResult, ReturningSession, Update, WriteError,
+    WriteResult, WriteSession,
 };
 use super::{
     Aggregates, AssociationKey, BatchCursor, BelongsTo, CompositeBelongsTo, CompositeHasMany,
@@ -341,6 +342,22 @@ pub trait Database {
         Self::Tx: WriteSession,
     {
         self.transaction(|tx| tx.update(change))
+    }
+
+    /// Update and classify guarded misses in one transaction. See [WriteSession::update_checked].
+    fn update_checked<M: Model>(&self, change: Update<M>) -> CheckedWriteResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        self.transaction(|tx| tx.update_checked(change))
+    }
+
+    /// Delete and classify guarded misses in one transaction. See [WriteSession::delete_checked].
+    fn delete_checked<M: Model>(&self, change: Delete<M>) -> CheckedWriteResult<M, Self::Error>
+    where
+        Self::Tx: WriteSession,
+    {
+        self.transaction(|tx| tx.delete_checked(change))
     }
 
     /// Delete one record in its own transaction and decode the removed row.

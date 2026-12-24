@@ -2,8 +2,8 @@
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     associations, model, BindValue, BuildError, CastValue, CustomField, Database, FieldCode,
-    GroupedRows, Id, Order, PageLimit, PlanError, Postgres, Select, Session, Text, Timestamp,
-    TransactionError, Uuid, WithChildren, WriteError, WriteSession,
+    GroupedRows, Id, Order, PageLimit, PlanError, Postgres, Select, Text, Timestamp,
+    TransactionError, Uuid, WithChildren, WriteError, WriteOutcome, WriteSession,
 };
 
 /// Every current and historical body must satisfy the same storage contract.
@@ -148,15 +148,10 @@ impl Note {
                 .update(id)?
                 .optimistic_lock(Self::version()?, expected)?
                 .set(Self::body()?, &change.0)?;
-            let Some(note) = tx.update(update)? else {
-                let found = tx
-                    .exists(Self::by_id(id)?)
-                    .map_err(|_| StorageError::Failure)?;
-                return Err(if !found {
-                    StorageError::Missing
-                } else {
-                    StorageError::Conflict
-                });
+            let note = match tx.update_checked(update)? {
+                WriteOutcome::Applied(row) => row,
+                WriteOutcome::Missing => return Err(StorageError::Missing),
+                WriteOutcome::Conflict => return Err(StorageError::Conflict),
             };
             if note.id != id
                 || note.body != change.0

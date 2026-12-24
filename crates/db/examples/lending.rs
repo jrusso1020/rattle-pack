@@ -4,7 +4,8 @@ use pack_db::schema::{BigInt, Change, Column, Kind, Table, Text as SqlText, Uuid
 use pack_db::{
     associations, model, BuildError, Database, FetchError, HasOne, Id, Isolation, Migration, Order,
     PageLimit, Postgres, PostgresSchema, PreloadError, ReadQuery, ReplaceError, ReturningSession,
-    Session, Text, TransactionError, TransactionIsolation, Uuid, WriteError, WriteSession,
+    Session, Text, TransactionError, TransactionIsolation, Uuid, WriteError, WriteOutcome,
+    WriteSession,
 };
 
 model! {
@@ -767,21 +768,28 @@ fn exercise(db: &Postgres<'_>) -> Result<(), BuildError> {
     let transfer = Book::update(Book::id()?, &old.id)?
         .optimistic_lock(Book::version()?, old.version)?
         .set(Book::holder()?, &grace.id)?;
-    let current = db.update(transfer).unwrap().unwrap();
+    let WriteOutcome::Applied(current) = db.update_checked(transfer).unwrap() else {
+        panic!("current borrower transfer failed");
+    };
     let remove = |holder: Id, version: Id| {
         Member::books()?
             .delete_by_key(holder, Book::id()?, &old.id)?
             .optimistic_lock(Book::version()?, version)
     };
-    assert!(db.delete(remove(grace.id, old.version)?).unwrap().is_none());
-    assert!(db
-        .delete(remove(ada.id, current.version)?)
+    assert!(matches!(
+        db.delete_checked(remove(grace.id, old.version)?).unwrap(),
+        WriteOutcome::Conflict
+    ));
+    assert!(matches!(
+        db.delete_checked(remove(ada.id, current.version)?).unwrap(),
+        WriteOutcome::Missing
+    ));
+    let WriteOutcome::Applied(removed) = db
+        .delete_checked(remove(grace.id, current.version)?)
         .unwrap()
-        .is_none());
-    let removed = db
-        .delete(remove(grace.id, current.version)?)
-        .unwrap()
-        .unwrap();
+    else {
+        panic!("current borrower could not remove the book");
+    };
     assert_eq!(removed.id, old.id);
     assert_eq!(removed.title, old.title);
     assert_eq!(removed.version, current.version);

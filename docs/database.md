@@ -1250,8 +1250,35 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 
 - `set` binds the declared value type and applies the field's text length and predicate. Omit a field to use its database default on insert or leave it unchanged on update. Use `set_null` for an explicit NULL on a nullable field. Keep input allowlists in your application.
 - `set_from` inserts a matching parent key with a single INSERT … SELECT. Supply a unique source key. No matching parent or a skipped `on_conflict_do_nothing` insert returns `Ok(None)`.
-- Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. A follow-up scoped read can distinguish a missing record from a stale edit.
+- Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. Use [checked writes](#checked-writes) when callers need to distinguish a missing record from a conflict.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject implicit empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
+
+### Checked writes
+
+[Dispatch](../examples/dispatch/src/store.rs) moves a ticket only when the project, ticket, prior state and version all match. A ticket on another board should look missing. A stale edit on the right board should report a conflict.
+
+```text
+let change = Ticket::on_board()?.update((project, id))?
+    .guard(Ticket::status()?, &prior)?
+    .optimistic_lock(Ticket::version()?, expected)?
+    .set(Ticket::status()?, &next)?;
+let ticket = match tx.update_checked(change)? {
+    WriteOutcome::Applied(ticket) => ticket,
+    WriteOutcome::Missing => return Err(Problem::Missing),
+    WriteOutcome::Conflict => return Err(Problem::Conflict),
+};
+```
+
+Keep ownership and visibility in the key or an ordinary `filter`. Reserve `guard` for a state that may legitimately change. Both constrain the write. If the write returns no row, `update_checked` and `delete_checked` handle the result as follows.
+
+| Conditions | Follow-up | Result |
+| --- | --- | --- |
+| Key and ordinary filters only | None | `Missing` |
+| Guard or optimistic lock | One `SELECT EXISTS` with the complete key and every ordinary filter | `Conflict` if visible, otherwise `Missing` |
+
+A successful write returns `Applied(row)` immediately. A failed lookup returns `WriteError::Lookup`. The library never retries the write. The read uses the same transaction. At [Read Committed](https://www.postgresql.org/docs/16/transaction-iso.html), a concurrent commit can change what is visible between statements. A conflict describes the visible scope at that read and cannot identify which precondition failed.
+
+Use `Database` for a standalone checked write and `WriteSession` inside a transaction. Both `Missing` and `Conflict` are successful Rust results. Return an error from the callback to roll back earlier changes or stop a plan before it appends history, as [Notes](../examples/notes/src/model.rs) does.
 
 ### Writing through a has-many association
 
@@ -1269,7 +1296,10 @@ The same relationship can build a write. Pick the method based on what you know 
 
 ```rust
 pub mod ticket_changes {
-    use pack_db::{associations, model, BuildError, Id, Insert, Text, Update};
+    use pack_db::{
+        associations, model, BuildError, Id, Insert, Text, Update,
+        WriteError, WriteOutcome, WriteSession,
+    };
 
     model! { pub struct Project("projects") { pub id: Id } }
     model! {
@@ -1293,6 +1323,12 @@ pub mod ticket_changes {
             .update_by_key(project, Ticket::id()?, &ticket)?
             .optimistic_lock(Ticket::version()?, version)?
             .set(Ticket::title()?, title)
+    }
+
+    pub fn rename_in<S: WriteSession>(
+        tx: &mut S, project: Id, ticket: Id, version: Id, title: &Text,
+    ) -> Result<WriteOutcome<Ticket>, WriteError<S::Error>> {
+        tx.update_checked(rename(project, ticket, version, title)?)
     }
 }
 ```
@@ -2492,7 +2528,7 @@ let remove = Book::delete(Book::id()?, &book.id)?
 let deleted = db.delete(remove)?;
 ```
 
-Choose a unique scope and supply all ownership conditions explicitly. A delete has no unfiltered constructor or assignments. The lock compares the version without incrementing it. A match returns the removed model via RETURNING. A missing row, wrong holder or stale version returns None. No automatic cascades or retries run in the library. Database foreign keys still apply. A second returned row aborts the connection and its transaction. Use `tx.delete` to compose the operation with other changes and propagate errors from the callback.
+Choose a unique scope and supply all ownership conditions explicitly. A delete has no unfiltered constructor or assignments. The lock compares the version without incrementing it. A match returns the removed model via RETURNING. A missing row, wrong holder or stale version returns `None`. [Lending](../crates/db/examples/lending.rs) uses [`delete_checked`](#checked-writes) to distinguish a stale version from a book outside the member’s scope. No automatic cascades or retries run in the library. Database foreign keys still apply. A second returned row aborts the connection and its transaction. Use `tx.delete` to compose the operation with other changes and propagate errors from the callback.
 
 ## Field rules
 

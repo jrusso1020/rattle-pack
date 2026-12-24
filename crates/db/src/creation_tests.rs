@@ -57,6 +57,15 @@ impl Session for Script {
     }
     fn select(&mut self, sql: &str, params: &[&[u8]], cap: usize) -> Result<RawRows, Self::Error> {
         let (expected, rows) = self.0.pop_front().unwrap();
+        if expected == "exists" {
+            assert_eq!(
+                sql,
+                r#"SELECT EXISTS (SELECT 1 FROM "public"."items" WHERE "id" = $1 AND "owner_id" = $2)"#
+            );
+            assert_eq!(params, [b"5", b"2"]);
+            assert_eq!(cap, 1);
+            return Ok(rows);
+        }
         assert_eq!(expected, "read");
         assert_eq!(
             sql,
@@ -79,6 +88,36 @@ impl Session for Script {
 impl WriteSession for Script {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Self::Error> {
         let (expected, rows) = self.0.pop_front().unwrap();
+        if expected == "delete" {
+            assert_eq!(
+                statement.sql(),
+                r#"DELETE FROM "public"."items" WHERE "id" = $1 AND "owner_id" = $2 AND "retired" = $3 RETURNING "id", "owner_id", "name", "retired""#
+            );
+            assert_eq!(
+                statement.bindings(),
+                [
+                    Some(b"5".to_vec()),
+                    Some(b"2".to_vec()),
+                    Some(b"7".to_vec())
+                ]
+            );
+            return Ok(rows);
+        }
+        if expected == "update" {
+            assert_eq!(
+                statement.sql(),
+                r#"UPDATE "public"."items" SET "name" = $1 WHERE "id" = $2 AND "retired" = $3 AND "owner_id" = $4 RETURNING "id", "owner_id", "name", "retired""#
+            );
+            assert_eq!(
+                statement.bindings()[1..],
+                [
+                    Some(b"5".to_vec()),
+                    Some(b"7".to_vec()),
+                    Some(b"2".to_vec())
+                ]
+            );
+            return Ok(rows);
+        }
         assert_eq!(expected, "insert");
         assert!(statement.sql().ends_with(r#"ON CONFLICT ("owner_id", "name") WHERE "retired" IS NULL DO NOTHING RETURNING "id", "owner_id", "name", "retired""#));
         assert_eq!(
@@ -297,5 +336,57 @@ fn through_lookup_needs_both_endpoints_before_connecting() -> Result<(), BuildEr
             .err(),
         expected
     );
+    Ok(())
+}
+
+#[test]
+fn checked_update_retains_filters_after_a_state_guard_and_never_retries() {
+    let change = || -> Result<Update<Item>, BuildError> {
+        Item::update(Item::id()?, &Id::new(5).unwrap())?
+            .guard(Item::retired()?, &Id::new(7).unwrap())?
+            .filter(Item::owner()?, &Id::new(2).unwrap())?
+            .set(Item::name()?, &Text::parse(b"Ada's $1", 32).unwrap())
+    };
+    let mut success = Script([("update", found())].into());
+    assert!(
+        matches!(success.update_checked(change().unwrap()), Ok(WriteOutcome::Applied(item)) if item.id.get() == 5)
+    );
+    success.commit().unwrap();
+    for (rows, result) in [
+        (vec![vec![Some(b"t".to_vec())]], Ok(WriteOutcome::Conflict)),
+        (vec![vec![Some(b"f".to_vec())]], Ok(WriteOutcome::Missing)),
+        (vec![], Err(WriteError::Lookup(FetchError::MissingScalar))),
+    ] {
+        let mut tx = Script([("update", vec![]), ("exists", rows)].into());
+        assert_eq!(tx.update_checked(change().unwrap()), result);
+        assert!(tx.0.is_empty());
+    }
+}
+
+#[test]
+fn checked_delete_uses_identical_sql_but_only_diagnoses_explicit_guards() -> Result<(), BuildError>
+{
+    let remove =
+        || Owner::items()?.delete_by_key(Id::new(2).unwrap(), Item::id()?, &Id::new(5).unwrap());
+    let value = Id::new(7).unwrap();
+    let mut scoped = Script([("delete", vec![])].into());
+    assert_eq!(
+        scoped.delete_checked(remove()?.filter(Item::retired()?, &value)?),
+        Ok(WriteOutcome::Missing)
+    );
+    scoped.commit().unwrap();
+
+    let mut guarded = Script(
+        [
+            ("delete", vec![]),
+            ("exists", vec![vec![Some(b"t".to_vec())]]),
+        ]
+        .into(),
+    );
+    assert_eq!(
+        guarded.delete_checked(remove()?.guard(Item::retired()?, &value)?),
+        Ok(WriteOutcome::Conflict)
+    );
+    guarded.commit().unwrap();
     Ok(())
 }

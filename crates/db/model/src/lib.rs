@@ -48,9 +48,9 @@ pub mod validate;
 pub mod write;
 pub use crate::declare_associations as associations;
 pub use write::{
-    BulkResult, BulkSession, BulkStatement, Conflict, Creation, CreationResult, Delete, Edit,
-    Insert, ReturningResult, ReturningSession, Update, WriteError, WriteResult, WriteSession,
-    WriteStatement,
+    BulkResult, BulkSession, BulkStatement, CheckedWriteResult, Conflict, Creation, CreationResult,
+    Delete, Edit, Insert, ReturningResult, ReturningSession, Update, WriteError, WriteOutcome,
+    WriteResult, WriteSession, WriteStatement,
 };
 
 pub use association::{

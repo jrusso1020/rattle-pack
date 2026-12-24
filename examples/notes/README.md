@@ -50,7 +50,7 @@ The [Note declaration](src/model.rs) defines [named keys](../../docs/database.md
 
 ## Edit a note
 
-`PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) uses the same plan with `revise_note` as the first step. A missing or stale note stops the plan before `append_revision`. The harness revokes permission to append a revision and checks the previous body and history survive.
+`PUT /notes/2?version=1` takes a replacement body with the same validation as creation. A matching version advances to 2 and returns `200` with body `2`. Repeating the old version returns `409`. A missing note returns `404`. The [typed update](src/model.rs) uses the same plan with `revise_note` as the first step. [`update_checked`](../../docs/database.md#checked-writes) reports `Missing` or `Conflict` so the application can stop the plan before `append_revision`. The harness revokes permission to append a revision and checks the previous body and history survive.
 
 `GET /notes?history=edited` returns the IDs of notes with a recorded revision above version 1. Use `history=any` for notes with any revision, including their initial version, and `history=missing` to find gaps. These [association filters](../../docs/database.md#association-filters) return up to ten IDs in ascending order, one per line, without note bodies. Append `&after=2` to continue after note 2. Repeated or invalid parameters return 400. `HEAD` returns the same content length.
 
