@@ -179,13 +179,11 @@ jobs:
           git init -q upstream
           git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
           git -C upstream checkout -q FETCH_HEAD
-          curl -fsSL --retry 3 https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/rattle-x86_64-linux.tar.zst -o tools.zst
-          echo '71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  tools.zst' | sha256sum -c -
-          tar --zstd -xf tools.zst rattle-x86_64-linux/bin/rattle rattle-x86_64-linux/checked.tar.gz
+          "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
           mkdir -p upstream/rattle/build
-          cp rattle-x86_64-linux/bin/rattle upstream/rattle/build/
-          tar -xzf rattle-x86_64-linux/checked.tar.gz -C upstream/rattle/build
-          rm tools.zst rattle-x86_64-linux/checked.tar.gz
+          mv tools/bin/rattle upstream/rattle/build/
+          tar -xzf tools/checked.tar.gz -C upstream/rattle/build
+          rm tools/checked.tar.gz
       - *restore
       - name: Prove and exercise Bazel targets
         env:

@@ -7,7 +7,7 @@ cache=${RUNNER_TEMP:?}/proof-cache
 scope=${DB_EXAMPLE:-${BAZEL_SCOPE:-}}
 inputs() {
   echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_ARCH:?}"
-  sha256sum .github/workflows/check.yml scripts/ci-seed
+  sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle
   case "$scope" in
     packages|consumers)
       sha256sum scripts/bazel-check MODULE.bazel examples/http-server/consumer.MODULE.bazel ;;

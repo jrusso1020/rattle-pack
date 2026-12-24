@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Fetch the original rattleup tree for anthropics/rattle 3237c1496.
+# The pinned layer contains only /opt/rattle. Never run the community image.
+set -euo pipefail
+if [[ -z ${1:-} || $# -gt 2 ]]; then
+  echo 'Usage: scripts/fetch-rattle NEW_DIRECTORY [--bazel]' >&2
+  exit 2
+fi
+dest=$1
+case ${2:-} in
+  '') set -- opt/rattle ;;
+  --bazel) set -- opt/rattle/bin/rattle opt/rattle/checked.tar.gz ;;
+  *) echo 'Expected --bazel' >&2; exit 2 ;;
+esac
+if [[ -e $dest || -L $dest ]]; then
+  echo "Destination already exists: $dest" >&2
+  exit 1
+fi
+work=$(mktemp -d "$dest.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+(
+  cd "$work"
+  # Public GHCR pulls require an anonymous bearer token.
+  token=$(curl -qfsSL --proto '=https' --retry 3 \
+    'https://ghcr.io/token?service=ghcr.io&scope=repository:nwnuyhs/rattle:pull' |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+  layer=9a8edf5c784dfaa8b5513925cf394420b0f4420427aa4c15ae764130f948e6eb
+  curl -qfsSL --proto '=https' --retry 3 -H "Authorization: Bearer $token" \
+    "https://ghcr.io/v2/nwnuyhs/rattle/blobs/sha256:$layer" -o layer.tar.gz
+  verify() {
+    if command -v sha256sum >/dev/null; then
+      sha256sum -c -
+    else
+      shasum -a 256 -c -
+    fi
+  }
+  echo "$layer  layer.tar.gz" | verify
+  tar -xzf layer.tar.gz "$@"
+  cd opt/rattle
+  verify <<'SUMS'
+f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  bin/rattle
+5e7eba556b6e8ea40790132df99c77328b25a58ea0beb02f2bbf1f9613d0f785  checked.tar.gz
+SUMS
+)
+mv "$work/opt/rattle" "$dest"
