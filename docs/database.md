@@ -608,6 +608,7 @@ pub mod inventory {
 | `#[insert_only]` | Yes | No |
 | `#[generated]` | No | No |
 | `#[updated_at]` | Database default | Maintained automatically |
+| [`#[lock_version]`](#declaring-a-lock-version) | Database default | Increment on a matching update. Reject replacement on conflict. |
 
 Run `scripts/showcase bulk` for the [complete inventory example](../crates/db/examples/bulk.rs). The database calculates `ready_to_ship` from the item's state and aisle. The example reads that value from the rows returned by a bulk edit and an upsert. Single writes and returning batches decode the full model projection. Count-only methods return counts. An insert that skips a conflict returns no row.
 
@@ -1458,7 +1459,7 @@ Here both fields are required `Id` values. See [UUID keys and relationships](#uu
 let create = Note::insert()?.set(Note::body()?, &body)?;
 let note = db.insert(create)?;
 let edit = Note::identity()?.update(id)?
-    .optimistic_lock(Note::version()?, expected)?
+    .expect_version(expected)?
     .set(Note::body()?, &replacement)?;
 let changed = db.update(edit)?;
 ```
@@ -1470,6 +1471,18 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 - Start every update with an equality, normally the primary key. `filter` adds another required equality. `optimistic_lock` compares and increments a positive version in one UPDATE. No match returns `Ok(None)`. Use [checked writes](#checked-writes) when callers need to distinguish a missing record from a conflict.
 - `statement()` previews PostgreSQL SQL and its separate bindings offline. Avoid logging bindings. Writes reject implicit empty changes, duplicate assignments and more than 16 bindings including conditions. RETURNING follows the model projection. A second row aborts the PostgreSQL connection and surfaces the operation and rollback errors. Use a unique scope even with this safeguard.
 
+### Declaring a lock version
+
+Mark one required `Id` with `#[lock_version]` to prevent stale updates and deletes. [Notes](../examples/notes/src/model.rs) and [Dispatch](../examples/dispatch/src/store.rs) both use a column named `version`. To map a different name, write `#[lock_version] pub revision: Id => "row_version",`. The declaration changes how the client builds writes. The [migration](../examples/notes/src/schema.rs) supplies a positive default with `BigInt::new().positive().default_value(1)`.
+
+- **On insert** omit the counter. Read its value from the returned record.
+- **For a request** pass the version the caller saw to `expect_version`. An update compares and increments that counter in one statement. A delete compares it and returns the removed row with its original version.
+- **For a [loaded record](#tracking-edits-to-a-loaded-record)** the editor uses the original counter. An unchanged edit sends no statement and leaves the version alone.
+
+An equality filter alone cannot authorize a versioned write. A missing lock or a lock on another field returns `BuildError::VersionRequired`. This applies to bulk updates and deletes as well. Replacement upserts cannot check the caller's version and are rejected. `ON CONFLICT DO NOTHING` remains available.
+
+Models without the attribute can still select a counter per write with `optimistic_lock(column, expected)`. Calling `expect_version` on such a model returns `BuildError::NoLockVersion`. Keep the attribute off history rows whose version is part of the inserted identity.
+
 ### Checked writes
 
 [Dispatch](../examples/dispatch/src/store.rs) moves a ticket only when the project, ticket, prior state and version all match. A ticket on another board should look missing. A stale edit on the right board should report a conflict.
@@ -1477,7 +1490,7 @@ Use `Database` for a single write. For a note and its revision, use [named trans
 ```text
 let change = Ticket::on_board()?.update((project, id))?
     .guard(Ticket::status()?, &prior)?
-    .optimistic_lock(Ticket::version()?, expected)?
+    .expect_version(expected)?
     .set(Ticket::status()?, &next)?;
 let ticket = match tx.update_checked(change)? {
     WriteOutcome::Applied(ticket) => ticket,
@@ -1524,6 +1537,7 @@ pub mod ticket_changes {
             pub id: Id,
             pub project: Id => "project_id",
             pub title: Text(128),
+            #[lock_version]
             pub version: Id,
         }
     }
@@ -1538,7 +1552,7 @@ pub mod ticket_changes {
     {
         Project::tickets()?
             .update_by_key(project, Ticket::id()?, &ticket)?
-            .optimistic_lock(Ticket::version()?, version)?
+            .expect_version(version)?
             .set(Ticket::title()?, title)
     }
 
@@ -3154,11 +3168,10 @@ Use ordinary transactions when all writes must succeed together. The ticket and 
 
 ## Tracking edits to a loaded record
 
-A [tracked edit](../crates/db/model/src/write.rs) compares assignments with the original typed values. Pass a unique key from the record. No additional SELECT runs. For a record with a version column, include an optimistic lock.
+A [tracked edit](../crates/db/model/src/write.rs) compares assignments with the original typed values. Pass a unique key from the record. No additional SELECT runs. With `#[lock_version]`, the editor checks the version read with the record. For a model without the attribute, add `.optimistic_lock(Ticket::version()?)?` to choose the counter explicitly.
 
 ```text
 let edit = ticket.edit(Ticket::id()?)?
-    .optimistic_lock(Ticket::version()?)?
     .set(Ticket::title()?, &new_title)?;
 
 if let Some(update) = edit.into_update() {

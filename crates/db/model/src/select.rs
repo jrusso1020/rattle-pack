@@ -136,6 +136,12 @@ pub enum BuildError {
     /// DEFAULT VALUES cannot be combined with a column assignment.
     MixedDefaults,
     DuplicateTimestamp,
+    /// An expected version was supplied for a model without a declared lock.
+    NoLockVersion,
+    /// A write would change a versioned row without checking its declared counter.
+    VersionRequired {
+        column: &'static str,
+    },
     InconsistentBatch {
         row: usize,
     },

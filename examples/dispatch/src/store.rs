@@ -36,6 +36,7 @@ model! {
         pub title: Text(128),
         pub priority: Priority,
         pub status: TicketStatus,
+        #[lock_version]
         pub version: Id,
         #[generated]
         pub public_id: Uuid,
@@ -364,7 +365,7 @@ pub fn move_ticket(
         let update = Ticket::on_board()?
             .update((project, id))?
             .guard(Ticket::status()?, &prior)?
-            .optimistic_lock(Ticket::version()?, change.version)?
+            .expect_version(change.version)?
             .set(Ticket::status()?, &change.status)?;
         let ticket = match tx.update_checked(update)? {
             WriteOutcome::Applied(row) => row,

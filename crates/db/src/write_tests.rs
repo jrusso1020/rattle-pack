@@ -80,6 +80,107 @@ fn insert_preserves_source_slots_and_omitted_defaults() -> Result<(), BuildError
     Ok(())
 }
 
+model! {
+    struct Draft("drafts") {
+        id: Id,
+        #[lock_version]
+        revision: Id => "row_version",
+        published: bool,
+    }
+}
+
+#[test]
+fn declared_version_is_managed_on_every_write_path() -> Result<(), BuildError> {
+    let id = Id::new(5).unwrap();
+    let required = Some(BuildError::VersionRequired {
+        column: "row_version",
+    });
+    let readonly = Some(BuildError::ReadOnly {
+        column: "row_version",
+    });
+    let update = || Draft::update(Draft::id()?, &id)?.set(Draft::published()?, &true);
+    assert_eq!(
+        Draft::insert()?.set(Draft::revision()?, &id).err(),
+        readonly
+    );
+    assert_eq!(
+        update()?
+            .set_default(Column::<Draft, Id>::mapped("alias", "row_version")?)
+            .err(),
+        readonly
+    );
+    assert_eq!(
+        update()?
+            .filter(Draft::revision()?, &id)?
+            .bulk_statement()
+            .err(),
+        required
+    );
+    assert_eq!(
+        Draft::delete(Draft::id()?, &id)?.statement().err(),
+        required
+    );
+    assert_eq!(update()?.optimistic_lock(Draft::id()?, id).err(), required);
+    let insert = || {
+        Draft::insert()?
+            .set(Draft::id()?, &id)?
+            .set(Draft::published()?, &true)
+    };
+    let replace = super::Conflict::on(Draft::id()?).replace(Draft::published()?)?;
+    assert_eq!(insert()?.on_conflict(replace).err(), required);
+    let skip = insert()?
+        .on_conflict_do_nothing(Draft::id()?)?
+        .statement()?;
+    assert!(!skip
+        .sql()
+        .split(" RETURNING")
+        .next()
+        .unwrap()
+        .contains("row_version"));
+    assert_eq!(
+        Child::delete(Child::id()?, &id)?.expect_version(id).err(),
+        Some(BuildError::NoLockVersion)
+    );
+    Ok(())
+}
+
+#[test]
+fn edits_use_the_loaded_version_and_deletes_only_compare() -> Result<(), BuildError> {
+    let row = Draft {
+        id: Id::new(5).unwrap(),
+        revision: Id::new(2).unwrap(),
+        published: false,
+    };
+    let edit = || row.edit(Draft::id()?);
+    assert!(edit()?
+        .set(Draft::published()?, &false)?
+        .into_update()
+        .is_none());
+    let tracked = edit()?
+        .set(Draft::published()?, &true)?
+        .into_update()
+        .unwrap()
+        .statement()?;
+    let change = Draft::update(Draft::id()?, &row.id)?
+        .expect_version(row.revision)?
+        .set(Draft::published()?, &true)?
+        .statement()?;
+    assert_eq!(tracked.sql(), change.sql());
+    assert_eq!(tracked.bindings(), change.bindings());
+    assert!(tracked
+        .sql()
+        .contains(r#""row_version" = "row_version" + 1 WHERE "id" = $2 AND "row_version" = $3"#));
+    assert_eq!(tracked.bindings()[2], Some(b"2".to_vec()));
+    let delete = Draft::delete(Draft::id()?, &row.id)?
+        .expect_version(row.revision)?
+        .bulk_statement()?;
+    assert_eq!(
+        delete.sql(),
+        r#"DELETE FROM "public"."drafts" WHERE "id" = $1 AND "row_version" = $2"#
+    );
+    Ok(())
+}
+
 #[test]
 fn update_places_the_scope_and_version_after_assignments() -> Result<(), BuildError> {
     let id = Id::new(5).unwrap();

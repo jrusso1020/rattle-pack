@@ -185,6 +185,10 @@ impl<M: Model> Insert<M> {
             return Err(BuildError::DuplicateColumn);
         }
         let spec = policy.spec;
+        // A replacement has no expected version. DO NOTHING cannot change a row.
+        if !spec.replacements.is_empty() {
+            super::require_version::<M>(None)?;
+        }
         // The same target also scopes find-or-create's fallback read.
         if self
             .protected_keys

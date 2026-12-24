@@ -74,6 +74,8 @@ impl ReadField for Binary {
 /// name. Binary limits count raw bytes. Text accepts a domain predicate.
 /// Use `#[generated]` when the database supplies the value and `#[insert_only]`
 /// for values that cannot change after creation. Both remain in RETURNING.
+/// Mark one required Id with `#[lock_version]` to require a version on updates
+/// and deletes. Give it a positive default in the database.
 /// Mark a required Timestamp with `#[updated_at]` for automatic typed
 /// updates. Supply a statement-time default for it in the database schema.
 /// Apply `#[validate(rule)]` to a field for each additional rule. A rule
@@ -178,6 +180,8 @@ macro_rules! declare_model {
         }
 
         impl $crate::Model for $record {
+            $( $crate::model!(@lock $field; $(#[$option $(($rule))?])*); )+
+
             fn field_write(column: &str) -> $crate::FieldWrite {
                 $(
                     if column == $crate::model!(@name $field $(, $source)?) {
@@ -226,6 +230,18 @@ macro_rules! declare_model {
             )
         }
     };
+    // Emit one reader per declaration. A second lock would define the same method twice.
+    (@lock $field:ident;) => {};
+    (@lock $field:ident; #[lock_version] $($rest:tt)*) => {
+        fn lock_column() -> ::std::result::Result<
+            ::std::option::Option<$crate::Column<Self, $crate::Id>>, $crate::BuildError
+        > {
+            Ok(::std::option::Option::Some(Self::$field()?))
+        }
+    };
+    (@lock $field:ident; #[$other:meta] $($rest:tt)*) => {
+        $crate::model!(@lock $field; $($rest)*);
+    };
     (@policy $kind:ident $mode:ident;) => { $crate::FieldWrite::$mode };
     (@policy $kind:ident $mode:ident; #[validate($rule:expr)] $($rest:tt)*) => {
         $crate::model!(@policy $kind $mode; $($rest)*)
@@ -236,11 +252,14 @@ macro_rules! declare_model {
     (@policy $kind:ident Writable; #[insert_only] $($rest:tt)*) => {
         $crate::model!(@policy $kind InsertOnly; $($rest)*)
     };
+    (@policy Id Writable; #[lock_version] $($rest:tt)*) => {
+        $crate::model!(@policy Id Generated; $($rest)*)
+    };
     (@policy Timestamp Writable; #[updated_at] $($rest:tt)*) => {
         $crate::model!(@policy Timestamp UpdatedAt; $($rest)*)
     };
     (@policy $kind:ident $mode:ident; $($rest:tt)+) => {
-        compile_error!("expected #[validate(rule)] or one write rule: #[generated], #[insert_only], or #[updated_at] on Timestamp")
+        compile_error!("expected #[validate(rule)] or one write rule: #[generated], #[insert_only], #[lock_version] on Id, or #[updated_at] on Timestamp")
     };
     (@name $field:ident) => { stringify!($field) };
     (@name $field:ident, $source:literal) => { $source };

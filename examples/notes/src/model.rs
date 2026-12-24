@@ -39,6 +39,7 @@ model! {
         #[generated]
         pub id: Id,
         pub body: NoteBody,
+        #[lock_version]
         pub version: Id,
         #[generated]
         pub created_at: Timestamp,
@@ -146,7 +147,7 @@ impl Note {
         write_note(db, "revise_note", |tx| {
             let update = Self::identity()?
                 .update(id)?
-                .optimistic_lock(Self::version()?, expected)?
+                .expect_version(expected)?
                 .set(Self::body()?, &change.0)?;
             let note = match tx.update_checked(update)? {
                 WriteOutcome::Applied(row) => row,

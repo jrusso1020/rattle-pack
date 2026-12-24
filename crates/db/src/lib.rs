@@ -742,6 +742,25 @@
 //! model! { pub struct Customer("customers") { #[generated] #[insert_only] pub id: Id } }
 //! ```
 //!
+//! A lock version must be a required Id.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Id};
+//! model! { pub struct Draft("drafts") { #[lock_version] pub version: Option<Id> } }
+//! ```
+//!
+//! A model can declare only one lock version.
+//!
+//! ```compile_fail
+//! use pack_db::{model, Id};
+//! model! {
+//!     pub struct Draft("drafts") {
+//!         #[lock_version] pub first: Id,
+//!         #[lock_version] pub second: Id,
+//!     }
+//! }
+//! ```
+//!
 //! An automatic update timestamp must be a required Timestamp.
 //!
 //! ```compile_fail

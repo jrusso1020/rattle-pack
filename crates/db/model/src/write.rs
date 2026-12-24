@@ -38,6 +38,19 @@ fn check_write<M: Model>(column: Name, inserting: bool) -> Result<(), BuildError
     }
 }
 
+// All update and delete renderers, including bulk writes, share this rule.
+// A plain equality filter cannot substitute for a compare-and-increment lock.
+fn require_version<M: Model>(selected: Option<Name>) -> Result<(), BuildError> {
+    if let Some(column) = M::lock_column()? {
+        if selected != Some(column.name) {
+            return Err(BuildError::VersionRequired {
+                column: column.name,
+            });
+        }
+    }
+    Ok(())
+}
+
 // Compare only fields assigned by this statement. PostgreSQL compares NULLs
 // safely and keeps the timestamp of an unchanged row even during an upsert.
 fn update_clock(column: Name, prefix: &str, differences: Vec<String>) -> String {
@@ -156,12 +169,19 @@ impl<M: Model> Delete<M> {
         Ok(self)
     }
 
+    /// Compare the declared lock column without incrementing it.
+    pub fn expect_version(mut self, expected: Id) -> Result<Self, BuildError> {
+        self.scope = self.scope.expect_version(expected)?;
+        Ok(self)
+    }
+
     /// Compare the expected version atomically. The returned row retains its version.
     pub fn optimistic_lock(
         mut self,
         column: Column<M, Id>,
         expected: Id,
     ) -> Result<Self, BuildError> {
+        require_version::<M>(Some(column.name))?;
         self.scope = self.scope.compare_version(column, expected)?;
         Ok(self)
     }
@@ -174,6 +194,7 @@ impl<M: Model> Delete<M> {
 
     /// Preview a scoped deletion of all matches without RETURNING.
     pub fn bulk_statement(mut self) -> Result<BulkStatement, BuildError> {
+        require_version::<M>(self.scope.action.lock)?;
         let sql = format!("DELETE FROM {}", self.scope.target());
         let conditions = std::mem::take(&mut self.scope.action.conditions);
         self.scope.finish(sql, conditions)
@@ -196,10 +217,15 @@ impl<'a, M: Model> Edit<'a, M> {
         key: Column<M, T>,
     ) -> Result<Self, BuildError> {
         let value = key.original(original)?.ok_or(BuildError::NullKey)?;
+        let mut update = Update::new(table, key, value)?;
+        if let Some(version) = M::lock_column()? {
+            let expected = *version.original(original)?.ok_or(BuildError::NullKey)?;
+            update = update.compare_version(version, expected)?;
+        }
         Ok(Self {
             original,
             key: key.name,
-            update: Update::new(table, key, value)?,
+            update,
         })
     }
 
@@ -647,7 +673,17 @@ impl<M: Model> Update<M> {
 
     /// Compare a positive version and increment it in the same statement.
     pub fn optimistic_lock(self, column: Column<M, Id>, expected: Id) -> Result<Self, BuildError> {
-        check_write::<M>(column.name, false)?;
+        if M::lock_column()?.is_some() {
+            require_version::<M>(Some(column.name))?;
+        } else {
+            check_write::<M>(column.name, false)?;
+        }
+        self.compare_version(column, expected)
+    }
+
+    /// Check the model's declared version and increment it on a successful update.
+    pub fn expect_version(self, expected: Id) -> Result<Self, BuildError> {
+        let column = M::lock_column()?.ok_or(BuildError::NoLockVersion)?;
         self.compare_version(column, expected)
     }
 
@@ -673,6 +709,7 @@ impl<M: Model> Update<M> {
         if self.is_empty() {
             return Err(BuildError::EmptyWrite);
         }
+        require_version::<M>(self.action.lock)?;
         // Clearing an eight-column link needs nine predicates. Keep every
         // predicate bound and use static SQL NULL for an oversized clear.
         let clear = self.fields.len() + self.action.conditions.len() > MAX_BINDINGS
