@@ -1,6 +1,6 @@
 //! Explicit administrative command for the disposable sandbox only.
 use pack_db::schema::{
-    AlterColumn, BigInt, Change, Column, DefaultValue, Kind, SchemaError, Table, Text, Uuid,
+    AlterColumn, BigInt, Change, Column, DefaultValue, Index, Kind, SchemaError, Table, Text, Uuid,
 };
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
@@ -33,13 +33,11 @@ fn migrations() -> Result<Vec<Migration>, SchemaError> {
             Change::Sql(CREATE_ROLE),
             Change::CreateTable(projects),
             Change::CreateTable(tickets),
-            Change::Index {
-                name: "tickets_by_project",
-                table: "tickets",
-                columns: &["project_id", "id"],
-                unique: false,
-                predicate: None,
-            },
+            Change::CreateIndex(
+                Index::new("tickets_by_project", "tickets")
+                    .key("project_id")
+                    .key("id"),
+            ),
             Change::CreateTable(activity),
             Change::Sql(GRANTS),
         ],
@@ -79,13 +77,12 @@ GRANT INSERT (ticket_id, version, status) ON public.activity TO dispatch_app;",
         4,
         "tickets_by_project_status",
         PostgresSchema,
-        &[Change::Index {
-            name: "tickets_by_project_status",
-            table: "tickets",
-            columns: &["project_id", "status", "id"],
-            unique: false,
-            predicate: None,
-        }],
+        &[Change::CreateIndex(
+            Index::new("tickets_by_project_status", "tickets")
+                .key("project_id")
+                .key("status")
+                .key("id"),
+        )],
         &[Change::DropIndex("tickets_by_project_status")],
     )?;
     Ok(vec![create, time, identifiers, lookup])

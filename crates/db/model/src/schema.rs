@@ -409,6 +409,9 @@ impl ForeignKey {
     }
 }
 
+mod index;
+pub use index::{Index, IndexMethod, IndexTerm, OperatorClass};
+
 mod constraint;
 pub use constraint::{Check, CheckExpr, Compare, Exclude, Exclusion, ExclusionMethod, Unique};
 
@@ -440,6 +443,7 @@ pub enum Change {
     /// Drop without cascading to external dependencies.
     DropColumn(Name, Name),
     DropIndex(Name),
+    CreateIndex(Index),
     DropTable(Name),
     Index {
         name: Name,
@@ -585,6 +589,112 @@ mod tests {
         validate(changes)
             .err()
             .expect("invalid declaration accepted")
+    }
+
+    #[test]
+    fn classes_check_methods_before_storage_and_validate_both_identifiers() {
+        let index = |class: OperatorClass| {
+            Change::CreateIndex(
+                Index::new("search", "logs")
+                    .using(IndexMethod::Gin)
+                    .key(class.on("body")),
+            )
+        };
+        let table = || Change::CreateTable(Table::new("logs").add("body", Text::new()));
+        assert_eq!(
+            rejected(&[index(OperatorClass::GistTrgm("public"))]),
+            SchemaError::InvalidIndex("search")
+        );
+        assert_eq!(
+            rejected(&[table(), index(OperatorClass::JsonbPath)]),
+            SchemaError::InvalidColumn("body")
+        );
+        assert_eq!(
+            rejected(&[index(OperatorClass::GinTrgm("public.x"))]),
+            SchemaError::InvalidIdentifier("public.x")
+        );
+        let named = |name| {
+            index(OperatorClass::Named {
+                schema: "addons",
+                name,
+            })
+        };
+        assert_eq!(
+            rejected(&[named("ops DESC")]),
+            SchemaError::InvalidIdentifier("ops DESC")
+        );
+        assert!(validate(&[table(), named("custom_ops")]).is_ok());
+    }
+
+    #[test]
+    fn index_options_follow_access_method_limits() {
+        use super::super::Order;
+        let base = || Index::new("lookup", "logs").key("category");
+        for bad in [
+            base().using(IndexMethod::Hash).key("id"),
+            base().using(IndexMethod::SpGist).key("id"),
+            base().using(IndexMethod::Gin).include(&["id"]),
+            base().using(IndexMethod::Gist).unique(),
+            base().using(IndexMethod::Brin).order_by("id", Order::Asc),
+            base().nulls_not_distinct(),
+            base().include(&["id"; 32]),
+        ] {
+            assert_eq!(
+                rejected(&[Change::CreateIndex(bad)]),
+                SchemaError::InvalidIndex("lookup")
+            );
+        }
+        for included in [&["id", "id"][..], &["id", "category"][..]] {
+            assert_eq!(
+                rejected(&[Change::CreateIndex(base().include(included))]),
+                SchemaError::Duplicate(included[1])
+            );
+        }
+    }
+
+    #[test]
+    fn index_methods_check_known_storage_and_defer_inherited_columns() {
+        let index =
+            |method| Change::CreateIndex(Index::new("search", "logs").key("body").using(method));
+        let table = || Change::CreateTable(Table::new("logs").add("body", Text::new()));
+        assert_eq!(
+            rejected(&[table(), index(IndexMethod::Gin)]),
+            SchemaError::InvalidColumn("body")
+        );
+        assert!(validate(&[table(), index(IndexMethod::SpGist)]).is_ok());
+        assert!(validate(&[index(IndexMethod::Gin)]).is_ok());
+        assert!(validate(&[
+            table(),
+            Change::AlterColumn("logs", "body", AlterColumn::Type(ColumnType::Jsonb)),
+            index(IndexMethod::Gin)
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn covering_indexes_follow_included_column_renames_and_drops() {
+        let index =
+            || Change::CreateIndex(Index::new("cover", "logs").key("id").include(&["title"]));
+        assert_eq!(
+            rejected(&[
+                Change::CreateTable(Table::new("logs").add("id", Kind::Identity)),
+                index()
+            ]),
+            SchemaError::InvalidColumn("title")
+        );
+        assert_eq!(
+            rejected(&[
+                index(),
+                Change::RenameColumn {
+                    table: "logs",
+                    from: "title",
+                    to: "label"
+                },
+                Change::DropColumn("logs", "label"),
+                Change::DropIndex("cover")
+            ]),
+            SchemaError::InvalidIndex("cover")
+        );
     }
 
     #[test]

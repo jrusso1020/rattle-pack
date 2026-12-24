@@ -2978,7 +2978,7 @@ Use `Migration::schema` for new versions. The [schema declarations](../crates/db
 
 ```rust
 pub fn books() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
-    use pack_db::schema::{Change, Kind, Table, Text};
+    use pack_db::schema::{Change, Index, Kind, Table, Text};
     use pack_db::{Migration, PostgresSchema};
     let table = Table::new("books")
         .add("id", Kind::Identity)
@@ -2987,13 +2987,7 @@ pub fn books() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
 
     Migration::schema(1, "create_books", PostgresSchema, &[
         Change::CreateTable(table),
-        Change::Index {
-            name: "books_by_state",
-            table: "books",
-            columns: &["state", "id"],
-            unique: false,
-            predicate: None,
-        },
+        Change::CreateIndex(Index::new("books_by_state", "books").key("state").key("id")),
     ])
 }
 ```
@@ -3005,6 +2999,52 @@ Inspect the result with `books()?.sql()` or pass `&[books()?]` to the same datab
 - Keep `Migration::new` for existing scripts. When converting a version, compare `migration.sql()` against the original bytes before applying. A change in whitespace counts as drift. The Notes and Dispatch showcases compare the stored scripts with their original SQL fixtures.
 
 **Upgrading Rust callers.** `Migration` now owns its SQL. Use `migration.sql()` in place of field access. Borrow the manifest or clone an entry when reusing it. The type implements `Clone` and no longer implements `Copy`.
+
+### Index methods and covering columns
+
+Use `Change::CreateIndex` with [`schema::Index`](../crates/db/model/src/schema/index.rs). Start with the index name and table. Add keys in search order. Like [Ecto](https://hexdocs.pm/ecto_sql/Ecto.Migration.html#index/3) and [Active Record](https://api.rubyonrails.org/classes/ActiveRecord/ConnectionAdapters/SchemaStatements.html#method-i-add_index), the builder separates the lookup keys from extra columns stored for a read.
+
+```rust
+pub fn search_indexes() -> Result<pack_db::Migration, pack_db::schema::SchemaError> {
+    use pack_db::schema::{Change, Index, IndexMethod};
+    use pack_db::{Migration, Order, PostgresSchema};
+
+    let queue = Index::new("parcels_by_stage", "parcels")
+        .key("stage")
+        .order_by("service_code", Order::DescNullsLast)
+        .include(&["room_number"]);
+    let search = Index::new("routes_search", "routes")
+        .using(IndexMethod::Gin)
+        .key("labels")
+        .key("details");
+
+    Migration::schema(4, "search_indexes", PostgresSchema, &[
+        Change::CreateIndex(search),
+        Change::CreateIndex(queue),
+    ])
+}
+```
+
+The queue index orders parcels within a stage and carries the room number for reads. Included columns do not participate in sorting or uniqueness. The GIN index supports containment searches on the labels array and the JSONB document. Run `scripts/showcase fields` to exercise the [queries](../crates/db/examples/fields.rs) and [inspect the installed indexes](../scripts/test-fields). PostgreSQL decides whether to use an index for a particular query.
+
+| Method | Keys with built-in PostgreSQL 16 defaults | Included columns |
+| --- | --- | --- |
+| `BTree` (default) | All declared storage types. Supports explicit ordering and uniqueness. | Yes |
+| `Hash` | One equality key | No |
+| `Gin` | Arrays and JSONB | No |
+| `Gist` | Ranges | Yes |
+| `SpGist` | One text or range key | Yes |
+| `Brin` | Declared types except boolean, JSONB and arrays | No |
+
+- `.key("sku")` adds a column. Use `.key(IndexKey::Lower("sku"))` for the same case folding as [conflict targets](#upserts). Use `.predicate(IndexPredicate::IsNull("retired_at"))` to index only active rows. The predicate field can be separate from the keys.
+- `.unique()` allows repeated NULLs by default. Add `.nulls_not_distinct()` to count NULLs as equal within an otherwise matching key on PostgreSQL 15+. For example, `.key("shop").key("code").unique().nulls_not_distinct()` permits one missing code per shop.
+- Use at most 32 key and included columns together. The builder checks access method options and column types declared in the same version. PostgreSQL checks inherited types, existing data and object names at installation. Use the defaults above or specify an [operator class per key](#extensions-and-operator-classes). [Ordinary index builds](https://www.postgresql.org/docs/16/sql-createindex.html) can block writes. Concurrent builds require a separate nontransactional workflow.
+- `Change::Index` and `Change::ExpressionIndex` retain their existing SQL. [Notes](../examples/notes/src/schema.rs) and [Dispatch](../examples/dispatch/src/schema.rs) use the new builder with default ordering to preserve their installed versions. Adapters matching every `Change` variant must handle `CreateIndex`.
+
+### Extensions and operator classes
+
+- Have an administrator provision any required extensions before the migration. Specify the schema that contains the operator class.
+- Apply a class to one key using `.on(...)`. Use `GinTrgm(schema)` or `GistTrgm(schema)` for text, `TextPattern` for B-tree text patterns, or `JsonbPath` for [GIN containment and JSON path searches](https://www.postgresql.org/docs/16/datatype-json.html#JSON-INDEXING). Keep the default JSONB class when you need key existence. `OperatorClass::Named { schema, name }` quotes each identifier separately and leaves method and type checks to PostgreSQL.
 
 ### Named checks, unique keys and exclusions
 

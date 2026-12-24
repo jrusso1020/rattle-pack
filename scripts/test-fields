@@ -34,3 +34,19 @@ SQL
 )
 [[ $route == t ]] || { echo 'Unexpected route details or array subscripts after rollback.' >&2; exit 1; }
 echo 'Independent SQL confirmed the three stops in order, route metadata, stages, labels and every room subscript.'
+
+# Inspect the installed access paths independently of the migration renderer.
+[[ $(sql -At <<'SQL'
+SELECT (SELECT am.amname = 'gin' AND i.indisvalid AND i.indnkeyatts = 2
+        AND pg_get_indexdef(i.indexrelid, 1, false) = 'labels'
+        AND pg_get_indexdef(i.indexrelid, 2, false) = 'details'
+        FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = c.relam WHERE i.indexrelid = 'public.routes_search'::regclass)
+   AND (SELECT indnkeyatts = 2 AND indnatts = 3
+        AND pg_index_column_has_property(indexrelid, 2, 'desc')
+        AND pg_index_column_has_property(indexrelid, 2, 'nulls_last')
+        AND pg_get_indexdef(indexrelid, 3, false) = 'room_number'
+        FROM pg_index WHERE indexrelid = 'public.parcels_by_stage'::regclass);
+SQL
+) == t ]]
+echo 'PostgreSQL confirmed the array and JSONB GIN keys and the ordered queue with a covered room number.'

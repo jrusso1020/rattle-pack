@@ -1,5 +1,5 @@
 //! Explicit administrative command for the disposable sandbox only.
-use pack_db::schema::{BigInt, Change, Column, Kind, SchemaError, Table, Text, Uuid};
+use pack_db::schema::{BigInt, Change, Column, Index, Kind, SchemaError, Table, Text, Uuid};
 use pack_db::{Database, Migration, Postgres, PostgresSchema};
 
 fn migrations() -> Result<Vec<Migration>, SchemaError> {
@@ -59,13 +59,11 @@ GRANT SELECT, INSERT ON public.note_revisions TO pack_app;",
         5,
         "revisions_by_version",
         PostgresSchema,
-        &[Change::Index {
-            name: "revisions_by_version",
-            table: "note_revisions",
-            columns: &["version", "note_id"],
-            unique: false,
-            predicate: None,
-        }],
+        &[Change::CreateIndex(
+            Index::new("revisions_by_version", "note_revisions")
+                .key("version")
+                .key("note_id"),
+        )],
         &[Change::DropIndex("revisions_by_version")],
     )?;
     Ok(vec![create, date, history, identifiers, lookup])

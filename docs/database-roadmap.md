@@ -109,7 +109,8 @@ The target is the practical PostgreSQL functionality of [Ecto](https://hexdocs.p
 - [ ] Migration authoring tools and operational workflows.
 - [x] [Named single and composite foreign keys](database.md#adding-a-foreign-key-to-existing-rows), full and simple matching, referential actions, deferral, staged validation and restricted removal. [Set lists](../crates/db/examples/nested.rs) and [independent SQL](../scripts/test-nested) check repair and rollback.
 - [x] [Named checks, unique keys and exclusions](database.md#named-checks-unique-keys-and-exclusions) with staged check validation, NULL handling, partial exclusions and deferrable unique and exclusion constraints. [Booking swaps](../crates/db/examples/constraints.rs) and [independent SQL](../scripts/test-constraints) check committed identities and rollback.
-- [ ] PostgreSQL-specific extensions, further index types, additional defaults, association links beyond two columns and safe nontransactional operations.
+- [x] [B-tree, hash, GIN, GiST, SP-GiST and BRIN indexes](database.md#index-methods-and-covering-columns) with [per-key operator classes](database.md#extensions-and-operator-classes), ordered keys, included columns and unique NULL handling. [Parcel search](../crates/db/examples/fields.rs) and [catalog checks](../scripts/test-fields) exercise covering and GIN indexes.
+- [ ] PostgreSQL-specific extensions, additional defaults, association links beyond two columns and safe nontransactional operations.
 - [ ] Supported authenticated transport, verified TLS, pooling, cancellation, backpressure, timeouts and connection recovery.
 - [ ] Prepared statement reuse, transaction-aware test isolation, query instrumentation, redaction and performance baselines.
 

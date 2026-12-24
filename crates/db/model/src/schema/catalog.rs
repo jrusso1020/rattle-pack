@@ -189,7 +189,7 @@ impl Relation {
     }
 }
 
-struct Index {
+struct TrackedIndex {
     name: Name,
     table: Option<Name>,
     // PostgreSQL drops local indexes that use a dropped column, including
@@ -201,7 +201,7 @@ struct Index {
 struct Catalog {
     declared: Vec<Name>,
     tables: Vec<Relation>,
-    indexes: Vec<Index>,
+    indexes: Vec<TrackedIndex>,
     removed: Vec<Name>,
 }
 
@@ -321,7 +321,7 @@ impl Catalog {
         columns: &[Name],
         predicate: Option<IndexPredicate>,
     ) -> Result<(), SchemaError> {
-        self.index(name, table, columns, predicate)?;
+        self.index(name, table, columns, &[], predicate)?;
         let mut dependencies = columns.to_vec();
         if let Some(test) = predicate {
             dependencies.push(test.column());
@@ -376,6 +376,7 @@ impl Catalog {
         name: Name,
         table: Name,
         columns: &[Name],
+        include: &[Name],
         predicate: Option<IndexPredicate>,
     ) -> Result<(), SchemaError> {
         if name == table {
@@ -390,16 +391,66 @@ impl Catalog {
                 .field(col)
                 .map_err(|_| SchemaError::InvalidKey(table))?;
         }
+        for name in include {
+            source.field(name)?;
+            dependencies.push(name);
+        }
         if let Some(test) = predicate {
             source.field(test.column())?;
             dependencies.push(test.column());
         }
-        self.indexes.push(Index {
+        self.indexes.push(TrackedIndex {
             name,
             table: Some(table),
             dependencies,
         });
         Ok(())
+    }
+
+    fn index_key(
+        &mut self,
+        table: Name,
+        term: IndexTerm,
+        method: IndexMethod,
+    ) -> Result<(), SchemaError> {
+        let field = term.key.column();
+        let storage = self.table(table)?.field(field)?.storage;
+        let ty = match term.key {
+            IndexKey::Lower(_) => {
+                if storage.is_some_and(|ty| ty != ColumnType::Text) {
+                    return Err(SchemaError::InvalidColumn(field));
+                }
+                ColumnType::Text
+            }
+            IndexKey::Column(_) => match storage {
+                Some(ty) => ty,
+                // An earlier version or trusted SQL supplied the type.
+                None => return Ok(()),
+            },
+        };
+        let supported = match term.opclass {
+            Some(
+                OperatorClass::TextPattern | OperatorClass::GinTrgm(_) | OperatorClass::GistTrgm(_),
+            ) => ty == ColumnType::Text,
+            Some(OperatorClass::JsonbPath) => ty == ColumnType::Jsonb,
+            Some(OperatorClass::Named { .. }) => true,
+            // Default operator classes for built-in column types on PostgreSQL 16.
+            None => match method {
+                IndexMethod::BTree | IndexMethod::Hash => true,
+                IndexMethod::Gin => matches!(ty, ColumnType::Array(_) | ColumnType::Jsonb),
+                IndexMethod::Gist => matches!(ty, ColumnType::Range(_)),
+                IndexMethod::SpGist => matches!(ty, ColumnType::Range(_) | ColumnType::Text),
+                IndexMethod::Brin => !matches!(
+                    ty,
+                    ColumnType::Boolean | ColumnType::Jsonb | ColumnType::Array(_)
+                ),
+            },
+        };
+        if supported {
+            Ok(())
+        } else {
+            Err(SchemaError::InvalidColumn(field))
+        }
     }
 
     fn change_index(&mut self, name: Name, to: Option<Name>) -> Result<(), SchemaError> {
@@ -433,7 +484,7 @@ impl Catalog {
             if let Some(index) = self.indexes.iter_mut().find(|i| i.name == name) {
                 index.name = new;
             } else {
-                self.indexes.push(Index {
+                self.indexes.push(TrackedIndex {
                     name: new,
                     table: None,
                     dependencies: vec![],
@@ -564,7 +615,7 @@ impl Catalog {
                 columns,
                 predicate,
                 ..
-            } => self.index(name, table, columns, *predicate)?,
+            } => self.index(name, table, columns, &[], *predicate)?,
             Change::ExpressionIndex {
                 name,
                 table,
@@ -573,18 +624,23 @@ impl Catalog {
                 ..
             } => {
                 let names: Vec<_> = keys.iter().map(|k| k.column()).collect();
-                self.index(name, table, &names, *predicate)?;
+                self.index(name, table, &names, &[], *predicate)?;
                 for key in *keys {
-                    if let IndexKey::Lower(field) = key {
-                        if self
-                            .table(table)?
-                            .field(field)?
-                            .storage
-                            .is_some_and(|ty| ty != ColumnType::Text)
-                        {
-                            return Err(SchemaError::InvalidColumn(field));
-                        }
-                    }
+                    self.index_key(table, (*key).into(), IndexMethod::BTree)?;
+                }
+            }
+            Change::CreateIndex(index) => {
+                index.validate_options()?;
+                let names: Vec<_> = index.keys.iter().map(|term| term.key.column()).collect();
+                self.index(
+                    index.name,
+                    index.table,
+                    &names,
+                    index.include,
+                    index.predicate,
+                )?;
+                for term in &index.keys {
+                    self.index_key(index.table, *term, index.method)?;
                 }
             }
             Change::Sql(sql) => {
