@@ -1,9 +1,11 @@
 //! Bounded synchronous HTTP exchanges to explicitly resolved addresses.
+mod resolved;
 use pack_http::{
     encode_request_head, valid_authority, validate_response_headers, Request as WireRequest,
     RequestEncodeError, ResponseFieldError, ResponseParser,
 };
 pub use pack_http::{ContentType, Response, ResponseError, ResponseLimits};
+pub use resolved::ResolvedHost;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{

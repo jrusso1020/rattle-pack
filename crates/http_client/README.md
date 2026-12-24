@@ -124,3 +124,24 @@ verified prefix/body helper. `Response::text` is a strict UTF-8 view only, witho
 charset conversion or JSON decoding. The [plan and primary-doc capability comparison](../../docs/plans/http-client.md)
 records priorities. TLS, deadline-aware DNS, pooling, arbitrary streaming, compression,
 chunk extensions, HTTP/2, automatic redirects and broad reqwest/ureq parity remain gaps.
+
+### Caller-owned hostname resolution
+
+Use `ResolvedHost` to bind a bounded, caller-supplied address snapshot to a DNS
+hostname. Resolve and authorize destinations before construction; this helper does
+no DNS IO, authenticity check or caching. It accepts 1–8 ordered addresses and a
+strict ASCII DNS name, then selects one address explicitly:
+
+```rust,ignore
+use pack_http_client::{ResolvedHost, Scheme};
+let addresses = ["127.0.0.1".parse().unwrap()]; // supplied by your resolver/configuration
+let resolved = ResolvedHost::new(b"upstream.test", &addresses).unwrap();
+let endpoint = resolved.endpoint(Scheme::Http, 8080, 0).unwrap();
+// Host is upstream.test:8080; no other address is tried automatically.
+```
+
+There is no implicit DNS budget in `Client::send`; its elapsed timeout starts at
+send. Refresh and lookup deadlines belong to the caller. HTTPS remains unsupported,
+with no plaintext fallback. The [native transport audit](../../docs/plans/http-native-transport.md)
+records available DNS primitives, the exact TLS adapter gap, and required certificate
+and handshake tests before HTTPS can be advertised on the native path.

@@ -91,3 +91,62 @@ fn admission_is_shared_and_released_on_drop_or_error() {
         .is_err());
     assert_eq!(smaller.in_flight(), 0);
 }
+
+#[test]
+fn resolved_host_is_bounded_owned_and_explicit() {
+    let a: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let b: std::net::IpAddr = "::1".parse().unwrap();
+    for host in [
+        b"".as_slice(),
+        b"127.0.0.1",
+        b"::1",
+        b"example.test.",
+        b"x:80",
+        b"user@host",
+        b"-host",
+        b"host-",
+        b"a..b",
+        b"a/b",
+        b"a\r\n",
+        b"caf\xc3\xa9",
+    ] {
+        assert!(ResolvedHost::new(host, &[a]).is_err());
+    }
+    assert!(ResolvedHost::new(&[b'a'; 64], &[a]).is_err());
+    let longest = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(longest.len(), 253);
+    assert!(ResolvedHost::new(longest.as_bytes(), &[a]).is_ok());
+    assert!(ResolvedHost::new(format!("{longest}x").as_bytes(), &[a]).is_err());
+    assert!(ResolvedHost::new(b"host.test", &[]).is_err());
+    assert!(ResolvedHost::new(b"host.test", &[a; 9]).is_err());
+    assert!(ResolvedHost::new(b"host.test", &[a; 8]).is_ok());
+    let mut addresses = vec![a, b, a];
+    let mut host = b"Upstream.test".to_vec();
+    let resolved = ResolvedHost::new(&host, &addresses).unwrap();
+    host[0] = b'X';
+    addresses[0] = b;
+    assert_eq!(resolved.addresses(), &[a, b, a]);
+    assert_eq!(format!("{:?}", resolved), "ResolvedHost(..)");
+    let endpoint = resolved.endpoint(Scheme::Http, 8080, 1).unwrap();
+    assert_eq!(endpoint.address, "[::1]:8080".parse().unwrap());
+    assert_eq!(endpoint.authority, b"Upstream.test:8080");
+    assert_eq!(
+        resolved.endpoint(Scheme::Http, 80, 0).unwrap().authority,
+        b"Upstream.test"
+    );
+    for (port, index) in [(0, 0), (80, 3)] {
+        let failure = resolved.endpoint(Scheme::Http, port, index).unwrap_err();
+        assert_eq!(failure.kind, Kind::InvalidEndpoint);
+        assert!(!failure.request_may_have_been_sent);
+    }
+    assert_eq!(
+        resolved.endpoint(Scheme::Https, 0, 999).unwrap_err().kind,
+        Kind::UnsupportedTls
+    );
+}
