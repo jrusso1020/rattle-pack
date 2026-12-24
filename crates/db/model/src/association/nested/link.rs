@@ -162,11 +162,7 @@ impl<P: Entity, C: Entity, A: AssociationKey, B: ForeignKey> Link<P, C> for Pair
     ) -> Result<NestedWrite<C>, BuildError> {
         let (first, second) = self.relation.foreign.columns();
         Ok(NestedWrite(match id {
-            Some(id) => Action::Update(
-                self.relation
-                    .update_by_key(owner, key, &id)?
-                    .protect_child(key.name),
-            ),
+            Some(id) => Action::Update(self.relation.update_by_key(owner, key, &id)?),
             None => Action::Insert(
                 Insert::new(C::table()?)
                     .set(first, &owner.0)?

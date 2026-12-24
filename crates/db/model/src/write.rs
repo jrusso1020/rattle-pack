@@ -246,9 +246,14 @@ impl<'a, M: Model> Edit<'a, M> {
         !self.update.fields.is_empty()
     }
 
+    /// The returned update keeps the edit's key protected against reassignment.
     /// None means no write is required. It says nothing about current DB state.
     pub fn into_update(self) -> Option<Update<M>> {
-        self.has_changes().then_some(self.update)
+        if self.has_changes() {
+            Some(self.update.protect_keys(self.key, None))
+        } else {
+            None
+        }
     }
 }
 
@@ -304,7 +309,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         self
     }
 
-    // A nested child can have an identity distinct from both owner columns.
+    // The local child key is separate from the owner's composite key.
     pub(super) fn protect_child(mut self, key: Name) -> Self {
         self.protected_keys[2] = Some(key);
         self

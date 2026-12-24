@@ -1291,7 +1291,8 @@ pub mod ticket_changes {
 ```
 
 - Choose a child key unique within the parent. Authorize access to that parent in your application. The association supplies the key. Add a foreign key constraint in the migration to enforce referential integrity.
-- These builders protect the foreign key against reassignment and clearing. Conflict targets must include it, including for find-or-create. A target that omits it returns `BuildError::ProtectedColumn` before execution.
+- These builders protect every column in the declared parent link. `update_by_key` also protects the child key used to find the row. Trying to change one of these keys through the association returns `BuildError::ProtectedColumn`. To renumber a child, use an explicit model update scoped by the old child key and every owner column.
+- Conflict targets must include every protected column, including for find-or-create. A target that omits one returns `BuildError::ProtectedColumn` before execution.
 - Use `insert(&parent)` for a batch of known parents. Like `set_from`, `insert_by_key` is for a single insert and cannot be combined with find-or-create.
 
 ## Nested changesets
@@ -2791,7 +2792,7 @@ if let Some(update) = edit.into_update() {
 }
 ```
 
-Use `edit.has_changes()` or `edit.changed(&Ticket::title()?)` before consuming the edit. Assigning the original value removes a pending change. Clearing an originally absent optional value with `set_null` also removes it. The editor protects the scope key and any enabled version field. Manual columns need `read_with` to read the original field.
+Use `edit.has_changes()` or `edit.changed(&Ticket::title()?)` before consuming the edit. Assigning the original value removes a pending change. Clearing an originally absent optional value with `set_null` also removes it. The editor protects the scope key and any enabled version field. After `edit.into_update()`, the update still rejects assignments to the key, even through another field mapped to the same column. Manual columns need `read_with` to read the original field.
 
 `edit.into_update()` returns None if nothing changed. That avoids the write and version bump. It does not establish whether the stored row is current. Use the [explicit scoped update](#typed-writes-and-associations) for a request that must check its expected version against the database even if its value is unchanged. The [book consumer](../crates/db/examples/migrations.rs) exercises both paths.
 

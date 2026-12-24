@@ -278,6 +278,16 @@ fn edited_records_reject_unreadable_keys_and_protected_assignments() -> Result<(
         edit()?.set(Child::id()?, &record.parent).err(),
         Some(BuildError::ProtectedColumn)
     );
+    let update = edit()?
+        .set(Child::memo()?, &Text::parse(b"edited", 10).unwrap())?
+        .into_update()
+        .unwrap();
+    assert_eq!(
+        update
+            .set(Column::mapped("alias", "id")?, &record.parent)
+            .err(),
+        Some(BuildError::ProtectedColumn)
+    );
     assert_eq!(
         edit()?
             .set(Child::version()?, &record.parent)?
@@ -738,6 +748,10 @@ fn association_update_keeps_the_parent_scope_and_lock() -> Result<(), BuildError
     let id = Id::new(7).unwrap();
     let version = Id::new(2).unwrap();
     let update = || Parent::children()?.update_by_key(p, Child::id()?, &id);
+    assert_eq!(
+        update()?.set(Child::id()?, &p).err(),
+        Some(BuildError::ProtectedColumn)
+    );
     let statement = update()?
         .optimistic_lock(Child::version()?, version)?
         .set_null(Child::memo()?)?
@@ -1509,9 +1523,13 @@ mod record_keys {
             Err(BuildError::ProtectedColumn)
         ));
         let edit =
-            link.update_by_key((issue.team, issue.slug), Comment::number()?, &issue.number)?;
+            || link.update_by_key((issue.team, issue.slug), Comment::number()?, &issue.number);
         assert!(matches!(
-            edit.set(Comment::issue()?, &issue.slug),
+            edit()?.set(Comment::number()?, &issue.team),
+            Err(BuildError::ProtectedColumn)
+        ));
+        assert!(matches!(
+            edit()?.set(Comment::issue()?, &issue.slug),
             Err(BuildError::ProtectedColumn)
         ));
         let comment = Comment {
