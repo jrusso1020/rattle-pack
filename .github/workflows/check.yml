@@ -39,6 +39,7 @@ jobs:
         name: Reserve temporary swap for native Rattle proofs
         if: runner.environment == 'github-hosted'
         run: |
+          lscpu | grep -E "^(CPU\(s\)|Model name):"
           free -h
           df -h /var/tmp
           swap=$(sudo mktemp /var/tmp/rattle-swap.XXXXXXXX)
@@ -180,6 +181,10 @@ jobs:
           git init -q upstream
           git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
           git -C upstream checkout -q FETCH_HEAD
+          # Limit worker memory on 16 GiB runners. Keep all proof actions.
+          rules=upstream/rattle/bazel/proofs.bzl
+          grep -Fxq '_LARGE_THEOREM_THREADS = 4' "$rules"
+          sed -i 's/^_LARGE_THEOREM_THREADS = 4$/_LARGE_THEOREM_THREADS = 1/' "$rules"
           "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
           mkdir -p upstream/rattle/build
           mv tools/bin/rattle upstream/rattle/build/
