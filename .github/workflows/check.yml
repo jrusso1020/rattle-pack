@@ -19,13 +19,24 @@ jobs:
   compatibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      prime: ${{ steps.scope.outputs.prime }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          # Selection only affects speculative work. Always run the full gate.
+          if [[ $GITHUB_EVENT_NAME == push ]] || ! git diff --quiet HEAD^ HEAD -- crates/db/model ci scripts/bazel-check scripts/fetch-rattle .github/workflows/check.yml MODULE.bazel; then
+            echo 'prime=true' >> "$GITHUB_OUTPUT"
+          fi
       - run: scripts/check
       - run: scripts/test-ci-seed
+      - run: scripts/test-ci-model-cache
 
   rattle:
     strategy:
@@ -39,7 +50,6 @@ jobs:
         name: Reserve temporary swap for native Rattle proofs
         if: runner.environment == 'github-hosted'
         run: |
-          lscpu | grep -E "^(CPU\(s\)|Model name):"
           free -h
           df -h /var/tmp
           swap=$(sudo mktemp /var/tmp/rattle-swap.XXXXXXXX)
@@ -163,16 +173,21 @@ jobs:
           chmod +x "$dir"/{notes,parameter,transaction}
           PACK_TRANSACTION_EXAMPLE="$dir/transaction" scripts/notes "$dir/notes" "$dir/parameter"
 
-  packages:
-    permissions: *seed-permissions
+  prime-model:
+    needs: compatibility
+    if: needs.compatibility.outputs.prime == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
+    continue-on-error: true
     env:
-      BAZEL_SCOPE: packages
-    steps: &bazel-steps
+      BAZEL_SCOPE: model
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps: &prime
       - *proof-memory
       - *checkout
-      - name: Prepare the pinned compiler, library evidence and Bazel
+      - &prepare
+        name: Prepare the pinned compiler, library evidence and Bazel
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSL --retry 3 https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-x86_64 -o bazel
@@ -181,20 +196,85 @@ jobs:
           git init -q upstream
           git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
           git -C upstream checkout -q FETCH_HEAD
-          # Limit worker memory on 16 GiB runners. Keep all proof actions.
-          rules=upstream/rattle/bazel/proofs.bzl
-          grep -Fxq '_LARGE_THEOREM_THREADS = 4' "$rules"
-          sed -i 's/^_LARGE_THEOREM_THREADS = 4$/_LARGE_THEOREM_THREADS = 1/' "$rules"
           "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
           mkdir -p upstream/rattle/build
           mv tools/bin/rattle upstream/rattle/build/
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
           rm tools/checked.tar.gz
-      - *restore
-      - name: Prove and exercise Bazel targets
+      - &prove
+        name: Prove and exercise Bazel targets
         env:
           BAZEL_DISK_CACHE: ${{ runner.temp }}/proof-cache
         run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
+      - *pressure
+      - id: bundle
+        run: scripts/ci-model-cache pack "$BAZEL_SCOPE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prime-${{ github.run_attempt }}-${{ env.BAZEL_SCOPE }}
+          path: ${{ runner.temp }}/${{ env.BAZEL_SCOPE }}.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  prime-model-tests:
+    needs: compatibility
+    if: needs.compatibility.outputs.prime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      BAZEL_SCOPE: model-tests
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps: *prime
+
+  prime-model-linked:
+    needs: compatibility
+    if: needs.compatibility.outputs.prime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      BAZEL_SCOPE: model-linked
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps: *prime
+
+  packages:
+    needs: [prime-model, prime-model-tests, prime-model-linked]
+    if: ${{ !cancelled() }}
+    permissions: *seed-permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      BAZEL_SCOPE: packages
+    steps:
+      - *proof-memory
+      - *checkout
+      - *prepare
+      - *restore
+      - id: shards
+        name: Fetch this attempt's model proofs
+        if: needs.prime-model.outputs.digest != '' && needs.prime-model-tests.outputs.digest != '' && needs.prime-model-linked.outputs.digest != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prime-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify model proofs when no main seed was restored
+        if: steps.shards.outcome == 'success'
+        env:
+          MODEL: ${{ needs.prime-model.outputs.digest }}
+          TESTS: ${{ needs.prime-model-tests.outputs.digest }}
+          LINKED: ${{ needs.prime-model-linked.outputs.digest }}
+        run: |
+          if [[ ! -e "$RUNNER_TEMP/proof-cache" ]]; then
+            scripts/ci-model-cache restore "$MODEL" "$TESTS" "$LINKED" || echo "::warning::Model cache unavailable, building cold"
+          fi
+      - *prove
       - *pressure
       - *pack
       - *publish
@@ -205,4 +285,12 @@ jobs:
     timeout-minutes: 60
     env:
       BAZEL_SCOPE: consumers
-    steps: *bazel-steps
+    steps:
+      - *proof-memory
+      - *checkout
+      - *prepare
+      - *restore
+      - *prove
+      - *pressure
+      - *pack
+      - *publish

@@ -32,3 +32,38 @@ image, runner minutes, swap and failures. Require exact-head green CI and
 measured improvement before merge. Verify main publication, then measure
 ordinary PR restores and changed DB misses. Revert if paging or elapsed
 time regress. No cache sharing between external and package namespaces.
+
+## Stop single-worker trial and split the existing proof graph
+
+Run 51725090025 at df215c5 used 776.4 runner minutes over 150m27s.
+16/20 passed. Packages (159900716784) timed out with 15914 MiB peak
+swap, 116 MiB minimum available and zero OOM kills. Dispatch, isolation
+and lending timed out with 13437, 13369 and 13853 MiB swap. Consumers
+passed in 3501 s with 14348 MiB swap. Revert worker changes.
+
+| Package action, last progress seconds | release | single worker |
+|---|---:|---:|
+| model theorem | 859 | 2611 |
+| model tests, two distinct actions in observed order | 955, 1170 | 2906, 2501 |
+| model contracts | 127 | 264 |
+| model test contracts | 187 | 191 |
+
+These are lower bounds. Progress labels do not identify which test
+action is linked. The external report on issue 41 of about 25 GB for
+model tests is consistent with pressure but cannot isolate the cause.
+The 64 tests span schema (20), database (13), select (26) and library
+(5). Moving them would alter private access and harness contracts while
+leaving the regular theorem. Keep all intact. Instead expose the pinned
+rule's regular typing output, standalone test theorem and linked test
+theorem on three optional runners. Time each separately. Compare the
+slowest plus final gate against the old package span, counting all runner
+minutes, queue and transfer. A single large proof still sets a floor.
+
+Only accelerate main and internal PRs touching model or proof machinery.
+Use the same workflow run and attempt, explicit producer outputs and
+fresh private caches. No branch cache, fork import, verdict or test reuse.
+Verify producer digest before extraction. Reject cache conflicts. Always
+run the original full gate even on missing acceleration. Recheck Bazel
+action identity, actual disk hits, memory and original 20 results. Keep
+the separate consumer, rejection checks and all live tests. Revert the
+shards on regressions. Do not modify DB sources or bump timeouts.
