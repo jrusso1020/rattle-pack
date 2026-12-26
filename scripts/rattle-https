@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Pinned rattleup layout. Use the standard proof steps, adding the foreign image
+# required by Rattle's C ABI. No --unproved link or broad crate axiom.
+set -euo pipefail
+out=$(realpath -m "${1:?Usage: scripts/rattle-https OUTPUT}")
+cd "$(dirname "$0")/.."
+bridge=$PWD/crates/https_client/tls.c
+compiler=$(realpath "$(command -v rattle)")
+tools=$(dirname "$compiler")/../toolchain
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+stage=$work/local_tls
+scripts/stage "$stage" crates/https_client/examples/local_tls.rs http http_client https_client
+cd "$tools/root"
+stem=$work/app
+step() {
+    local file=$1 line args=()
+    shift
+    while IFS= read -r line; do
+        if [[ $line == @EXTRA@ ]]; then
+            for folder in proofs specs; do
+                flag=--antt
+                if [[ $folder == specs ]]; then flag=--spec; fi
+                while IFS= read -r path; do
+                    args+=("$flag" "${path#"$stage/$folder/"}=$path")
+                done < <(find "$stage/$folder" -name '*.antt' | LC_ALL=C sort)
+            done
+            continue
+        fi
+        line=${line//@NAME@/local_tls}
+        line=${line//@OUT@/$stem}
+        line=${line//@ROOT@/$stage/src/main.rs}
+        if (( ${#args[@]} )) && [[ ${args[-1]} == --threads ]]; then line=3; fi
+        args+=("$line")
+    done < "$tools/steps/$file.args"
+    "$compiler" "$file" "$@" "${args[@]:1}"
+}
+step bodies
+exports=()
+objects=()
+for crate in core os access global alloc heap std; do
+    lib=bazel-out/k8-fastbuild/bin/library/$crate/$crate
+    exports+=("$lib.rtg")
+    objects+=("$lib.rto")
+done
+"$compiler" object --crate-name local_tls --output "$stem.rto" "$stem.rtb" "${exports[@]}"
+"$compiler" imports --crate-name local_tls --output "$stem.o" "${objects[@]}" "$stem.rto"
+cc -std=c11 -Wall -Wextra -Werror -O2 "$stem.o" "$bridge" -lssl -lcrypto -o "$stem.image"
+step theorem
+step verdict --image "$stem.image" --foreign-stack 524288 --axiom 'local_tls::pack_https_client::bridge::*'
+cat "$stem.verdict.axioms"
+install -m 755 "$stem.verdict" "$out"
