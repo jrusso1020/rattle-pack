@@ -86,3 +86,8 @@ Before treating this as supported functionality: review the unsafe boundary and
 error policy, complete exact-head normal CI/live PostgreSQL regression, run the
 opt-in checks explicitly, and resolve native adapter verification independently.
 Default workspace/native CI alone does not verify this excluded experimental crate.
+
+The experimental Notes generic storage implementation lives under
+`examples/notes/src/sqlite_runtime/`, loaded only by the SQLite feature. The
+default/native Notes model and concrete PostgreSQL handlers retain their original
+implementation; native flat staging excludes this Rust-only subdirectory.

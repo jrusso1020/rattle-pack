@@ -1,9 +1,9 @@
 //! The application owns its record shape and which fields a caller can set.
-
+use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
     associations, model, BindValue, BuildError, CastValue, CustomField, Database, FieldCode,
-    GroupedRows, Id, Order, PageLimit, PlanError, Select, Text, Timestamp, TransactionError, Uuid,
-    WithChildren, WriteError, WriteOutcome, WriteSession,
+    GroupedRows, Id, Order, PageLimit, PlanError, Postgres, Select, Text, Timestamp,
+    TransactionError, Uuid, WithChildren, WriteError, WriteOutcome, WriteSession,
 };
 
 /// Every current and historical body must satisfy the same storage contract.
@@ -92,20 +92,17 @@ impl From<BuildError> for StorageError {
     }
 }
 
-impl<E> From<WriteError<E>> for StorageError {
-    fn from(_: WriteError<E>) -> Self {
+impl From<WriteError<Error>> for StorageError {
+    fn from(_: WriteError<Error>) -> Self {
         Self::Failure
     }
 }
 
-fn write_note<D: Database>(
-    db: &D,
+fn write_note(
+    db: &Postgres<'_>,
     name: &'static str,
-    write: impl FnOnce(&mut D::Tx) -> Result<Note, StorageError>,
-) -> Result<Note, StorageError>
-where
-    D::Tx: WriteSession,
-{
+    write: impl FnOnce(&mut PgTransaction) -> Result<Note, StorageError>,
+) -> Result<Note, StorageError> {
     db.plan(name, write)
         .tap("append_revision", |tx, note| note.record(tx))
         .run()
@@ -118,7 +115,7 @@ where
 }
 
 impl Note {
-    fn record<S: WriteSession>(&self, tx: &mut S) -> Result<(), StorageError> {
+    fn record(&self, tx: &mut PgTransaction) -> Result<(), StorageError> {
         let identity = Revision::identity()?;
         let insert = Self::revisions()?
             .insert_with_key(self, &identity, self.version)?
@@ -130,10 +127,7 @@ impl Note {
         Ok(())
     }
 
-    pub fn create<D: Database>(db: &D, change: NewNote) -> Result<Self, StorageError>
-    where
-        D::Tx: WriteSession,
-    {
+    pub fn create(db: &Postgres<'_>, change: NewNote) -> Result<Self, StorageError> {
         write_note(db, "create_note", |tx| {
             let insert = Self::insert()?.set(Self::body()?, &change.0)?;
             let note = tx.insert(insert)?.ok_or(StorageError::Failure)?;
@@ -144,15 +138,12 @@ impl Note {
         })
     }
 
-    pub fn revise<D: Database>(
-        db: &D,
+    pub fn revise(
+        db: &Postgres<'_>,
         id: Id,
         expected: Id,
         change: NewNote,
-    ) -> Result<Self, StorageError>
-    where
-        D::Tx: WriteSession,
-    {
+    ) -> Result<Self, StorageError> {
         write_note(db, "revise_note", |tx| {
             let update = Self::identity()?
                 .update(id)?
@@ -177,12 +168,12 @@ impl Note {
         Self::identity()?.select(id)
     }
 
-    pub fn identifier(db: &impl Database, id: Id) -> Result<Option<Uuid>, StorageError> {
+    pub fn identifier(db: &Postgres<'_>, id: Id) -> Result<Option<Uuid>, StorageError> {
         db.pluck_one(Self::by_id(id)?, Self::public_id()?)
             .map_err(|_| StorageError::Failure)
     }
 
-    pub fn by_public_id(db: &impl Database, key: Uuid) -> Result<Option<NoteBody>, StorageError> {
+    pub fn by_public_id(db: &Postgres<'_>, key: Uuid) -> Result<Option<NoteBody>, StorageError> {
         let query = Self::public_key()?.select(key)?;
         let row = db
             .pluck_one(query, (Self::public_id()?, Self::body()?))
@@ -194,12 +185,12 @@ impl Note {
         }
     }
 
-    pub fn creation_time(db: &impl Database, id: Id) -> Result<Option<Timestamp>, StorageError> {
+    pub fn creation_time(db: &Postgres<'_>, id: Id) -> Result<Option<Timestamp>, StorageError> {
         db.pluck_one(Self::by_id(id)?, Self::created_at()?)
             .map_err(|_| StorageError::Failure)
     }
 
-    pub fn read_body(db: &impl Database, id: Id) -> Result<Option<NoteBody>, StorageError> {
+    pub fn read_body(db: &Postgres<'_>, id: Id) -> Result<Option<NoteBody>, StorageError> {
         let row = db
             .pluck_one(Self::by_id(id)?, (Self::id()?, Self::body()?))
             .map_err(|_| StorageError::Failure)?;
@@ -211,7 +202,7 @@ impl Note {
     }
 
     pub fn recent_revisions(
-        db: &impl Database,
+        db: &Postgres<'_>,
         after: Option<Id>,
         resume: Option<(Id, Id)>,
     ) -> Result<Vec<WithChildren<Id, Id>>, StorageError> {
@@ -231,7 +222,7 @@ impl Note {
     }
 
     pub fn revision_summary(
-        db: &impl Database,
+        db: &Postgres<'_>,
         after: Option<Id>,
     ) -> Result<GroupedRows<Id, (u64, Option<Id>)>, StorageError> {
         let groups = Self::select(PageLimit::new(10).unwrap())?
@@ -246,7 +237,7 @@ impl Note {
     }
 
     pub fn history_ids(
-        db: &impl Database,
+        db: &Postgres<'_>,
         history: History,
         after: Option<Id>,
     ) -> Result<Vec<Id>, StorageError> {
@@ -266,7 +257,7 @@ impl Note {
 
     /// The two version predicates each select at most one revision per note.
     pub fn compare(
-        db: &impl Database,
+        db: &Postgres<'_>,
         id: Id,
         from: Id,
         to: Id,
@@ -293,7 +284,7 @@ impl Note {
         Ok(Some([body(old, from)?, body(new, to)?]))
     }
 
-    pub fn history(db: &impl Database, id: Id) -> Result<Option<Vec<Revision>>, StorageError> {
+    pub fn history(db: &Postgres<'_>, id: Id) -> Result<Option<Vec<Revision>>, StorageError> {
         let mut note = Self::by_id(id)?;
         note.with_limit(PageLimit::new(10).unwrap());
         let mut query = note.left_join(Self::revisions()?)?;
