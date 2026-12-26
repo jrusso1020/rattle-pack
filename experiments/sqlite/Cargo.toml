@@ -1,0 +1,12 @@
+[package]
+name = "pack_sqlite"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Experimental Linux SQLite runtime adapter for pack_db"
+[dependencies]
+pack_db = { path = "../../crates/db" }
+pack_model = { path = "../../crates/db/model" }
+
+[workspace]

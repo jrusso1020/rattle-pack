@@ -1,4 +1,5 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library", "rattle_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 rattle_library(
     name = "pack_http_server",
@@ -25,4 +26,36 @@ rattle_binary(
     srcs = ["examples/server_concurrent.rs"],
     crate_edition = "2021",
     deps = [":pack_http_server", "//crates/http:pack_http", "@rattle//library/std"],
+)
+
+cc_library(
+    name = "session_crypto",
+    srcs = ["session_crypto.c"],
+    copts = ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+    linkopts = ["-lcrypto"],
+    tags = ["manual"],
+)
+
+rattle_library(
+    name = "pack_http_server.sessions",
+    cc_deps = [":session_crypto"],
+    crate_edition = "2021",
+    crate_features = ["openssl-sessions"],
+    tags = ["manual"],
+    deps = ["//crates/http:pack_http", "@rattle//library/std"],
+)
+
+rattle_binary(
+    name = "sessions",
+    root = "examples/sessions.rs",
+    srcs = ["examples/sessions.rs"],
+    axioms = [
+        "pack_http_server::auth::sessions::crypto::pack_session_" + symbol
+        for symbol in ["random", "digest", "equal"]
+    ],
+    cc_deps = [],
+    crate_edition = "2021",
+    foreign_stack = 524288,
+    tags = ["manual"],
+    deps = [":pack_http_server.sessions", "//crates/http:pack_http", "@rattle//library/std"],
 )

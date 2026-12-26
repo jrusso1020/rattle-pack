@@ -2,6 +2,8 @@
 mod migrations;
 mod model;
 mod schema;
+#[cfg(feature = "sqlite")]
+mod sqlite_runtime;
 
 use model::{History, NewNote, Note, StorageError};
 use pack_db::{Id, Postgres, Uuid};
@@ -300,6 +302,10 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
+    #[cfg(feature = "sqlite")]
+    if std::env::args().nth(1).as_deref() == Some("--sqlite") {
+        return sqlite_runtime::run();
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         return schema::run(&args);

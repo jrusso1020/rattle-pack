@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case $# in
+  0)
+    cargo build --locked --offline --manifest-path crates/https_client/Cargo.toml --example local_tls
+    binary=${CARGO_TARGET_DIR:-crates/https_client/target}/debug/examples/local_tls ;;
+  1) binary=$1 ;;
+  *) echo 'Usage: scripts/https-client [executable]' >&2; exit 2 ;;
+esac
+python3 scripts/test-https-client.py "$binary"
