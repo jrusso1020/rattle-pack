@@ -260,7 +260,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: prime-${{ github.run_attempt }}-*
+          pattern: prime-${{ github.run_attempt }}-model*
           path: ${{ runner.temp }}/shards
           merge-multiple: true
           digest-mismatch: error
@@ -279,7 +279,33 @@ jobs:
       - *pack
       - *publish
 
+  prime-consumer-model:
+    needs: compatibility
+    if: needs.compatibility.outputs.prime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      BAZEL_SCOPE: consumer-model
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps: *prime
+
+  prime-consumer-model-tests:
+    needs: compatibility
+    if: needs.compatibility.outputs.prime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      BAZEL_SCOPE: consumer-model-tests
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+    steps: *prime
+
   consumers:
+    needs: [prime-consumer-model, prime-consumer-model-tests]
+    if: ${{ !cancelled() }}
     permissions: *seed-permissions
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -290,6 +316,25 @@ jobs:
       - *checkout
       - *prepare
       - *restore
+      - id: external
+        name: Fetch this attempt's external model proofs
+        if: needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prime-${{ github.run_attempt }}-consumer-model*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify external proofs when no main seed was restored
+        if: steps.external.outcome == 'success'
+        env:
+          MODEL: ${{ needs.prime-consumer-model.outputs.digest }}
+          TESTS: ${{ needs.prime-consumer-model-tests.outputs.digest }}
+        run: |
+          if [[ ! -e "$RUNNER_TEMP/proof-cache" ]]; then
+            scripts/ci-model-cache restore "$MODEL" "$TESTS" || echo "::warning::External proofs unavailable, building cold"
+          fi
       - *prove
       - *pressure
       - *pack
