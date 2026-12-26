@@ -48,6 +48,7 @@ dependencies = [
 name = "pack-stock-service"
 version = "0.6.0"
 dependencies = [
+ "pack_config",
  "pack_db",
  "pack_http",
  "pack_http_server",
