@@ -58,6 +58,9 @@ if [[ $# == 1 && $mode == "$1" ]]; then
   mkdir "$tmp/src/scripts" "$tmp/src/crates"
   cp scripts/stage "$tmp/src/scripts/"
   cp -R crates/db "$tmp/src/crates/"
+elif [[ $mode == dispatch ]]; then
+  source scripts/dispatch-inputs
+  tar -cf - "${dispatch_inputs[@]}" | tar -C "$tmp/src" -xf -
 else
   cp -R scripts crates examples contracts "$tmp/src/"
 fi
@@ -149,5 +152,9 @@ if [[ $mode == dispatch || $mode == console || $mode == all || $mode == ci || $m
     scripts/dispatch "$tmp/dispatch" console
   else
     scripts/dispatch "$tmp/dispatch"
+    if [[ $mode == dispatch && -n ${DB_CLIENT_OUTPUT:-} ]]; then
+      mkdir "$DB_CLIENT_OUTPUT"
+      cp "$tmp/dispatch" "$DB_CLIENT_OUTPUT/dispatch"
+    fi
   fi
 fi

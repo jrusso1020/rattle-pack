@@ -7,46 +7,109 @@ cache=${RUNNER_TEMP:?}/proof-cache
 scope=${DB_EXAMPLE:-${BAZEL_SCOPE:-}}
 inputs() {
   echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_ARCH:?}"
-  sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle
+  sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle || return 1
   case "$scope" in
     packages|consumers)
-      sha256sum scripts/bazel-check MODULE.bazel examples/http-server/consumer.MODULE.bazel ;;
+      sha256sum scripts/bazel-check MODULE.bazel examples/http-server/consumer.MODULE.bazel || return 1
+      # A seed built before a model change would suppress all five cold
+      # prebuilds without supplying their expensive actions. Other inputs
+      # are checked individually by Bazel even on a matching seed.
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - \
+        crates/db/model/{BUILD.bazel,src,specs,proofs} ;;
+    dispatch)
+      source scripts/dispatch-inputs || return 1
+      sha256sum scripts/showcase scripts/dispatch-inputs || return 1
+      [[ -z $(find "${dispatch_inputs[@]}" ! -type d ! -type f -print -quit) ]] || exit 2
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "${dispatch_inputs[@]}" ;;
     *)
       # Hash exactly the read-only source mount used for a single SQL example.
       [[ $scope =~ ^[a-z]+$ && -f crates/db/examples/$scope.rs ]] || exit 2
       [[ -z $(find scripts/stage crates/db ! -type d ! -type f -print -quit) ]] || exit 2
-      sha256sum scripts/showcase
+      sha256sum scripts/showcase || return 1
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - scripts/stage crates/db ;;
   esac
 }
 key=$(inputs | sha256sum | cut -d' ' -f1)
 name="$scope-$key.tar.zst"
+payload="$RUNNER_TEMP/bazel-seed.tar.zst"
+if [[ -n ${BAZEL_SCOPE:-} ]]; then name="$scope-$key.sha256"; fi
+
+# An Actions cache key, even an exact match, is not a trust boundary.
+# Authenticate the expected payload digest through the successful main run.
+lookup() {
+  local api="repos/${GITHUB_REPOSITORY:?}/actions" runs run metadata id digest
+  runs=$(gh api "$api/workflows/check.yml/runs?event=push&branch=main&status=success&per_page=5" |
+    jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] |
+      select(.head_repository.full_name == $repo and .head_branch == "main" and
+             .event == "push" and .conclusion == "success") | .id')
+  for run in $runs; do
+    [[ $run =~ ^[0-9]+$ ]] || exit 1
+    metadata=$(gh api "$api/runs/$run/artifacts?name=$name" |
+      jq -r --arg name "$name" '.artifacts[] |
+        select(.name == $name and .expired == false) | [.id, .digest] | @tsv')
+    [[ -n $metadata ]] || continue
+    [[ $metadata != *$'\n'* ]] || exit 1
+    read -r id digest <<< "$metadata"
+    [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+    gh api "$api/artifacts/$id/zip" > "$tmp/archive"
+    echo "${digest#sha256:}  $tmp/archive" | sha256sum -c -
+    echo "Verified $scope from main run $run"
+    return
+  done
+  echo "No unexpired matching $scope seed in the last five successful main runs"
+  exit 1
+}
+
+install_seed() {
+  mkdir "$tmp/cache"
+  zstd -dc "$1" | tar -C "$tmp/cache" -xf -
+  mv "$tmp/cache" "$cache"
+  echo "Restored $scope seed ($(wc -c < "$1") bytes)"
+}
+
+tmp=$(mktemp -d "$RUNNER_TEMP/seed.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
 case "$1" in
   pack)
     [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]] || exit 2
-    tar -C "$cache" -cf - . | zstd -T2 -3 -o "$RUNNER_TEMP/$name"
-    echo "path=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
+    path="$RUNNER_TEMP/$name"
+    if [[ -n ${BAZEL_SCOPE:-} ]]; then
+      tar -C "$cache" -cf - . | zstd -T2 -3 -f -o "$payload"
+      # Leave room for two generations of packages and consumers under 10 GB.
+      case "$scope" in
+        packages) limit=2900000000 ;;
+        consumers) limit=1900000000 ;;
+        *) exit 2 ;;
+      esac
+      bytes=$(wc -c < "$payload")
+      echo "$scope payload $bytes bytes"
+      (( bytes <= limit )) || exit 1
+      sha256sum "$payload" | cut -d' ' -f1 > "$path"
+      echo "digest=$(cat "$path")" >> "$GITHUB_OUTPUT"
+    else
+      tar -C "$cache" -cf - . | zstd -T2 -3 -o "$path"
+    fi
+    echo "path=$path" >> "$GITHUB_OUTPUT"
     ;;
-  restore)
-    [[ $GITHUB_EVENT_NAME != push && ! -e $cache ]] || exit 2
-    api="repos/${GITHUB_REPOSITORY:?}/actions"
-    run=$(gh api "$api/workflows/check.yml/runs?event=push&branch=main&status=success&per_page=1" |
-      jq -er --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[0] |
-        select(.head_repository.full_name == $repo and .head_branch == "main" and
-               .event == "push" and .conclusion == "success") | .id')
-    metadata=$(gh api "$api/runs/$run/artifacts?name=$name" |
-      jq -er --arg name "$name" '.artifacts[] |
-        select(.name == $name and .expired == false) | [.id, .digest] | @tsv')
-    read -r id digest <<< "$metadata"
-    [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
-    tmp=$(mktemp -d "$RUNNER_TEMP/seed.XXXXXXXX")
-    trap 'rm -rf -- "$tmp"' EXIT
-    gh api "$api/artifacts/$id/zip" > "$tmp/archive"
-    echo "${digest#sha256:}  $tmp/archive" | sha256sum -c -
-    mkdir "$tmp/cache"
-    zstd -dc "$tmp/archive" | tar -C "$tmp/cache" -xf -
-    mv "$tmp/cache" "$cache"
-    echo "Restored $scope from main run $run"
+  restore|probe)
+    [[ ! -e $cache ]] || exit 2
+    lookup
+    if [[ -n ${BAZEL_SCOPE:-} ]]; then
+      digest=$(cat "$tmp/archive")
+      [[ $digest =~ ^[0-9a-f]{64}$ ]] || exit 1
+      if [[ $1 == probe ]]; then
+        echo "$scope=$digest" >> "$GITHUB_OUTPUT"
+      else
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      fi
+    else
+      install_seed "$tmp/archive"
+    fi
+    ;;
+  import)
+    [[ -n ${BAZEL_SCOPE:-} && ! -e $cache && $2 =~ ^[0-9a-f]{64}$ ]] || exit 2
+    echo "$2  $payload" | sha256sum -c -
+    install_seed "$payload"
     ;;
   *) exit 2 ;;
 esac
