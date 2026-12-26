@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Exercise the actual pack and atomic import with shared and disjoint blobs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export RUNNER_TEMP=$tmp GITHUB_OUTPUT=$tmp/output
+export GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1 GITHUB_SHA=abc ImageOS=ubuntu24 ImageVersion=1 RUNNER_ARCH=X64
+mkdir "$tmp/shards"
+pack() {
+  mkdir -p "$tmp/proof-cache"/{ac,cas}
+  echo same >"$tmp/proof-cache/cas/shared"
+  echo "$1" >"$tmp/proof-cache/ac/$1"
+  if [[ $# == 2 ]]; then echo changed >"$tmp/proof-cache/cas/shared"; fi
+  scripts/ci-model-cache pack "$1"
+  mv "$tmp/$1.tar.zst" "$tmp/shards/"
+  rm -r "$tmp/proof-cache"
+  tail -1 "$GITHUB_OUTPUT" | cut -d= -f2
+}
+reject() {
+  if scripts/ci-model-cache restore "$@"; then exit 1; fi
+  [[ ! -e $tmp/proof-cache ]]
+}
+model=$(pack model)
+tests=$(pack model-tests)
+linked=$(pack model-linked)
+reject "${model/42-1-/42-2-}" "$tests" "$linked"
+reject "$model" "$tests" "$tests"
+scripts/ci-model-cache restore "$model" "$tests" "$linked"
+for name in model model-tests model-linked; do
+  [[ $(cat "$tmp/proof-cache/ac/$name") == "$name" ]]
+done
+[[ $(cat "$tmp/proof-cache/cas/shared") == same ]]
+rm -r "$tmp/proof-cache"
+conflict=$(pack model-linked conflict)
+reject "$model" "$tests" "$conflict"
