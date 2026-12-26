@@ -7,7 +7,7 @@ context="${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_SHA:?}-${ImageOS:?}
 case "$1" in
   pack)
     tar -C proof-cache -cf - . | zstd -T2 -3 -o "$2.tar.zst"
-    echo "digest=$context:$(sha256sum "$2.tar.zst" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    echo "digest=$context:$2:$(sha256sum "$2.tar.zst" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
     ;;
   restore)
     [[ ! -e proof-cache ]] || exit 1
@@ -15,9 +15,15 @@ case "$1" in
     trap 'rm -rf -- "$tmp"' EXIT
     mkdir "$tmp/cache"
     shift
-    for name in model model-tests model-linked; do
-      [[ $1 == "$context:"* ]] || exit 1
-      digest=${1#*:}
+    case "${BAZEL_SCOPE:-packages}" in
+      packages) names=(model model-tests model-linked) ;;
+      consumers) names=(consumer-model consumer-model-tests) ;;
+      *) exit 2 ;;
+    esac
+    [[ $# == ${#names[@]} ]] || exit 2
+    for name in "${names[@]}"; do
+      [[ $1 == "$context:$name:"* ]] || exit 1
+      digest=${1##*:}
       shift
       [[ $digest =~ ^[0-9a-f]{64}$ ]] || exit 1
       archive="shards/$name.tar.zst"
