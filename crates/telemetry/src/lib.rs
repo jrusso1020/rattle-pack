@@ -1,5 +1,7 @@
 //! Bounded cumulative metrics. Registries belong to their callers.
+mod trace;
 use std::fmt::Write;
+pub use trace::Context;
 
 /// Static application metadata only. Map selected patterns through a fixed allowlist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

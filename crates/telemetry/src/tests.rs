@@ -28,9 +28,39 @@ fn elapsed_boundaries_and_label_safety() {
     assert!(r.http(Http::new(b"GET", "/notes/:id", 200), 0, 0));
     let text = r.prometheus();
     assert!(!text.contains("SECRET"));
-    assert_eq!(text.matches("# TYPE pack_duration_http_server_duration").count(), 1);
+    assert_eq!(
+        text.matches("# TYPE pack_duration_http_server_duration")
+            .count(),
+        1
+    );
     assert!(text.contains("method=\"OTHER\",route=\"unmatched\",status=\"5xx\",le=\"100\"} 1\n"));
     assert!(text.contains("le=\"+Inf\"} 2\n"));
     assert!(text.contains("status=\"5xx\"} 10000101\n"));
     assert!(text.contains("pack_duration_db_microseconds_bucket{le=\"100\"} 0\n"));
+}
+
+#[test]
+fn propagate_only_valid_single_parent_and_replace_span_id() {
+    let raw = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03";
+    let ctx = Context::extract(&[raw]).unwrap();
+    assert_eq!(
+        ctx.child([0xab; 8]).unwrap().inject(),
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-abababababababab-01"
+    );
+    assert!(Context::extract(&[raw, raw]).is_none());
+    assert!(Context::extract(&[&raw[..54]]).is_none());
+    for (i, b) in [(0, b'f'), (4, b'A'), (35, b'0'), (54, b'g')] {
+        let mut invalid = *raw;
+        invalid[i] = b;
+        assert!(Context::extract(&[&invalid]).is_none());
+    }
+    assert!(
+        Context::extract(&[b"00-00000000000000000000000000000000-00f067aa0ba902b7-01"]).is_none()
+    );
+    assert!(
+        Context::extract(&[b"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"]).is_none()
+    );
+    let root = Context::root([1; 16], [2; 8], false).unwrap();
+    assert!(root.child([2; 8]).is_none());
+    assert!(!root.child([3; 8]).unwrap().sampled());
 }
