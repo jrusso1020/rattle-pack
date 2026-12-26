@@ -19,21 +19,11 @@ jobs:
   compatibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      prime: ${{ steps.scope.outputs.prime }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - id: scope
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-        run: |
-          # Selection only affects speculative work. Always run the full gate.
-          if [[ $GITHUB_EVENT_NAME == push ]] || ! git diff --quiet HEAD^ HEAD -- crates/db/model ci scripts/bazel-check scripts/fetch-rattle .github/workflows/check.yml MODULE.bazel; then
-            echo 'prime=true' >> "$GITHUB_OUTPUT"
-          fi
       - run: scripts/check
       - run: scripts/test-ci-seed
       - run: scripts/test-ci-model-cache
@@ -96,11 +86,11 @@ jobs:
       - *checkout
       - &restore
         name: Restore verified outputs from a successful main push
-        if: github.event_name != 'push' && env.DB_EXAMPLE != 'dispatch'
+        id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The packages archive alone is about 2 GB compressed.
+          # Bazel downloads a small receipt. SQL jobs restore a single binary.
           timeout 300 scripts/ci-seed restore || {
             if [[ $? == 124 ]]; then
               echo "::warning::Cache restore timed out after five minutes, building cold"
@@ -111,17 +101,20 @@ jobs:
       - name: Exercise the proved consumer against fresh PostgreSQL
         run: |
           dir="$RUNNER_TEMP/proof-cache"
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            DB_CLIENT_OUTPUT="$dir" scripts/showcase "$DB_EXAMPLE"
-          elif [[ $DB_EXAMPLE != dispatch && -x "$dir/$DB_EXAMPLE" && -s "$dir/$DB_EXAMPLE" ]]; then
-            "scripts/test-$DB_EXAMPLE" "$dir/$DB_EXAMPLE"
+          if [[ -x "$dir/$DB_EXAMPLE" && -s "$dir/$DB_EXAMPLE" ]]; then
+            if [[ $DB_EXAMPLE == dispatch ]]; then
+              scripts/dispatch "$dir/dispatch"
+            else
+              "scripts/test-$DB_EXAMPLE" "$dir/$DB_EXAMPLE"
+            fi
           else
+            if [[ $GITHUB_EVENT_NAME == push ]]; then export DB_CLIENT_OUTPUT="$dir"; fi
             scripts/showcase "$DB_EXAMPLE"
           fi
       - *pressure
       - &pack
         name: Pack verified outputs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DB_EXAMPLE != 'dispatch'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: seed
         continue-on-error: true
         run: scripts/ci-seed pack
@@ -132,7 +125,7 @@ jobs:
         with:
           path: ${{ steps.seed.outputs.path }}
           archive: false
-          retention-days: 1
+          retention-days: 7
 
   notes-build:
     runs-on: ubuntu-24.04
@@ -173,9 +166,46 @@ jobs:
           chmod +x "$dir"/{notes,parameter,transaction}
           PACK_TRANSACTION_EXAMPLE="$dir/transaction" scripts/notes "$dir/notes" "$dir/parameter"
 
+  proof-seeds:
+    # A single read-only probe can avoid five speculative builds. Only
+    # the final jobs install archives, after checking the bytes again.
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions: *seed-permissions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      packages: ${{ steps.packages.outputs.cache-hit }}
+      consumers: ${{ steps.consumers.outputs.cache-hit }}
+    steps:
+      - *checkout
+      - id: receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for scope in packages consumers; do
+            BAZEL_SCOPE="$scope" timeout 45 scripts/ci-seed probe || echo "Cold $scope"
+          done
+      - id: packages
+        if: steps.receipts.outputs.packages != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: ${{ runner.temp }}/bazel-seed.tar.zst
+          key: rattle-v1-packages-${{ steps.receipts.outputs.packages }}
+      - id: consumers
+        if: steps.receipts.outputs.consumers != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: ${{ runner.temp }}/bazel-seed.tar.zst
+          key: rattle-v1-consumers-${{ steps.receipts.outputs.consumers }}
+
   prime-model:
-    needs: compatibility
-    if: needs.compatibility.outputs.prime == 'true'
+    needs: proof-seeds
+    if: needs.proof-seeds.result == 'success' && needs.proof-seeds.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: true
@@ -205,7 +235,21 @@ jobs:
         name: Prove and exercise Bazel targets
         env:
           BAZEL_DISK_CACHE: ${{ runner.temp }}/proof-cache
-        run: RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE"
+        shell: bash
+        run: |
+          set -eo pipefail
+          mode=cold
+          if [[ -d $BAZEL_DISK_CACHE ]]; then
+            mode=prebuilt
+            if [[ -f $RUNNER_TEMP/verified-seed ]]; then mode=seed; fi
+          fi
+          start=$SECONDS
+          RATTLE="$RUNNER_TEMP/upstream/rattle" BAZEL="$RUNNER_TEMP/bazel" CHECKED=take scripts/bazel-check "$BAZEL_SCOPE" 2>&1 | tee "$RUNNER_TEMP/bazel.log"
+          hits=$(awk '/^INFO: .* processes:/ {for (i=2;i<=NF;i++) if ($i=="disk" && $(i+1)=="cache") n+=$(i-1)} END {print n+0}' "$RUNNER_TEMP/bazel.log")
+          echo "$BAZEL_SCOPE ($mode) took $((SECONDS-start)) seconds with $hits disk hits." >> "$GITHUB_STEP_SUMMARY"
+          if [[ $mode != cold && $hits == 0 ]]; then
+            echo "::warning::No Bazel disk hits after installing $mode outputs"
+          fi
       - *pressure
       - id: bundle
         run: scripts/ci-model-cache pack "$BAZEL_SCOPE"
@@ -218,8 +262,8 @@ jobs:
           if-no-files-found: error
 
   prime-model-tests:
-    needs: compatibility
-    if: needs.compatibility.outputs.prime == 'true'
+    needs: proof-seeds
+    if: needs.proof-seeds.result == 'success' && needs.proof-seeds.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: true
@@ -230,8 +274,8 @@ jobs:
     steps: *prime
 
   prime-model-linked:
-    needs: compatibility
-    if: needs.compatibility.outputs.prime == 'true'
+    needs: proof-seeds
+    if: needs.proof-seeds.result == 'success' && needs.proof-seeds.outputs.packages != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: true
@@ -254,9 +298,29 @@ jobs:
       - *checkout
       - *prepare
       - *restore
+      - &download
+        name: Restore exact Bazel archive
+        id: download
+        if: steps.lookup.outputs.digest != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-seed.tar.zst
+          key: rattle-v1-${{ env.BAZEL_SCOPE }}-${{ steps.lookup.outputs.digest }}
+      - &import
+        name: Verify before installing Bazel cache
+        id: import
+        if: steps.download.outputs.cache-hit == 'true'
+        continue-on-error: true
+        env:
+          EXPECTED: ${{ steps.lookup.outputs.digest }}
+        run: |
+          scripts/ci-seed import "$EXPECTED"
+          touch "$RUNNER_TEMP/verified-seed"
       - id: shards
         name: Fetch this attempt's model proofs
-        if: needs.prime-model.outputs.digest != '' && needs.prime-model-tests.outputs.digest != '' && needs.prime-model-linked.outputs.digest != ''
+        if: steps.import.outcome != 'success' && needs.prime-model.outputs.digest != '' && needs.prime-model-tests.outputs.digest != '' && needs.prime-model-linked.outputs.digest != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -277,11 +341,19 @@ jobs:
       - *prove
       - *pressure
       - *pack
+      - &save
+        name: Save main proof archive
+        if: steps.seed.outputs.digest != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-seed.tar.zst
+          key: rattle-v1-${{ env.BAZEL_SCOPE }}-${{ steps.seed.outputs.digest }}
       - *publish
 
   prime-consumer-model:
-    needs: compatibility
-    if: needs.compatibility.outputs.prime == 'true'
+    needs: proof-seeds
+    if: needs.proof-seeds.result == 'success' && needs.proof-seeds.outputs.consumers != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: true
@@ -292,8 +364,8 @@ jobs:
     steps: *prime
 
   prime-consumer-model-tests:
-    needs: compatibility
-    if: needs.compatibility.outputs.prime == 'true'
+    needs: proof-seeds
+    if: needs.proof-seeds.result == 'success' && needs.proof-seeds.outputs.consumers != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: true
@@ -316,9 +388,11 @@ jobs:
       - *checkout
       - *prepare
       - *restore
+      - *download
+      - *import
       - id: external
         name: Fetch this attempt's external model proofs
-        if: needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != ''
+        if: steps.import.outcome != 'success' && needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -338,4 +412,5 @@ jobs:
       - *prove
       - *pressure
       - *pack
+      - *save
       - *publish

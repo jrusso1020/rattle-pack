@@ -1,0 +1,6 @@
+# Both the isolated Dispatch build and the cache key use this input set.
+# A new dependency must be added here before a cold build can read it.
+dispatch_inputs=(
+  scripts/rattle scripts/stage examples/dispatch/src
+  crates/frame crates/log crates/http crates/http_server crates/db
+)
