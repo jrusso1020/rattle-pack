@@ -59,6 +59,10 @@ name = "pack_check"
 version = "0.6.0"
 
 [[package]]
+name = "pack_config"
+version = "0.6.0"
+
+[[package]]
 name = "pack_db"
 version = "0.6.0"
 dependencies = [
