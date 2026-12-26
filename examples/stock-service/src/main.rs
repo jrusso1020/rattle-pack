@@ -1,5 +1,6 @@
 //! Disposable loopback stock reservations. No database socket is shared by workers.
 mod store;
+use pack_config::{Config, Error as ConfigError, Key};
 use pack_db::{embed, EmbedValue, Jsonb, TransactionError};
 use pack_http::{Request, Status};
 use pack_http_server::{
@@ -186,16 +187,37 @@ fn routes() -> impl Handler<Worker, ()> + Send {
     assert!(routes.route(b"POST", b"/stop", HandlerFn(stop)));
     Chain::new(MiddlewareFn(audit), routes)
 }
+struct Settings {
+    http_port: u16,
+    db_port: u16,
+}
+
+impl Settings {
+    fn load() -> Result<Self, ConfigError> {
+        let file = std::env::var_os("STOCK_CONFIG_FILE").map(std::path::PathBuf::from);
+        let mut config = Config::load(
+            &[Key::Public("STOCK_HTTP_PORT"), Key::Public("STOCK_DB_PORT")],
+            file.as_deref(),
+        )?;
+        if let Some(port) = std::env::args_os().nth(1) {
+            config.set(
+                "STOCK_HTTP_PORT",
+                port.into_string()
+                    .map_err(|_| ConfigError::Encoding("STOCK_HTTP_PORT"))?,
+            )?;
+        }
+        Ok(Self {
+            http_port: config.value("STOCK_HTTP_PORT", Some(0))?,
+            db_port: config.bounded("STOCK_DB_PORT", Some(5432), 1, u16::MAX)?,
+        })
+    }
+}
+
 fn main() {
-    let port = std::env::args()
-        .nth(1)
-        .map(|s| s.parse::<u16>().expect("HTTP port must fit u16"))
-        .unwrap_or(0);
-    let pg = std::env::var("STOCK_DB_PORT")
-        .unwrap_or_else(|_| "5432".to_owned())
-        .parse::<u16>()
-        .expect("STOCK_DB_PORT must fit u16");
-    assert!(pg != 0, "STOCK_DB_PORT must be positive");
+    let settings = Settings::load().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
     let stop = Shutdown::new();
     let shared = Arc::new(Shared {
         ids: AtomicUsize::new(0),
@@ -210,14 +232,14 @@ fn main() {
             routes(),
             Worker {
                 index,
-                store: Store::new(pg, shared.clone()),
+                store: Store::new(settings.db_port, shared.clone()),
                 shared: shared.clone(),
                 stop: stop.clone(),
                 outcome: "idle",
             },
         ));
     }
-    let server = LoopbackServer::bind(port).unwrap();
+    let server = LoopbackServer::bind(settings.http_port).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
     let limits = ServerLimits {
         connection: ConnectionLimits {
