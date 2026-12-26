@@ -2,7 +2,8 @@
 use pack_http::{Request, Status};
 use pack_http_server::multipart::{parse, Limits};
 use pack_http_server::{
-    Dispatcher, HandlerFn, LoopbackServer, Param, Response, ServerLimits, Shutdown,
+    ConnectionLimits, Dispatcher, HandlerFn, LoopbackServer, Param, Response, ServerLimits,
+    Shutdown,
 };
 use std::time::Duration;
 
@@ -42,9 +43,14 @@ fn routes() -> Dispatcher<HandlerFn<(), ()>> {
 }
 
 fn main() {
-    let mut limits = ServerLimits::default();
-    limits.connection.max_body = 2048;
-    limits.max_connections = 1;
+    let limits = ServerLimits {
+        connection: ConnectionLimits {
+            max_body: 2048,
+            ..ConnectionLimits::default()
+        },
+        max_connections: 1,
+        ..ServerLimits::default()
+    };
     let server = LoopbackServer::bind(0).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
     server

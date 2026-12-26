@@ -74,8 +74,10 @@ fn main() {
         println!("{}", document);
         return;
     }
-    let mut limits = ServerLimits::default();
-    limits.max_connections = 1;
+    let limits = ServerLimits {
+        max_connections: 1,
+        ..ServerLimits::default()
+    };
     let server = LoopbackServer::bind(0).unwrap();
     println!("Ready {}", server.local_addr().unwrap());
     server
