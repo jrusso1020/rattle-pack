@@ -1,0 +1,94 @@
+name: SQLite native conditional proof draft
+# UNVERIFIED branch-only experiment. Never register on main to run this attempt.
+on:
+  push:
+    branches: [sqlite/native-proof-attempt-1]
+permissions:
+  contents: read
+concurrency:
+  group: sqlite-native-conditional-proof-draft
+  cancel-in-progress: false
+jobs:
+  measured-proof:
+    # Only initial branch creation; subsequent pushes and reruns do not retry proof.
+    if: github.repository == 'jrusso1020/rattle-pack' && github.actor == github.repository_owner && github.event.created == true && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify immutable lifecycle and proof inputs
+        env:
+          EXPECTED: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git diff --exit-code 1ad1c813bc8113add39f15af3835503f280fe401 -- . \
+            ':(exclude).github/workflows/sqlite-native-proof-draft.yml' \
+            ':(exclude)experiments/sqlite/native/adapter'
+          python3 experiments/sqlite/native/adapter/verify_inputs.py
+          mkdir -p "$RUNNER_TEMP/sqlite-proof-report" "$RUNNER_TEMP/sqlite-proof-work"
+          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/sqlite-proof-report/source.txt"
+          git ls-files -z | xargs -0 sha256sum > "$RUNNER_TEMP/sqlite-proof-report/source-sha256.txt"
+          python3 - <<'PY'
+          import ast, json, os, pathlib
+          p=pathlib.Path('experiments/sqlite/native/adapter/run.py')
+          t=ast.parse(p.read_text()); names=[]
+          for node in ast.walk(t):
+              if isinstance(node,ast.For) and isinstance(node.target,ast.Name) and node.target.id=='operation':
+                  names=ast.literal_eval(node.iter)
+          expected=['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction']
+          assert names==expected, names
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'sqlite-proof-report/allowed-foreign-contracts.json').write_text(json.dumps(names,indent=2))
+          PY
+      - name: Reserve existing 16 GiB swap allowance
+        run: |
+          set -euo pipefail
+          test -d /run/systemd/system
+          test -r /sys/fs/cgroup/cgroup.controllers
+          available=$(df --output=avail -B1 /var/tmp | tail -1)
+          (( available > 22 * 1024 * 1024 * 1024 ))
+          swap=$(sudo mktemp /var/tmp/sqlite-proof-swap.XXXXXXXX)
+          echo "SQLITE_PROOF_SWAP=$swap" >> "$GITHUB_ENV"
+          sudo dd if=/dev/zero of="$swap" bs=1M count=16384 status=none
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
+          cat /proc/swaps > "$RUNNER_TEMP/sqlite-proof-report/swaps.txt"
+          free -b > "$RUNNER_TEMP/sqlite-proof-report/memory-before.txt"
+      - name: Fetch and hash-verify exact pinned compiler
+        run: |
+          scripts/fetch-rattle "$RUNNER_TEMP/rattle"
+          find "$RUNNER_TEMP/rattle/toolchain/steps" -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/sqlite-proof-report/toolchain-steps-sha256.txt"
+          sha256sum "$RUNNER_TEMP/rattle/bin/rattle" > "$RUNNER_TEMP/sqlite-proof-report/compiler-sha256.txt"
+      - name: Run one hard-bounded full conditional attempt as nonroot
+        run: |
+          python3 experiments/sqlite/native/adapter/hosted_proof.py \
+            "$RUNNER_TEMP/sqlite-proof-report" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/rattle" \
+            "$RUNNER_TEMP/sqlite-proof-work" "sqlite-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
+      - name: Preserve proof artifacts and release temporary swap
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/sqlite-proof-report"
+          free -b > "$RUNNER_TEMP/sqlite-proof-report/memory-after.txt"
+          for file in memory.events memory.swap.current; do
+            if [[ -r /sys/fs/cgroup/$file ]]; then cat "/sys/fs/cgroup/$file" > "$RUNNER_TEMP/sqlite-proof-report/$file.after"; fi
+          done
+          if [[ -d "$RUNNER_TEMP/sqlite-proof-work" ]]; then
+            find "$RUNNER_TEMP/sqlite-proof-work" -type f \( -name '*.axioms' -o -name '*.verdict*' -o -name '*.json' \) -exec cp --parents '{}' "$RUNNER_TEMP/sqlite-proof-report/" ';'
+          fi
+          sudo systemctl stop "sqlite-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service" || true
+          state=$(sudo systemctl show "sqlite-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service" --property=ActiveState --value)
+          case "$state" in inactive|failed) ;; *) echo "Unsafe swap cleanup: service state $state"; exit 1 ;; esac
+          if [[ -n ${SQLITE_PROOF_SWAP:-} ]]; then
+            sudo swapoff "$SQLITE_PROOF_SWAP"
+            sudo rm -- "$SQLITE_PROOF_SWAP"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sqlite-native-conditional-proof-measurement
+          path: ${{ runner.temp }}/sqlite-proof-report
+          retention-days: 7
