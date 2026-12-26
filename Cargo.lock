@@ -103,3 +103,7 @@ version = "0.6.0"
 [[package]]
 name = "pack_pg_wire"
 version = "0.6.0"
+
+[[package]]
+name = "pack_telemetry"
+version = "0.6.0"

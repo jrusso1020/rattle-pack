@@ -11,6 +11,7 @@ members = [
     "crates/http_server",
     "crates/http_client",
     "crates/iotest",
+    "crates/telemetry",
     "examples/dispatch",
     "examples/http-server",
     "examples/stock-service",
