@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{.github/workflows,scripts,crates/db/examples,proof-cache}
-cp scripts/{ci-seed,fetch-rattle,stage,showcase} "$work/scripts/"
+cp scripts/{ci-seed,fetch-rattle,stage,showcase,dispatch-inputs} "$work/scripts/"
 cp .github/workflows/check.yml "$work/.github/workflows/"
 cd "$work"
 touch crates/db/examples/{fields,locks}.rs
@@ -22,8 +22,9 @@ cat > gh <<'STUB'
 #!/usr/bin/env bash
 case "$2" in
   */workflows/*)
-    printf '{"workflow_runs":[{"id":123,"event":"%s","conclusion":"%s","head_branch":"%s","head_repository":{"full_name":"%s"}}]}' \
+    printf '{"workflow_runs":[{"id":124,"event":"push","conclusion":"success","head_branch":"main","head_repository":{"full_name":"owner/repo"}},{"id":123,"event":"%s","conclusion":"%s","head_branch":"%s","head_repository":{"full_name":"%s"}}]}' \
       "${event-push}" "${result-success}" "${branch-main}" "${repo-owner/repo}" ;;
+  */runs/124/artifacts*) echo '{"artifacts":[]}' ;;
   */runs/123/artifacts*)
     printf '{"artifacts":[{"name":"%s","id":456,"expired":%s,"digest":"sha256:%s"}]}' \
       "${archive##*/}" "${expired-false}" "${digest:-$(sha256sum "$archive" | cut -d' ' -f1)}" ;;
@@ -70,16 +71,65 @@ miss
 # Exercise the independent Bazel identity without running a compiler.
 unset DB_EXAMPLE
 export BAZEL_SCOPE=packages
-mkdir -p examples/http-server proof-cache
+mkdir -p examples/http-server proof-cache crates/db/model/{src,specs,proofs}
+touch crates/db/model/BUILD.bazel
 touch MODULE.bazel examples/http-server/consumer.MODULE.bazel scripts/bazel-check
 echo action > proof-cache/entry
 GITHUB_EVENT_NAME=push scripts/ci-seed pack
 archive=$(tail -1 output | cut -d= -f2-)
 mv proof-cache original-package
 scripts/ci-seed restore
+expected=$(tail -1 output | cut -d= -f2-)
+# Probe must not install anything or authorize a cross-scope prebuild skip.
+scripts/ci-seed probe
+[[ $(tail -1 output) == "packages=$expected" && ! -e proof-cache ]] || exit 1
+if BAZEL_SCOPE=consumers scripts/ci-seed probe; then exit 1; fi
+touch crates/db/model/src/changed.rs
+if scripts/ci-seed probe; then exit 1; fi
+rm crates/db/model/src/changed.rs
+# Unrelated crate edits still allow Bazel to evaluate individual action keys.
+mkdir -p crates/http/src
+touch crates/http/src/changed.rs
+scripts/ci-seed probe
+[[ $(tail -1 output) == "packages=$expected" ]] || exit 1
+scripts/ci-seed import "$expected"
 cmp original-package/entry proof-cache/entry
 mv proof-cache restored-package
+# The cache service is untrusted, even on an exact key hit.
+cp bazel-seed.tar.zst saved
+rm bazel-seed.tar.zst
+if scripts/ci-seed import "$expected" || [[ -e proof-cache ]]; then exit 1; fi
+cp saved bazel-seed.tar.zst
+echo corrupt >> bazel-seed.tar.zst
+if scripts/ci-seed import "$expected" || [[ -e proof-cache ]]; then exit 1; fi
+mv saved bazel-seed.tar.zst
+GITHUB_EVENT_NAME=push scripts/ci-seed restore
+scripts/ci-seed import "$expected"
+cmp original-package/entry proof-cache/entry
+rm -r proof-cache
 miss BAZEL_SCOPE=consumers
 echo change > scripts/bazel-check
+miss
+# The Dispatch client is independent from the SQL example binaries.
+unset BAZEL_SCOPE
+export DB_EXAMPLE=dispatch
+mkdir -p crates/{frame,log,http_server} examples/dispatch/src proof-cache
+touch scripts/rattle examples/dispatch/src/main.rs
+echo dispatch > proof-cache/dispatch
+GITHUB_EVENT_NAME=push scripts/ci-seed pack
+archive=$(tail -1 output | cut -d= -f2-)
+mv proof-cache original-dispatch
+mkdir -p crates/config
+echo unrelated > crates/config/file
+scripts/ci-seed restore
+cmp original-dispatch/dispatch proof-cache/dispatch
+rm -r proof-cache
+echo changed > crates/http/src/changed.rs
+miss
+: > crates/http/src/changed.rs
+echo changed > scripts/rattle
+miss
+: > scripts/rattle
+echo changed > examples/dispatch/src/main.rs
 miss
 echo 'Verified archive round trip and rejected mismatched sources and provenance.'
