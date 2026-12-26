@@ -1,5 +1,6 @@
 use crate::Connection;
 use pack_db::*;
+use std::{cell::Cell, rc::Rc};
 /// File-backed database; the application file is exposed as the shared `public` namespace.
 /// Every operation owns one connection, so failed cleanup cannot return it to a pool.
 pub struct Sqlite {
@@ -9,6 +10,8 @@ pub struct SqliteSession {
     connection: Connection,
     finished: bool,
     marks: usize,
+    poisoned: Rc<Cell<bool>>,
+    scopes: Rc<Cell<usize>>,
 }
 impl Sqlite {
     pub fn open(path: impl Into<String>) -> Result<Self, String> {
@@ -50,7 +53,21 @@ impl Database for Sqlite {
             connection: c,
             finished: false,
             marks: 0,
+            poisoned: Rc::new(Cell::new(false)),
+            scopes: Rc::new(Cell::new(0)),
         })
+    }
+}
+impl SqliteSession {
+    fn run<T>(
+        &mut self,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.connection
+            .transaction_operation(&self.poisoned, operation)
+    }
+    fn control(&mut self, sql: &str) -> Result<(), String> {
+        self.run(|connection| connection.execute(sql))
     }
 }
 impl Session for SqliteSession {
@@ -62,16 +79,24 @@ impl Session for SqliteSession {
         self.select(s, p, m)
     }
     fn select(&mut self, s: &str, p: &[&[u8]], m: usize) -> Result<RawRows, String> {
-        self.connection
-            .guarded_query(s, &p.iter().map(|v| Some(*v)).collect::<Vec<_>>(), m)
+        self.run(|connection| {
+            connection.guarded_query(s, &p.iter().map(|v| Some(*v)).collect::<Vec<_>>(), m)
+        })
     }
     fn commit(mut self) -> Result<(), String> {
+        if self.scopes.get() != 0 {
+            self.poisoned.set(true);
+            return Err(String::from("cannot commit during a savepoint callback"));
+        }
+        self.connection.transaction_check(&self.poisoned)?;
         self.connection.execute("COMMIT")?;
         self.finished = true;
         Ok(())
     }
     fn rollback(mut self) -> Result<(), String> {
-        self.connection.execute("ROLLBACK")?;
+        if self.connection.in_transaction() {
+            self.connection.execute("ROLLBACK")?;
+        }
         self.finished = true;
         Ok(())
     }
@@ -85,14 +110,33 @@ impl Drop for SqliteSession {
 }
 impl WriteSession for SqliteSession {
     fn execute_write(&mut self, s: &WriteStatement) -> Result<RawRows, String> {
-        self.connection.query(
-            s.sql(),
-            &s.bindings()
-                .iter()
-                .map(|v| v.as_deref())
-                .collect::<Vec<_>>(),
-            1,
-        )
+        self.run(|connection| {
+            connection.query(
+                s.sql(),
+                &s.bindings()
+                    .iter()
+                    .map(|v| v.as_deref())
+                    .collect::<Vec<_>>(),
+                1,
+            )
+        })
+    }
+}
+// A caught panic or incomplete control cleanup must not leave a committable session.
+struct SavepointScope<'a> {
+    session: &'a mut SqliteSession,
+    released: bool,
+    original_poison: Rc<Cell<bool>>,
+    original_scopes: Rc<Cell<usize>>,
+}
+impl Drop for SavepointScope<'_> {
+    fn drop(&mut self) {
+        self.original_scopes
+            .set(self.original_scopes.get().saturating_sub(1));
+        if !self.released {
+            self.original_poison.set(true);
+            self.session.poisoned.set(true);
+        }
     }
 }
 impl SavepointSession for SqliteSession {
@@ -100,77 +144,101 @@ impl SavepointSession for SqliteSession {
     where
         F: FnOnce(&mut Self) -> Result<T, E>,
     {
-        self.marks = self
+        self.connection
+            .transaction_check(&self.poisoned)
+            .map_err(SavepointError::Begin)?;
+        let depth = self
+            .scopes
+            .get()
+            .checked_add(1)
+            .ok_or_else(|| SavepointError::Begin(String::from("savepoint depth overflow")))?;
+        self.scopes.set(depth);
+        let original_scopes = Rc::clone(&self.scopes);
+        let original_poison = Rc::clone(&self.poisoned);
+        let mut scope = SavepointScope {
+            session: self,
+            released: false,
+            original_poison,
+            original_scopes,
+        };
+        scope.session.marks = scope
+            .session
             .marks
             .checked_add(1)
             .ok_or_else(|| SavepointError::Begin(String::from("savepoint counter overflow")))?;
-        let name = format!("pack_mark_{}", self.marks);
-        self.connection
-            .execute(&format!("SAVEPOINT {name}"))
+        let name = format!("pack_mark_{}", scope.session.marks);
+        scope
+            .session
+            .control(&format!("SAVEPOINT {name}"))
             .map_err(SavepointError::Begin)?;
-        match op(self) {
-            Ok(value) => {
-                self.connection
-                    .execute(&format!("RELEASE {name}"))
-                    .map_err(|release| SavepointError::Release {
-                        operation: None,
-                        release: Box::new(release),
-                    })?;
-                Ok(value)
-            }
+        let operation = op(scope.session);
+        if !Rc::ptr_eq(&scope.original_poison, &scope.session.poisoned) {
+            return Err(SavepointError::Release {
+                operation: operation.err(),
+                release: Box::new(String::from("session replaced during savepoint callback")),
+            });
+        }
+        let result = match operation {
+            Ok(value) => Ok(value),
             Err(operation) => {
-                if let Err(rollback) = self.connection.execute(&format!("ROLLBACK TO {name}")) {
+                if let Err(rollback) = scope.session.control(&format!("ROLLBACK TO {name}")) {
                     return Err(SavepointError::Rollback {
                         operation,
                         rollback: Box::new(rollback),
                     });
                 }
-                if let Err(release) = self.connection.execute(&format!("RELEASE {name}")) {
-                    return Err(SavepointError::Release {
-                        operation: Some(operation),
-                        release: Box::new(release),
-                    });
-                }
-                Err(SavepointError::Operation(operation))
+                Err(operation)
             }
+        };
+        if let Err(release) = scope.session.control(&format!("RELEASE {name}")) {
+            return Err(SavepointError::Release {
+                operation: result.err(),
+                release: Box::new(release),
+            });
         }
+        scope.released = true;
+        result.map_err(SavepointError::Operation)
     }
 }
 use pack_model::migration::{Applied, MigrationSession};
 impl MigrationSession for SqliteSession {
     fn lock_migrations(&mut self) -> Result<(), String> {
-        Ok(())
+        self.connection.transaction_check(&self.poisoned)
     } // BEGIN IMMEDIATE already owns the writer reservation.
     fn history_after(&mut self, v: usize) -> Result<Vec<Applied>, String> {
-        if self
-            .connection
-            .query(
-                "SELECT name FROM public.sqlite_master WHERE name='pack_migrations'",
-                &[],
-                1,
-            )?
-            .is_empty()
-        {
-            return Ok(vec![]);
-        }
-        let v = v.to_string();
-        self.connection.query("SELECT version,name,sql FROM public.pack_migrations WHERE version>?1 ORDER BY version LIMIT 128",&[Some(v.as_bytes())],128)?.into_iter().map(|r|{if r.len()!=3{return Err(String::from("ledger row shape"));}Ok(Applied{version:std::str::from_utf8(r[0].as_deref().ok_or("null version")?).map_err(|_|"version encoding")?.parse().map_err(|_|"version value")?,name:r[1].clone().ok_or("null name")?,sql:r[2].clone().ok_or("null sql")?})}).collect()
+        self.run(|connection| {
+            if connection.query("SELECT name FROM public.sqlite_master WHERE name='pack_migrations'", &[], 1)?.is_empty() {
+                return Ok(vec![]);
+            }
+            let version = v.to_string();
+            let rows = connection.query("SELECT version,name,sql FROM public.pack_migrations WHERE version>?1 ORDER BY version LIMIT 128", &[Some(version.as_bytes())], 128)?;
+            rows.into_iter().map(|row| {
+                if row.len() != 3 { return Err(String::from("ledger row shape")); }
+                Ok(Applied {
+                    version: std::str::from_utf8(row[0].as_deref().ok_or("null version")?).map_err(|_|"version encoding")?.parse().map_err(|_|"version value")?,
+                    name: row[1].clone().ok_or("null name")?,
+                    sql: row[2].clone().ok_or("null sql")?,
+                })
+            }).collect()
+        })
     }
     fn prepare_migrations(&mut self) -> Result<(), String> {
-        self.connection.execute("CREATE TABLE IF NOT EXISTS public.pack_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,sql TEXT NOT NULL)")
+        self.control("CREATE TABLE IF NOT EXISTS public.pack_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,sql TEXT NOT NULL)")
     }
     fn install(&mut self, m: &Migration) -> Result<(), String> {
-        self.connection.script(m.sql())?;
+        self.run(|connection| connection.script(m.sql()))?;
         let v = m.version.to_string();
-        self.connection.query(
-            "INSERT INTO public.pack_migrations VALUES(?1,?2,?3)",
-            &[
-                Some(v.as_bytes()),
-                Some(m.name.as_bytes()),
-                Some(m.sql().as_bytes()),
-            ],
-            0,
-        )?;
+        self.run(|connection| {
+            connection.query(
+                "INSERT INTO public.pack_migrations VALUES(?1,?2,?3)",
+                &[
+                    Some(v.as_bytes()),
+                    Some(m.name.as_bytes()),
+                    Some(m.sql().as_bytes()),
+                ],
+                0,
+            )
+        })?;
         Ok(())
     }
 }

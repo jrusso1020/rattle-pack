@@ -53,7 +53,12 @@ shared models. The connection/statement FFI layer is unsafe Rust and is not prov
 Native handles stay private and statements finalize on every exit. Parameters and
 results have size limits; errors do not include SQL/value text. Drop attempts
 rollback and closes the private connection; cleanup failures cannot return it to
-a pool. Errors remain coarse strings, with no exact constraint-name classification.
+a pool. Transaction operations check SQLite's autocommit state before and after
+execution. Implicit engine rollback and row-cap rejection poison the session;
+subsequent operations and commit fail closed. A caught savepoint panic, incomplete
+cleanup, or moving/replacing a session during its callback also prevents commit.
+Ordinary savepoint errors remain recoverable after successful rollback/release.
+Errors remain coarse strings, with no exact constraint-name classification.
 
 Migration and shared-session application SQL use SQLite's authorizer to reject
 transaction/savepoint control, PRAGMA, ATTACH and DETACH. Framework transaction and

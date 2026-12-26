@@ -3,6 +3,7 @@
 //! Sync: their private raw pointer cannot be shared across Rust threads.
 use pack_db::*;
 use std::{
+    cell::Cell,
     ffi::{c_char, c_int, c_void, CStr, CString},
     ptr,
 };
@@ -24,6 +25,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn sqlite3_libversion_number() -> c_int;
     fn sqlite3_open(n: *const c_char, p: *mut *mut c_void) -> c_int;
+    fn sqlite3_get_autocommit(p: *mut c_void) -> c_int;
     fn sqlite3_close(p: *mut c_void) -> c_int;
     fn sqlite3_prepare_v2(
         p: *mut c_void,
@@ -193,6 +195,40 @@ impl Connection {
         let _authorization = MigrationAuthorization(self.0);
         self.query(sql, params, max)
     }
+    fn in_transaction(&self) -> bool {
+        // SAFETY: this private pointer belongs to a live, exclusively scoped connection.
+        unsafe { sqlite3_get_autocommit(self.0) == 0 }
+    }
+    fn transaction_check(&self, poisoned: &Cell<bool>) -> Result<(), String> {
+        if poisoned.get() || !self.in_transaction() {
+            poisoned.set(true);
+            Err(String::from("transaction is no longer usable"))
+        } else {
+            Ok(())
+        }
+    }
+    fn transaction_operation<T>(
+        &self,
+        poisoned: &Cell<bool>,
+        operation: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.transaction_check(poisoned)?;
+        let result = operation(self);
+        // SQLite can apply every RETURNING write before the row cap is observed.
+        // Rejecting the result must also make the enclosing transaction abort.
+        if matches!(&result, Err(error) if error == "row cap") {
+            poisoned.set(true);
+        }
+        if !self.in_transaction() {
+            poisoned.set(true);
+            // Preserve the engine's original operation error when there is one.
+            return match result {
+                Err(error) => Err(error),
+                Ok(_) => Err(String::from("transaction ended during operation")),
+            };
+        }
+        result
+    }
     pub fn execute(&self, s: &str) -> Result<(), String> {
         self.query(s, &[], 0).map(|_| ())
     }
@@ -276,6 +312,7 @@ mod tests {
 pub struct Transaction<'a> {
     connection: &'a mut Connection,
     finished: bool,
+    poisoned: Cell<bool>,
 }
 impl Connection {
     pub fn begin(&mut self) -> Result<Transaction<'_>, String> {
@@ -283,6 +320,7 @@ impl Connection {
         Ok(Transaction {
             connection: self,
             finished: false,
+            poisoned: Cell::new(false),
         })
     }
 }
@@ -293,15 +331,21 @@ impl Transaction<'_> {
         params: &[Option<&[u8]>],
         max: usize,
     ) -> Result<RawRows, String> {
-        self.connection.guarded_query(sql, params, max)
+        self.connection
+            .transaction_operation(&self.poisoned, |connection| {
+                connection.guarded_query(sql, params, max)
+            })
     }
     pub fn commit(mut self) -> Result<(), String> {
+        self.connection.transaction_check(&self.poisoned)?;
         self.connection.execute("COMMIT")?;
         self.finished = true;
         Ok(())
     }
     pub fn rollback(mut self) -> Result<(), String> {
-        self.connection.execute("ROLLBACK")?;
+        if self.connection.in_transaction() {
+            self.connection.execute("ROLLBACK")?;
+        }
         self.finished = true;
         Ok(())
     }
@@ -342,10 +386,22 @@ mod file_tests {
         tx.commit().unwrap();
         drop(first);
         drop(second);
-        let reopened = Connection::open(path).unwrap();
+        let mut reopened = Connection::open(path).unwrap();
         assert_eq!(
             reopened.query("SELECT id FROM sample", &[], 1).unwrap()[0][0],
             Some(b"2".to_vec())
+        );
+        let mut aborted = reopened.begin().unwrap();
+        assert!(aborted
+            .query("INSERT OR ROLLBACK INTO sample VALUES(2)", &[], 0)
+            .is_err());
+        assert!(aborted
+            .query("INSERT INTO sample VALUES(3)", &[], 0)
+            .is_err());
+        assert!(aborted.commit().is_err());
+        assert_eq!(
+            reopened.query("SELECT id FROM sample", &[], 1).unwrap(),
+            vec![vec![Some(b"2".to_vec())]]
         );
         drop(reopened);
         std::fs::remove_file(path).unwrap();
