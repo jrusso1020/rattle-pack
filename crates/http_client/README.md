@@ -2,8 +2,9 @@
 
 A bounded synchronous HTTP/1.1 client for small, explicitly configured upstreams.
 It uses std plus pack_http. Request serialization and response framing live in the
-wire crate; the client owns TCP, budgets and policy. This is a preview, with no TLS
-or production-ready claim.
+wire crate; the client owns TCP, budgets and policy. This is a preview. For opt-in Linux HTTPS, use
+[pack_https_client](../https_client) with an explicit PEM root bundle.
+The plain API remains fail-closed for HTTPS.
 
 ## Run an actual upstream exchange
 
@@ -52,8 +53,8 @@ No DNS occurs inside Client. Authority uses the existing ASCII Host/port subset;
 IPv6 literal authorities, userinfo and arbitrary URL parsing are not supported.
 Native acceptance covers IPv4 loopback. HTTPS construction returns UnsupportedTls
 before any connection; it cannot downgrade to HTTP or disable certificate verification.
-A maintained native-compatible TLS transport, trust/hostname/SNI checks and handshake
-bounds require a separate milestone. Public-Internet HTTPS is outside this slice.
+The separate HTTPS companion shares admission, request encoding and response
+parsing through Client::prepare. It supplies its own authenticated transport.
 
 `get` and typed `Method`/`ContentType` request construction own bounded bytes.
 `post_json` labels caller-provided representation bytes; it does not serialize or
@@ -122,7 +123,7 @@ helpers do not prove complete client/RFC/TLS behavior. Existing request contract
 negative controls remain unchanged. Payload accumulation also calls the existing
 verified prefix/body helper. `Response::text` is a strict UTF-8 view only, without
 charset conversion or JSON decoding. The [plan and primary-doc capability comparison](../../docs/plans/http-client.md)
-records priorities. TLS, deadline-aware DNS, pooling, arbitrary streaming, compression,
+records priorities. Built-in TLS, deadline-aware DNS, pooling, arbitrary streaming, compression,
 chunk extensions, HTTP/2, automatic redirects and broad reqwest/ureq parity remain gaps.
 
 ### Caller-owned hostname resolution
@@ -141,7 +142,6 @@ let endpoint = resolved.endpoint(Scheme::Http, 8080, 0).unwrap();
 ```
 
 There is no implicit DNS budget in `Client::send`; its elapsed timeout starts at
-send. Refresh and lookup deadlines belong to the caller. HTTPS remains unsupported,
-with no plaintext fallback. The [native transport audit](../../docs/plans/http-native-transport.md)
-records available DNS primitives, the exact TLS adapter gap, and required certificate
-and handshake tests before HTTPS can be advertised on the native path.
+send. Refresh and lookup deadlines belong to the caller. ResolvedHost never enables HTTPS on the plain API.
+The [original transport audit](../../docs/plans/http-native-transport.md) records
+the DNS primitives and the requirements for the separate HTTPS companion.

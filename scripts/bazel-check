@@ -19,6 +19,8 @@ case "${CHECKED:-off}" in
 esac
 case "${1:-all}" in
   packages|consumers|all) scope=${1:-all} ;;
+  model|model-tests|model-linked)
+    exec "$bazel" build "${flags[@]}" "//ci:$1" ;;
   *) echo 'Usage: scripts/bazel-check [all|packages|consumers]' >&2; exit 2 ;;
 esac
 

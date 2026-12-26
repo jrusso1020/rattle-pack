@@ -100,7 +100,9 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Setup,
+    Resolve,
     Connect,
+    Handshake,
     Write,
     Read,
 }
@@ -109,6 +111,10 @@ pub enum Kind {
     InvalidLimits,
     InvalidEndpoint,
     UnsupportedTls,
+    Resolution,
+    Tls,
+    Certificate,
+    Cancelled,
     RequestTooLarge,
     Build(RequestEncodeError),
     Busy,
@@ -270,9 +276,13 @@ impl Client {
         }
         Err(error(Kind::Busy, Phase::Setup, false))
     }
-    /// Exactly one TCP connection and one request attempt. Redirects are returned.
-    /// All bytes are bounded and owned before returning; the socket always closes.
-    pub fn send(&self, endpoint: &Endpoint, request: &Request) -> Result<Response, Error> {
+    /// Admit one bounded exchange for a separate transport. This only encodes
+    /// HTTP bytes. Authentication and all IO remain the transport's responsibility.
+    pub fn prepare<'a>(
+        &self,
+        authority: &[u8],
+        request: &'a Request,
+    ) -> Result<Exchange<'a>, Error> {
         let started = Instant::now();
         let _permit = self.permit()?;
         if request.wire.body.len() > self.limits.max_request_body {
@@ -280,17 +290,30 @@ impl Client {
         }
         let head = encode_request_head(
             &request.wire,
-            &endpoint.authority,
+            authority,
             request.kind,
             self.limits.max_request_head,
         )
         .map_err(|e| error(Kind::Build(e), Phase::Setup, false))?;
+        Ok(Exchange {
+            _permit,
+            started,
+            limits: self.limits,
+            head,
+            request,
+        })
+    }
+    /// Exactly one TCP connection and one request attempt. Redirects are returned.
+    /// All bytes are bounded and owned before returning; the socket always closes.
+    pub fn send(&self, endpoint: &Endpoint, request: &Request) -> Result<Response, Error> {
+        let exchange = self.prepare(&endpoint.authority, request)?;
+        let started = exchange.started;
         let connect = remaining(self.limits, started, Phase::Connect, false)?
             .min(self.limits.connect_timeout);
         let mut stream = TcpStream::connect_timeout(&endpoint.address, connect)
             .map_err(|e| io_error(e, Phase::Connect, false))?;
         let mut sent = false;
-        for bytes in [head.as_slice(), request.wire.body.as_slice()] {
+        for bytes in [exchange.head.as_slice(), request.wire.body.as_slice()] {
             let mut rest = bytes;
             while !rest.is_empty() {
                 stream
@@ -315,20 +338,60 @@ impl Client {
                 remaining(self.limits, started, Phase::Write, true)?;
             }
         }
-        let mut parser = ResponseParser::new(self.limits.response, request.wire.method == b"HEAD");
-        let mut informational = 0;
-        let mut buffer = [0u8; 4096];
-        loop {
+        exchange.receive(|buffer| loop {
             stream
                 .set_read_timeout(Some(
                     remaining(self.limits, started, Phase::Read, true)?.min(self.limits.io_timeout),
                 ))
                 .map_err(|e| io_error(e, Phase::Read, true))?;
-            let size = match stream.read(&mut buffer) {
-                Ok(size) => size,
+            match stream.read(buffer) {
+                Ok(size) => return Ok(size),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(io_error(e, Phase::Read, true)),
             };
+        })
+    }
+}
+
+/// Owns an admission slot until dropped, including during response parsing.
+pub struct Exchange<'a> {
+    _permit: Permit,
+    started: Instant,
+    limits: Limits,
+    head: Vec<u8>,
+    request: &'a Request,
+}
+impl Exchange<'_> {
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+    pub fn parts(&self) -> [&[u8]; 2] {
+        [&self.head, &self.request.wire.body]
+    }
+
+    /// Read one response. The transport must enforce deadlines during each
+    /// read and return zero only on authenticated EOF for secure transports.
+    pub fn receive(
+        self,
+        mut read: impl FnMut(&mut [u8]) -> Result<usize, Error>,
+    ) -> Result<Response, Error> {
+        let started = self.started;
+        let request = self.request;
+        let mut parser = ResponseParser::new(self.limits.response, request.wire.method == b"HEAD");
+        let mut informational = 0;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let size = read(&mut buffer)?;
+            if size > buffer.len() {
+                return Err(error(
+                    Kind::Io(io::ErrorKind::InvalidData),
+                    Phase::Read,
+                    true,
+                ));
+            }
             remaining(self.limits, started, Phase::Read, true)?;
             if size == 0 {
                 let response = parser

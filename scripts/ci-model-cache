@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Optional same-run acceleration. Only combine whole, verified Bazel caches.
+set -euo pipefail
+cd "${RUNNER_TEMP:?}"
+# Re-runs and rolling hosted image updates must never mix producers.
+context="${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-${GITHUB_SHA:?}-${ImageOS:?}-${ImageVersion:?}-${RUNNER_ARCH:?}"
+case "$1" in
+  pack)
+    tar -C proof-cache -cf - . | zstd -T2 -3 -o "$2.tar.zst"
+    echo "digest=$context:$(sha256sum "$2.tar.zst" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    ;;
+  restore)
+    [[ ! -e proof-cache ]] || exit 1
+    tmp=$(mktemp -d ./model-cache.XXXXXXXX)
+    trap 'rm -rf -- "$tmp"' EXIT
+    mkdir "$tmp/cache"
+    shift
+    for name in model model-tests model-linked; do
+      [[ $1 == "$context:"* ]] || exit 1
+      digest=${1#*:}
+      shift
+      [[ $digest =~ ^[0-9a-f]{64}$ ]] || exit 1
+      archive="shards/$name.tar.zst"
+      echo "$digest  $archive" | sha256sum -c -
+      mkdir "$tmp/$name"
+      zstd -dc "$archive" | tar -C "$tmp/$name" -xf -
+      # Concurrent producers can share identical CAS blobs. Never choose
+      # between different values for the same key.
+      (
+        cd "$tmp/$name"
+        [[ -z $(find . ! -type d ! -type f -print -quit) ]] || exit 1
+        find . -type f -print0 | while IFS= read -r -d '' file; do
+          if [[ -e ../cache/$file ]]; then cmp "$file" "../cache/$file"; fi
+        done
+        cp -a . ../cache/
+      )
+    done
+    mv "$tmp/cache" proof-cache
+    ;;
+  *) exit 2 ;;
+esac
