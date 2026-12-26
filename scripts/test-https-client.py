@@ -31,16 +31,75 @@ def issue(name, issuer=None, leaf=False, expired=False):
             chain.write(Path(issuer + ".pem").read_bytes())
 
 
+def receive(conn, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        assert chunk, "truncated frame"
+        data.extend(chunk)
+    return bytes(data)
+
+
+def client_hello(raw):
+    # A TCP read can split even the record header. Consume exactly one
+    # bounded handshake record, leaving any following bytes for the EOF check.
+    kind, version, size = struct.unpack("!BHH", receive(raw, 5))
+    assert kind == 22 and version in (0x0301, 0x0303), "expected TLS handshake"
+    assert 4 <= size <= 16384, "invalid TLS record length"
+    hello = receive(raw, size)
+    assert hello[0] == 1 and hello[4:6] == b"\x03\x03", "expected ClientHello"
+    assert int.from_bytes(hello[1:4], "big") == size - 4, "invalid ClientHello length"
+
+
+# OpenSSL 3.5.5 can answer the HTTP status line with one fatal
+# record_overflow alert. Other versions close without sending an alert.
+OVERFLOW = bytes.fromhex("15 03 01 00 02 02 16")
+
+
+def expect_close(raw, mode):
+    try:
+        first = raw.recv(1)
+    except ConnectionResetError:
+        return
+    if first:
+        assert mode == "plain" and first == OVERFLOW[:1], "unexpected application data"
+        assert receive(raw, 6) == OVERFLOW[1:], "unexpected TLS record"
+        try:
+            assert not raw.recv(1), "unexpected data after fatal alert"
+        except ConnectionResetError:
+            pass
+
+
+def check_alert_boundary():
+    for mode, data, valid in [
+        ("plain", OVERFLOW, True),
+        ("plain", b"POST /orders HTTP/1.1", False),
+        ("plain", OVERFLOW + b"POST /orders HTTP/1.1", False),
+        ("plain", OVERFLOW[:-1], False),
+        ("plain", OVERFLOW[:-1] + b"\x28", False),
+        ("plain", OVERFLOW + OVERFLOW, False),
+        ("plain", b"\x17" + OVERFLOW[1:], False),
+        ("stall", OVERFLOW, False),
+    ]:
+        sender, reader = socket.socketpair()
+        with sender, reader:
+            sender.sendall(data)
+            sender.shutdown(socket.SHUT_WR)
+            try:
+                expect_close(reader, mode)
+            except AssertionError:
+                assert not valid
+            else:
+                assert valid, "accepted unexpected bytes at handshake boundary"
+
+
 def serve(raw, mode, port):
     raw.settimeout(3)
     if mode in ("plain", "stall", "cancel"):
-        assert raw.recv(4096).startswith(b"\x16\x03"), "expected a TLS ClientHello"
+        client_hello(raw)
         if mode == "plain":
             raw.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-        try:
-            assert not raw.recv(4096), "unexpected application data"
-        except ConnectionResetError:
-            pass
+        expect_close(raw, mode)
         return
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     cert = mode if mode in ("expired", "missing") else "leaf"
@@ -93,17 +152,9 @@ def resolve(stub, mode):
     with stub.accept()[0] as conn:
         conn.settimeout(3)
 
-        def receive(size):
-            data = b""
-            while len(data) < size:
-                chunk = conn.recv(size - len(data))
-                assert chunk
-                data += chunk
-            return data
-
-        size = int.from_bytes(receive(2), "big")
+        size = int.from_bytes(receive(conn, 2), "big")
         assert 12 < size <= 271
-        query = receive(size)
+        query = receive(conn, size)
         qtype = 28 if mode == "dns-aaaa" else 1
         host = b"wrong" if mode == "dns-wrong" else b"upstream"
         question = bytes([len(host)]) + host + b"\x04test\x00" + struct.pack("!HH", qtype, 1)
@@ -188,6 +239,7 @@ def check(binary, mode):
         print(mode, "passed", flush=True)
 
 
+check_alert_boundary()
 binary = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
