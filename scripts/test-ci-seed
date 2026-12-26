@@ -73,7 +73,9 @@ unset DB_EXAMPLE
 export BAZEL_SCOPE=packages
 mkdir -p examples/http-server proof-cache crates/db/model/{src,specs,proofs}
 touch crates/db/model/BUILD.bazel
-touch MODULE.bazel examples/http-server/consumer.MODULE.bazel scripts/bazel-check
+mkdir ci
+touch MODULE.bazel examples/http-server/consumer.{BUILD,MODULE}.bazel ci/BUILD.bazel ci/proof.bzl
+echo 'flags=(--jobs=2)' > scripts/bazel-check
 echo action > proof-cache/entry
 GITHUB_EVENT_NAME=push scripts/ci-seed pack
 archive=$(tail -1 output | cut -d= -f2-)
@@ -84,9 +86,36 @@ expected=$(tail -1 output | cut -d= -f2-)
 scripts/ci-seed probe
 [[ $(tail -1 output) == "packages=$expected" && ! -e proof-cache ]] || exit 1
 if BAZEL_SCOPE=consumers scripts/ci-seed probe; then exit 1; fi
-touch crates/db/model/src/changed.rs
-if scripts/ci-seed probe; then exit 1; fi
-rm crates/db/model/src/changed.rs
+# The exact registration from the cache example must not cause a cold
+# start. No key or payload may be accepted on an incompatible probe.
+echo '  "$bazel" run "${flags[@]}" //crates/cache:cache_policy' >> scripts/bazel-check
+probe_miss() {
+  local before
+  before=$(wc -c < output)
+  if env "$@" scripts/ci-seed probe >/dev/null 2>&1 ||
+      [[ -e proof-cache || $(wc -c < output) != "$before" ]]; then
+    echo "Unexpected probe acceptance: $*" >&2
+    exit 1
+  fi
+}
+probe_miss expired=true
+probe_miss event=pull_request
+probe_miss repo=fork/repo
+probe_miss digest="$(printf '%064d' 0)"
+probe_miss ImageVersion=2
+for input in crates/db/model/{src/change.rs,specs/contract.antt,proofs/lemma.antt,BUILD.bazel} \
+    ci/{BUILD.bazel,proof.bzl} scripts/fetch-rattle .github/workflows/check.yml \
+    MODULE.bazel .bazelrc examples/http-server/consumer.MODULE.bazel; do
+  if [[ -e $input ]]; then mv "$input" previous; fi
+  echo changed > "$input"
+  probe_miss
+  rm "$input"
+  if [[ -e previous ]]; then mv previous "$input"; fi
+done
+cp scripts/bazel-check registered
+echo '  "$bazel" run "${flags[@]}" --define checked=off //crates/cache:cache_policy' >> scripts/bazel-check
+probe_miss
+mv registered scripts/bazel-check
 # Unrelated crate edits still allow Bazel to evaluate individual action keys.
 mkdir -p crates/http/src
 touch crates/http/src/changed.rs

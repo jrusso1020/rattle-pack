@@ -10,7 +10,17 @@ inputs() {
   sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle || return 1
   case "$scope" in
     packages|consumers)
-      sha256sum scripts/bazel-check MODULE.bazel examples/http-server/consumer.MODULE.bazel || return 1
+      # Keep the driver intact for execution. Omit only plain crate runs
+      # from the receipt key. Extra flags or shell syntax must invalidate it.
+      LC_ALL=C awk -v prefix='  "$bazel" run "${flags[@]}" //crates/' '
+        index($0, prefix) == 1 && substr($0, length(prefix)+1) ~ /^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/ { next }
+        { print }
+      ' scripts/bazel-check | sha256sum || return 1
+      sha256sum MODULE.bazel ci/BUILD.bazel ci/proof.bzl \
+        examples/http-server/consumer.{BUILD,MODULE}.bazel || return 1
+      for config in .bazelrc .bazelversion REPO.bazel; do
+        if [[ -e $config ]]; then sha256sum "$config" || return 1; fi
+      done
       # A seed built before a model change would suppress all five cold
       # prebuilds without supplying their expensive actions. Other inputs
       # are checked individually by Bazel even on a matching seed.
