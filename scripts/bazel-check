@@ -19,6 +19,7 @@ case "${CHECKED:-off}" in
 esac
 case "${1:-all}" in
   packages|consumers|all) scope=${1:-all} ;;
+  consumer-model|consumer-model-tests) scope=consumers ;;
   model|model-tests|model-linked)
     exec "$bazel" build "${flags[@]}" "//ci:$1" ;;
   *) echo 'Usage: scripts/bazel-check [all|packages|consumers]' >&2; exit 2 ;;
@@ -49,6 +50,15 @@ cat > MODULE.bazel <<'MODULE'
 bazel_dep(name = "rattle")
 bazel_dep(name = "rattle_pack")
 MODULE
+
+# External labels have different action paths from package builds. Prime
+# only these two actions in the same module context as the database guide.
+if [[ ${1:-} == consumer-* ]]; then
+  "$bazel" build "${flags[@]}" --jobs=1 "--override_module=rattle_pack=$pack" \
+    "@rattle_pack//ci:${1#consumer-}"
+  exit 0
+fi
+
 cat > BUILD.bazel <<'BUILD'
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
