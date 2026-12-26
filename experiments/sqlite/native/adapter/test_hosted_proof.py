@@ -8,7 +8,7 @@ class Guard(unittest.TestCase):
         with patch.object(h.os,'getuid',return_value=1000),patch.object(h.os,'getgid',return_value=1000),patch.object(h.pwd,'getpwuid') as user:
             user.return_value.pw_name='runner'
             c=h.command('proof.service',pathlib.Path('/report'),pathlib.Path('/repo'),pathlib.Path('/rattle'),pathlib.Path('/work'))
-        for f in ['--wait','--pipe','--uid=runner','--gid=1000','--property=MemoryMax=12G','--property=MemorySwapMax=16G','--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=MemoryOOMGroup=yes','--property=TimeoutStopSec=10','--setenv=RATTLE_HOME=/rattle','--working-directory=/repo']:self.assertIn(f,c)
+        for f in ['--wait','--pipe','--uid=runner','--gid=1000','--property=MemoryMax=12G','--property=MemorySwapMax=16G','--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10','--setenv=RATTLE_HOME=/rattle','--working-directory=/repo']:self.assertIn(f,c)
         self.assertNotIn('--collect',c)
         with patch.object(h.os,'getuid',return_value=0):
             with self.assertRaisesRegex(RuntimeError,'nonroot'):h.command('p',None,None,None,None)
@@ -41,10 +41,10 @@ class Guard(unittest.TestCase):
                 self.assertEqual(json.loads((report/'compiler-result.json').read_text()),{'returncode':7})
                 self.assertNotIn('--runtime-inputs-only',run.call_args.args[0])
     def test_mock_service_success_and_fail_closed_cleanup(self):
-        for failure in (None, 'oom', 'missing-result', 'bad-properties', 'nonzero', 'deadline'):
+        for failure in (None, 'bad-group', 'oom', 'missing-result', 'bad-properties', 'nonzero', 'deadline'):
             with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d:
                 base=pathlib.Path(d);group=base/'proof';group.mkdir();report=base/'report'
-                for name,value in [('memory.max',h.MEMORY),('memory.swap.max',h.SWAP),('memory.events','oom 1' if failure=='oom' else 'oom 0')]: (group/name).write_text(str(value))
+                for name,value in [('memory.oom.group',0 if failure=='bad-group' else 1),('memory.max',h.MEMORY),('memory.swap.max',h.SWAP),('memory.events','oom 1' if failure=='oom' else 'oom 0')]: (group/name).write_text(str(value))
                 class Process:
                     returncode=None if failure=='deadline' else 7 if failure=='nonzero' else 0
                     def poll(self):return self.returncode
@@ -55,7 +55,7 @@ class Guard(unittest.TestCase):
                     return Process()
                 exists=pathlib.Path.exists
                 def supported(path):return True if str(path) in ('/run/systemd/system',str(base/'cgroup.controllers')) else exists(path)
-                properties='RuntimeMaxUSec=1h 5min\nKillMode=control-group\nUser=runner\nOOMPolicy=kill\nMemoryOOMGroup=yes\nTimeoutStopUSec=10s\n'
+                properties='RuntimeMaxUSec=1h 5min\nKillMode=control-group\nUser=runner\nOOMPolicy=kill\nTimeoutStopUSec=10s\n'
                 if failure=='bad-properties':properties=properties.replace('control-group','process')
                 with patch.object(h,'CGROOT',base),patch.object(h.pathlib.Path,'exists',supported),patch.object(h,'command',return_value=['mock']),patch.object(h.subprocess,'Popen',side_effect=launch),patch.object(h.subprocess,'check_output',side_effect=['/proof',properties]),patch.object(h,'check_headroom'),patch.object(h.pwd,'getpwuid') as user,patch.object(h.subprocess,'run') as cleanup,patch.object(h.time,'monotonic',side_effect=[0,4000,4001] if failure=='deadline' else [0]*10):
                     user.return_value.pw_name='runner';cleanup.return_value.stdout='Result=success';cleanup.return_value.stderr=''
@@ -63,5 +63,5 @@ class Guard(unittest.TestCase):
                         with self.assertRaises(RuntimeError):h.supervise(report,base,base,base,'proof.service')
                     else:h.supervise(report,base,base,base,'proof.service')
                     self.assertTrue(any(c.args[0][2:4]==['systemctl','stop'] for c in cleanup.call_args_list))
-                    self.assertEqual((report/'permit').exists(),failure!='bad-properties')
+                    self.assertEqual((report/'permit').exists(),failure not in ('bad-properties','bad-group'))
 if __name__=='__main__':unittest.main()

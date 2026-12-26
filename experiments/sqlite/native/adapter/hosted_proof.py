@@ -34,7 +34,7 @@ def command(unit, report, repo, rattle, work):
             '--uid='+pwd.getpwuid(os.getuid()).pw_name,'--gid='+str(os.getgid()),
             '--working-directory='+str(repo),'--property=MemoryAccounting=yes',
             '--property=MemoryMax=12G','--property=MemorySwapMax=16G',
-            '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=MemoryOOMGroup=yes','--property=TimeoutStopSec=10',
+            '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
             sys.executable,str(pathlib.Path(__file__).resolve()),'inside',str(report)]
@@ -68,11 +68,12 @@ def supervise(report, repo, rattle, work, unit):
             if not relative.startswith('/') or '..' in pathlib.PurePosixPath(relative).parts: raise RuntimeError('invalid cgroup')
             group=CGROOT/relative.lstrip('/')
             if number(group/'memory.max')!=MEMORY or number(group/'memory.swap.max')!=SWAP: raise RuntimeError('hard caps not applied')
-            properties=subprocess.check_output(['sudo','-n','systemctl','show',unit,'--property=RuntimeMaxUSec,KillMode,User,OOMPolicy,MemoryOOMGroup,TimeoutStopUSec'],text=True)
+            properties=subprocess.check_output(['sudo','-n','systemctl','show',unit,'--property=RuntimeMaxUSec,KillMode,User,OOMPolicy,TimeoutStopUSec'],text=True)
             actual=dict(line.split('=',1) for line in properties.splitlines() if '=' in line)
-            expected={'RuntimeMaxUSec':'1h 5min','KillMode':'control-group','User':pwd.getpwuid(os.getuid()).pw_name,'OOMPolicy':'kill','MemoryOOMGroup':'yes','TimeoutStopUSec':'10s'}
+            expected={'RuntimeMaxUSec':'1h 5min','KillMode':'control-group','User':pwd.getpwuid(os.getuid()).pw_name,'OOMPolicy':'kill','TimeoutStopUSec':'10s'}
             if any(actual.get(k)!=v for k,v in expected.items()): raise RuntimeError('service safety properties not applied: '+properties)
             (report/'service-properties.txt').write_text(properties)
+            if number(group/'memory.oom.group') != 1: raise RuntimeError('kernel group OOM kill not enabled')
             check_headroom(group, CGROOT)
             (report/'preflight.json').write_text(json.dumps({'cgroup':relative,'limits':snapshot(group)},indent=2))
             (report/'permit').write_text('hard caps and ancestor headroom checked\n')
