@@ -1,0 +1,39 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "tls",
+    srcs = ["tls.c"],
+    copts = ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+    linkopts = ["-lssl", "-lcrypto"],
+    tags = ["manual"],
+)
+
+rattle_library(
+    name = "pack_https_client",
+    cc_deps = [":tls"],
+    crate_edition = "2021",
+    tags = ["manual"],
+    deps = [
+        "//crates/http_client:pack_http_client",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "local_tls",
+    srcs = ["examples/local_tls.rs"],
+    axioms = [
+        "pack_https_client::bridge::pack_tls_" + symbol
+        for symbol in ["roots", "free_roots", "start", "connected", "step", "close"]
+    ],
+    cc_deps = [],
+    crate_edition = "2021",
+    foreign_stack = 524288,
+    root = "examples/local_tls.rs",
+    tags = ["manual"],
+    deps = [
+        ":pack_https_client",
+        "@rattle//library/std",
+    ],
+)
