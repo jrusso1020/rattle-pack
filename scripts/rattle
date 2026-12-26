@@ -115,6 +115,7 @@ case "$mode" in
     run_example shrink crates/check/examples/shrink.rs check
     run_example short_io crates/iotest/examples/short_io.rs iotest
     run_example fragments crates/frame/examples/fragments.rs frame
+    run_example cache_policy crates/cache/examples/cache_policy.rs cache
     run_example structured crates/log/examples/structured.rs log
     run_example pipeline crates/http/examples/pipeline.rs http
     run_example server_dispatch crates/http_server/examples/server_dispatch.rs http http_server

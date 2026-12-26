@@ -2,6 +2,7 @@
 exclude = ["experiments/sqlite"]
 resolver = "2"
 members = [
+    "crates/cache",
     "crates/check",
     "crates/config",
     "crates/db",

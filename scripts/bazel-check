@@ -33,6 +33,7 @@ if [[ $scope != consumers ]]; then
   python3 scripts/test-http-concurrent.py bazel-bin/crates/http_server/server_concurrent
   python3 scripts/test-http-quickstart.py bazel-bin/examples/http-server/quickstart
   scripts/stock-service bazel-bin/examples/stock-service/stock_service
+  "$bazel" run "${flags[@]}" //crates/cache:cache_policy
   "$bazel" run "${flags[@]}" //examples/stream-lab:demo
   "$bazel" run "${flags[@]}" //contracts:accounting
 fi
