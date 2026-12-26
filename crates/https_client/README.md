@@ -105,8 +105,28 @@ For a separate native source file, run
 `scripts/rattle-https /tmp/reader /absolute/path/to/src/main.rs`.
 This uses the repository's staged single-crate layout with the
 [pinned compiler](../../docs/verification.md) and an explicit foreign image.
-It is independent of the plain client's Bazel target. No HTTPS Bazel target or
-hosted HTTPS check is installed.
+It is independent of the plain client's Bazel target.
+
+### Explicit Bazel targets
+
+With [Bazel 9.3.1 and the pinned Rattle checkout](../../docs/verification.md)
+set up for prebuilt evidence, set RATTLE to the inner Rattle module directory.
+Build the library and its linked consumer explicitly from the repository root.
+
+```sh
+bazel build --override_module=rattle="$RATTLE" --define checked=take --jobs=2 \
+  --sandbox_default_allow_network=false \
+  //crates/https_client:pack_https_client //crates/https_client:local_tls
+grep '^axiom ' bazel-bin/crates/https_client/local_tls.verdict.axioms
+scripts/https-client bazel-bin/crates/https_client/local_tls
+```
+
+The manual library target links the C bridge through the same rules_cc version
+as pinned Rattle. The binary explicitly names the six allowed foreign functions.
+Inspect its verdict for roots, free_roots, start, connected, step and close,
+each prefixed with pack_tls_. A library build alone cannot validate a linked
+application. For a source-built toolchain omit the checked=take flag. Hosted
+checks are unchanged and do not run this optional target.
 
 ## Budgets and cancellation
 

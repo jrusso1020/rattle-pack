@@ -1,3 +1,6 @@
 module(name = "rattle_pack", version = "0.6.0")
 
 bazel_dep(name = "rattle")
+
+# Same version as the pinned Rattle compiler, for opt-in HTTPS only.
+bazel_dep(name = "rules_cc", version = "0.2.18")
