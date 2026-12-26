@@ -2,8 +2,7 @@
 
 #[total]
 pub fn permits(secret: bool, request_secret: bool) -> bool
-    ensures public_read { request_secret ≡ false → secret ≡ true → result ≡ false }
-    ensures secret_read { request_secret ≡ true → secret ≡ false → result ≡ false }
+    ensures allowed { result ≡ true → request_secret ≡ secret }
     ensures matching { request_secret ≡ secret → result ≡ true }
 {
     secret == request_secret

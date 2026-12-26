@@ -34,6 +34,7 @@ fn diagnostics_exclude_untrusted_text() {
     }
     let config = Config::parse(&schema, "TOKEN= synthetic=# \nN=synthetic").unwrap();
     let token = config.secret("TOKEN").unwrap();
+    assert_eq!(config.secret("N").unwrap_err(), Error::WrongAccess("N"));
     assert_eq!(token.expose(), " synthetic=# ");
     assert_eq!(
         config.value::<String>("TOKEN", None),
