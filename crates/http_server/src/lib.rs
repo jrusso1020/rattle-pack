@@ -472,8 +472,12 @@ pub use serving::{
     ServerReport, Shutdown,
 };
 
+pub mod schema;
+
 mod input;
 pub use input::{
     decode_json_body, decoded_query, raw_query, JsonBodyError, QueryError, QueryField, QueryLimits,
     RawQueryField,
 };
+
+pub mod multipart;

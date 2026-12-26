@@ -163,6 +163,9 @@ never reflects an unchecked Origin or grants credentials, and restricts prefligh
 to GET and Authorization. This is a policy example, not an authentication system.
 The [service plan](../../docs/plans/http-services.md) tracks the remaining slices.
 
+See [typed GET operations](SCHEMA.md) for a shipping quote app with validated
+integer parameters, checked JSON responses and generated OpenAPI 3.1.
+
 ## Bounded inputs
 
 `raw_query(request, QueryLimits)` returns borrowed name/optional-value pairs;
@@ -185,6 +188,59 @@ and its own allocation/depth limits. The server does not parse JSON itself.
 The quickstart reuses the existing bounded Jsonb/EmbedValue implementation from
 pack_db; there is no database connection. Its schema/duplicate policy is deliberately
 specific to one numeric member. JSON response helpers still label caller bytes.
+
+## Small multipart uploads
+
+The [upload example](examples/upload.rs) accepts one loopback connection with a
+two-second elapsed deadline per request. From the repository root, run
+`cargo run --offline -p pack_http_server --example upload`. In a second terminal
+substitute the printed port below. The expected response is `3 bytes`.
+
+```sh
+printf abc | curl -F kind=sample -F 'file=@-;filename=sample.bin' http://127.0.0.1:PORT/upload
+```
+
+POST /upload requires kind=sample then one file (422 otherwise). The example
+counts bytes without saving or logging them. The wire body cap is 2048 bytes.
+The handler caps the entire multipart body at 1024 bytes, two parts, each with
+at most 160 header bytes before the blank line and 512 data bytes. All limits
+are inclusive. Set the wire cap too, since the server buffers before dispatch.
+
+`multipart::parse(request, limits)` returns ordered borrowed parts, including
+repeated names and empty values. No partial result escapes. Missing, duplicate
+or unsupported Content-Type or any Content-Encoding gives 415. A malformed
+multipart boundary, framing or part gives 400. A crossed budget gives 413.
+The first detected error wins. This is a deliberately narrow form-data profile.
+
+- One boundary parameter, optionally quoted, 1–70 ASCII letters, digits, dots,
+  underscores or hyphens. CRLF framing, at least one part, no preamble or
+  epilogue, optional final CRLF.
+- One Content-Disposition per part with form-data, quoted name then optional
+  quoted filename. Use the same character set as the boundary, nonempty,
+  excluding standalone dot and double dot. No escapes or extra parameters.
+  Only printable ASCII part headers. An optional simple Content-Type such as
+  application/octet-stream is ignored. Other and duplicate headers fail.
+- Treat all metadata and bytes as untrusted. Never use filenames as paths.
+  No transfer decoding, text validation, nesting support, file storage or streaming.
+
+For a fresh Cargo consumer copy the example to src/main.rs in a new binary
+project with path dependencies on crates/http and crates/http_server under
+their package names pack_http and pack_http_server. Pass the built binary to
+`python3 scripts/test-http-upload.py BINARY`. The [in-process tests](tests/multipart.rs)
+also show how to dispatch a parsed request and check fallback without sockets.
+
+For the pinned native toolchain, from the Pack root run
+
+```sh
+work=$(mktemp -d)
+scripts/stage "$work/upload" crates/http_server/examples/upload.rs http http_server
+rattle-run --proved --threads 3 --build-only -o "$work/server" "$work/upload"
+python3 scripts/test-http-upload.py "$work/server"
+```
+
+This checks existing contracts in a staged crate. Multipart behavior has executable
+tests only. The example trusts the pinned compiler, recorded standard library,
+allocator, OS sockets and clock. It adds no foreign parser or proof assumptions.
 
 ## Owned concurrent workers
 
