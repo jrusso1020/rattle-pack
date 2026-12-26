@@ -1,6 +1,7 @@
 //! A sequential HTTP/1.1 notes service for a disposable loopback environment.
 mod migrations;
 mod model;
+mod observe;
 mod schema;
 #[cfg(feature = "sqlite")]
 mod sqlite_runtime;
@@ -62,10 +63,15 @@ fn history_view(query: &[u8]) -> Option<(HistoryView, Option<Id>)> {
     Some((history, after))
 }
 
-fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), StorageError> {
+fn route(
+    repo: &Postgres<'_>,
+    request: &Request,
+    selected: &mut &'static str,
+) -> Result<(Status, Vec<u8>), StorageError> {
     let path = request.target.as_slice();
     let method = request.method.as_slice();
     if method == b"POST" && path == b"/notes" {
+        *selected = "/notes";
         let Some(change) = NewNote::cast(&request.body) else {
             return Ok((Status::BadRequest, Vec::new()));
         };
@@ -73,6 +79,7 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
         return Ok((Status::Created, saved.id.get().to_string().into_bytes()));
     }
     if method == b"PUT" && path.starts_with(b"/notes/") {
+        *selected = "/notes/:id";
         let mut parts = path[7..].splitn(2, |b| *b == b'?');
         let Some(id) = parts.next().and_then(Id::parse) else {
             return Ok((Status::NotFound, Vec::new()));
@@ -96,6 +103,7 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
     let read = method == b"GET" || method == b"HEAD";
     if read {
         if let Some(query) = path.strip_prefix(b"/notes?") {
+            *selected = "/notes";
             let Some((history, after)) = history_view(query) else {
                 return Ok((Status::BadRequest, Vec::new()));
             };
@@ -135,6 +143,7 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
     if read && path.starts_with(b"/notes/") {
         let mut parts = path[7..].splitn(2, |b| *b == b'?');
         if let Some(raw) = parts.next().and_then(|p| p.strip_suffix(b"/compare")) {
+            *selected = "/notes/:id/compare";
             let Some(id) = Id::parse(raw) else {
                 return Ok((Status::NotFound, Vec::new()));
             };
@@ -162,7 +171,17 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
     assert!(reads.route(b"GET", b"/notes/:id/public-id", HandlerFn(read_identifier)));
     assert!(reads.route(b"GET", b"/notes/:id/created-at", HandlerFn(read_created_at)));
     let mut context = repo;
-    if let Some(response) = reads.handle(&request, &[], &mut context)? {
+    let mut pattern = Vec::new();
+    let result = reads.handle_selected(request, &[], &mut context, Some(&mut pattern));
+    *selected = match pattern.as_slice() {
+        b"/notes/:id" => "/notes/:id",
+        b"/notes/:id/revisions" => "/notes/:id/revisions",
+        b"/notes/by-uuid/:key" => "/notes/by-uuid/:key",
+        b"/notes/:id/public-id" => "/notes/:id/public-id",
+        b"/notes/:id/created-at" => "/notes/:id/created-at",
+        _ => "unmatched",
+    };
+    if let Some(response) = result? {
         return Ok(response.into_parts());
     }
     Ok((Status::NotFound, Vec::new()))
@@ -236,7 +255,11 @@ fn read_note(
     Ok(None)
 }
 
-fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    repo: &Postgres<'_>,
+    telemetry: &mut Option<observe::Telemetry>,
+) -> std::io::Result<()> {
     let timeout = Duration::from_secs(5);
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -271,7 +294,21 @@ fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
                 count += 1;
                 let head = request.method.as_slice() == b"HEAD";
                 let close = request.close || count >= 16;
-                let (status, body) = match route(repo, request) {
+                let result = if let Some(observer) = telemetry {
+                    if request.method == b"GET" && request.target == b"/metrics" {
+                        let metrics = Response::text(Status::Ok, &observer.metrics.prometheus());
+                        stream.write_all(&metrics.encode(close, false).unwrap())?;
+                        if close {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    observer.run(repo, &request)
+                } else {
+                    let mut selected = "unmatched";
+                    route(repo, &request, &mut selected)
+                };
+                let (status, body) = match result {
                     Ok(reply) => reply,
                     Err(_) => {
                         return stream.write_all(&encode_response(
@@ -302,19 +339,33 @@ fn main() -> u8 {
 }
 
 fn run() -> u8 {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() > 1 && args.iter().any(|arg| arg == "--telemetry") {
+        eprintln!("Use --telemetry alone with PostgreSQL. SQLite telemetry is unsupported.");
+        return 2;
+    }
     #[cfg(feature = "sqlite")]
-    if std::env::args().nth(1).as_deref() == Some("--sqlite") {
+    if args.first().map(String::as_str) == Some("--sqlite") {
+        if args.len() != 2 || args[1].starts_with("--") {
+            eprintln!("Usage: notes --sqlite FILE");
+            return 2;
+        }
         return sqlite_runtime::run();
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
+    let enabled = args.len() == 1 && args[0] == "--telemetry";
+    if !enabled && !args.is_empty() {
         return schema::run(&args);
     }
-    serve_local();
+    serve_local(enabled);
     0
 }
 
-fn serve_local() {
+fn serve_local(enabled: bool) {
+    let mut telemetry = if enabled {
+        observe::Telemetry::new()
+    } else {
+        None
+    };
     let repo = Postgres::new(5432, "pack", "pack_app")
         .unwrap()
         .with_pool(1, Duration::ZERO)
@@ -325,7 +376,7 @@ fn serve_local() {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = serve(stream, &repo);
+                let _ = serve(stream, &repo, &mut telemetry);
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,

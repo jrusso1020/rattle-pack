@@ -42,7 +42,9 @@ dependencies = [
  "pack_db",
  "pack_http",
  "pack_http_server",
+ "pack_log",
  "pack_sqlite",
+ "pack_telemetry",
 ]
 
 [[package]]
@@ -117,3 +119,7 @@ dependencies = [
  "pack_db",
  "pack_model",
 ]
+
+[[package]]
+name = "pack_telemetry"
+version = "0.6.0"

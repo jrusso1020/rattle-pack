@@ -25,6 +25,8 @@ def main():
             ("pack_sqlite", ROOT / "experiments/sqlite"),
             ("pack_db", ROOT / "crates/db"),
             ("pack_http", ROOT / "crates/http"),
+            ("pack_log", ROOT / "crates/log"),
+            ("pack_telemetry", ROOT / "crates/telemetry"),
             ("pack_http_server", ROOT / "crates/http_server"),
         ]:
             manifest.append(f"{name}={{path={json.dumps(str(path))}}}")
@@ -48,9 +50,17 @@ def main():
             finally:
                 connection.close()
 
+        binary = work / "target/debug/sqlite-notes-consumer"
+        for flags in [("--sqlite", "--telemetry"),
+                      ("--sqlite", str(database), "--telemetry"),
+                      ("--telemetry", "--sqlite", str(database))]:
+            rejected = subprocess.run([binary, *flags], cwd=work, capture_output=True, timeout=3)
+            assert rejected.returncode == 2 and b"--telemetry" in rejected.stderr
+            assert not database.exists() and not (work / "--telemetry").exists()
+
         def launch():
             process = subprocess.Popen([
-                str(work / "target/debug/sqlite-notes-consumer"),
+                str(binary),
                 "--sqlite", str(database),
             ], stdout=subprocess.DEVNULL)
             for _ in range(100):
@@ -67,6 +77,7 @@ def main():
 
         process = launch()
         try:
+            assert request("GET", "/metrics")[0] == 404
             status, note = request("POST", "/notes", b"original")
             assert status == 201, (status, note)
             key = note.decode()

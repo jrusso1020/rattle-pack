@@ -108,6 +108,21 @@ pub trait Handler<C, E> {
         params: &[Param],
         context: &mut C,
     ) -> Result<Option<Response>, E>;
+
+    /// Opt in to the winning registered pattern. Empty on decline, synthetic
+    /// 405 or opaque handler. Wrappers must forward explicitly to preserve it.
+    fn handle_selected(
+        &self,
+        request: &Request,
+        params: &[Param],
+        context: &mut C,
+        selected: Option<&mut Vec<u8>>,
+    ) -> Result<Option<Response>, E> {
+        if let Some(pattern) = selected {
+            pattern.clear();
+        }
+        self.handle(request, params, context)
+    }
 }
 
 /// Adapt ordinary functions without requiring closures or shared mutable state.
@@ -194,7 +209,20 @@ impl<H: Handler<C, E>, C, E> Handler<C, E> for Recover<H, C, E> {
         params: &[Param],
         context: &mut C,
     ) -> Result<Option<Response>, E> {
-        match self.next.handle(request, params, context) {
+        self.handle_selected(request, params, context, None)
+    }
+
+    fn handle_selected(
+        &self,
+        request: &Request,
+        params: &[Param],
+        context: &mut C,
+        selected: Option<&mut Vec<u8>>,
+    ) -> Result<Option<Response>, E> {
+        match self
+            .next
+            .handle_selected(request, params, context, selected)
+        {
             Ok(response) => Ok(response),
             Err(error) => Ok(Some((self.on_error)(error, request, context))),
         }
@@ -233,11 +261,24 @@ impl<C, E, H: Handler<C, E>> Handler<C, E> for Mount<H> {
     fn handle(
         &self,
         request: &Request,
-        _params: &[Param],
+        params: &[Param],
         context: &mut C,
     ) -> Result<Option<Response>, E> {
+        self.handle_selected(request, params, context, None)
+    }
+
+    fn handle_selected(
+        &self,
+        request: &Request,
+        _params: &[Param],
+        context: &mut C,
+        mut selected: Option<&mut Vec<u8>>,
+    ) -> Result<Option<Response>, E> {
+        if let Some(pattern) = &mut selected {
+            pattern.clear();
+        }
         if self.prefix == b"/" {
-            return self.next.handle(request, &[], context);
+            return self.next.handle_selected(request, &[], context, selected);
         }
         let path = request_path(request);
         if !path.starts_with(&self.prefix)
@@ -259,7 +300,18 @@ impl<C, E, H: Handler<C, E>> Handler<C, E> for Mount<H> {
             body: request.body.clone(),
             close: request.close,
         };
-        self.next.handle(&child, &[], context)
+        let Some(pattern) = selected else {
+            return self.next.handle(&child, &[], context);
+        };
+        let result = self
+            .next
+            .handle_selected(&child, &[], context, Some(pattern));
+        if !pattern.is_empty() {
+            let mut full = self.prefix.clone();
+            full.extend_from_slice(pattern);
+            *pattern = full;
+        }
+        result
     }
 }
 
@@ -281,9 +333,24 @@ impl<C, E, A: Handler<C, E>, B: Handler<C, E>> Handler<C, E> for Fallback<A, B> 
         params: &[Param],
         context: &mut C,
     ) -> Result<Option<Response>, E> {
-        match self.first.handle(request, params, context)? {
+        self.handle_selected(request, params, context, None)
+    }
+
+    fn handle_selected(
+        &self,
+        request: &Request,
+        params: &[Param],
+        context: &mut C,
+        mut selected: Option<&mut Vec<u8>>,
+    ) -> Result<Option<Response>, E> {
+        match self
+            .first
+            .handle_selected(request, params, context, selected.as_deref_mut())?
+        {
             Some(response) => Ok(Some(response)),
-            None => self.next.handle(request, params, context),
+            None => self
+                .next
+                .handle_selected(request, params, context, selected),
         }
     }
 }
@@ -345,9 +412,22 @@ impl<C, E, H: Handler<C, E>> Handler<C, E> for Dispatcher<H> {
     fn handle(
         &self,
         request: &Request,
-        _params: &[Param],
+        params: &[Param],
         context: &mut C,
     ) -> Result<Option<Response>, E> {
+        self.handle_selected(request, params, context, None)
+    }
+
+    fn handle_selected(
+        &self,
+        request: &Request,
+        _params: &[Param],
+        context: &mut C,
+        mut selected: Option<&mut Vec<u8>>,
+    ) -> Result<Option<Response>, E> {
+        if let Some(pattern) = &mut selected {
+            pattern.clear();
+        }
         let path = if self.http {
             request_path(request)
         } else {
@@ -375,8 +455,12 @@ impl<C, E, H: Handler<C, E>> Handler<C, E> for Dispatcher<H> {
                     continue;
                 }
                 matched_method = true;
-                if let Some(response) = route.handler.handle(request, &params, context)? {
-                    return Ok(Some(response));
+                let result = route.handler.handle(request, &params, context);
+                if !matches!(result, Ok(None)) {
+                    if let Some(pattern) = selected {
+                        pattern.extend_from_slice(&route.pattern);
+                    }
+                    return result;
                 }
             }
         }
