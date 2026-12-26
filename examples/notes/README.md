@@ -96,3 +96,17 @@ The example serves one connection at a time, with an 8192-byte head limit, a 256
 GET/HEAD `/notes/:id` now runs through [`pack_http_server`](../../crates/http_server).
 The model validates the raw captured ID. Missing, malformed and unmatched reads retain
 the existing 404 fallback. POST and the sequential socket loop remain app-owned.
+
+### Experimental SQLite runtime mode
+
+PostgreSQL remains the default. On Linux with system SQLite installed:
+
+```
+cargo run --offline -p pack-notes --features sqlite -- --sqlite /tmp/fresh-notes.db
+```
+
+This explicit opt-in applies/checks SQLite migrations and serves the same routes
+on 127.0.0.1:8080. Existing administrative commands remain PostgreSQL commands.
+This is Rust compatibility functionality, not a proof-enabled native adapter.
+See [the experimental adapter](../../experiments/sqlite/README.md) for tests and
+limits; prototype schema identities are not a released compatibility promise.

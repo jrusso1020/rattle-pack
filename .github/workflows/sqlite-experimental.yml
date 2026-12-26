@@ -1,0 +1,62 @@
+name: Experimental SQLite runtime
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sqlite-experimental.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'experiments/sqlite/**'
+      - 'examples/notes/**'
+      - 'crates/db/**'
+      - 'crates/http/**'
+      - 'crates/http_server/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sqlite-experimental.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'experiments/sqlite/**'
+      - 'examples/notes/**'
+      - 'crates/db/**'
+      - 'crates/http/**'
+      - 'crates/http_server/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sqlite-runtime-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-runtime:
+    name: Linux opt-in runtime (not native proof)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare system SQLite and Rust checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlite3-0
+          rustup component add clippy rustfmt
+          rustc --version
+          cargo --version
+          python3 -c 'import ctypes; s=ctypes.CDLL("libsqlite3.so.0"); s.sqlite3_libversion.restype=ctypes.c_char_p; print("SQLite", s.sqlite3_libversion().decode())'
+      - name: Check opt-in formatting and lint
+        run: |
+          cargo fmt --manifest-path experiments/sqlite/Cargo.toml --check
+          cargo clippy --locked --offline --manifest-path experiments/sqlite/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --offline -p pack-notes --features sqlite --all-targets -- -D warnings
+      - name: Check real SQLite contracts and default Notes
+        run: |
+          cargo test --locked --offline --manifest-path experiments/sqlite/Cargo.toml
+          cargo test --locked --offline -p pack-notes
+      - name: Exercise fresh external Notes CLI consumer
+        run: python3 experiments/sqlite/check_http_consumer.py
