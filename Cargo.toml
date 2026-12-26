@@ -1,7 +1,9 @@
 [workspace]
+exclude = ["experiments/sqlite"]
 resolver = "2"
 members = [
     "crates/check",
+    "crates/config",
     "crates/db",
     "crates/db/model",
     "crates/db/pg_wire",
@@ -11,6 +13,7 @@ members = [
     "crates/http_server",
     "crates/http_client",
     "crates/iotest",
+    "crates/telemetry",
     "examples/dispatch",
     "examples/http-server",
     "examples/stock-service",

@@ -1,7 +1,7 @@
 # Concurrent stock reservations
 
 A small loopback service with two HTTP workers, typed JSON, atomic stock/reservation/
-audit writes, health checks and cooperative drain. It uses only the public pack_db,
+audit writes, health checks and cooperative drain. It uses only the public pack_config, pack_db,
 pack_http, pack_http_server and pack_log APIs. No Notes/Dispatch routing or DB library
 implementation is changed. Independent research preview: synthetic disposable data,
 loopback trust authentication only; no production/TLS claim.
@@ -39,6 +39,20 @@ to 5432 and must be a positive u16. The DB and HTTP listeners are restricted to 
 loopback by the existing public APIs. The service does not provision or migrate a
 user's database. `Ready 127.0.0.1:<port>` means the HTTP listener is bound; use /ready
 for database readiness. Port 0 selects an OS-assigned HTTP port.
+
+[pack_config](../../crates/config) resolves both ports before creating workers or
+binding. The positional HTTP port overrides STOCK_HTTP_PORT. Environment variables
+override the optional dedicated file named by STOCK_CONFIG_FILE. The defaults
+are HTTP 0 and DB 5432. A bad file or invalid winning value exits 2 without printing
+the input. To exercise startup without contacting PostgreSQL, use only GET /live
+and POST /stop on the printed address.
+
+```sh
+file=$(mktemp)
+printf 'STOCK_HTTP_PORT=0\nSTOCK_DB_PORT=5432\n' > "$file"
+STOCK_CONFIG_FILE="$file" cargo run --offline -p pack-stock-service
+```
+
 
 | Request | Behavior |
 | --- | --- |

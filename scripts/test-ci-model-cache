@@ -34,3 +34,17 @@ done
 rm -r "$tmp/proof-cache"
 conflict=$(pack model-linked conflict)
 reject "$model" "$tests" "$conflict"
+
+# The consumer needs only its two external actions. Package receipts
+# cannot authorize them, even for the same SHA and workflow attempt.
+export BAZEL_SCOPE=consumers
+external=$(pack consumer-model)
+standalone=$(pack consumer-model-tests)
+reject "$model" "$tests"
+reject "$standalone" "$external"
+reject "$external" "${standalone%:*}:$(printf '%064d' 0)"
+reject "$external" "${standalone/42-1-/42-2-}"
+scripts/ci-model-cache restore "$external" "$standalone"
+cmp "$tmp/proof-cache/ac/consumer-model" <(echo consumer-model)
+cmp "$tmp/proof-cache/ac/consumer-model-tests" <(echo consumer-model-tests)
+[[ ! -e $tmp/proof-cache/ac/model ]]

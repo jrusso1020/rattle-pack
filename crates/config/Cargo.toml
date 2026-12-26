@@ -1,0 +1,11 @@
+[package]
+name = "pack_config"
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jrusso1020/rattle-pack"
+description = "Typed startup configuration for Rattle"
+
+[features]
+default = ["rust-compat"]
+rust-compat = []

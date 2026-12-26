@@ -258,3 +258,115 @@ application/configuration/listener errors stop all workers. Startup is not atomi
 panics are outside typed recovery. Contexts are consumed and dropped on success or
 error. The [full contract and acceptance](../../docs/plans/http-concurrency.md) explains
 error precedence, counters and native panic limits. Sequential methods are unchanged.
+
+## Protect a read-only route
+
+Run `cargo run --offline -p pack_http_server --example protected` to dispatch
+[synthetic team reports](examples/protected.rs). Register `auth::Protected` as
+the route handler and avoid an earlier public route matching the same path.
+The endpoint receives the verified principal and raw captures. It never receives
+the credential. Each request requires a fresh check, including HEAD via GET.
+
+The guard accepts exactly one Authorization field with a case-insensitive
+Bearer scheme, one space and 1–512 ASCII letters, digits or `-._~` after
+parser trimming. It rejects every Cookie field, including mixed credentials.
+It never takes tokens from the URL or body. Keep credentials out of logs,
+URLs and traces. Denials have empty bodies. Missing, malformed, rejected or
+expired credentials yield 401 with a Bearer challenge, unavailable time yields
+503, and a failed permission check yields 403. Reserve header space for
+`Cache-Control: no-store` on success.
+
+The example uses a public fixture lookup and fixed clock. The verifier
+interface provides **no cryptographic verification**. Before considering real
+credentials, require verified TLS and a reviewed verifier that checks authenticity,
+issuer, audience, validity and revocation as appropriate. Trust the clock to
+return current Unix seconds and the policy to check resource access. A grant
+expires at equality. This bearer-only example lacks cookie sessions, browser
+CSRF defenses and OIDC. Do not adapt it to accept ambient credentials without
+adding CSRF protection.
+
+The guard and callbacks are handwritten Rust. Native linked proof checking
+covers existing Rattle contracts only. To exercise the example with the
+[pinned tools](../../docs/verification.md#rattle-on-linux) on PATH, run
+
+```sh
+dir=$(mktemp -d)/protected
+scripts/stage "$dir" crates/http_server/examples/protected.rs http http_server
+rattle-run --proved --threads 3 "$dir"
+```
+
+### Optional opaque bearer sessions
+
+With stable Rust and OpenSSL 3 development libraries installed, try the
+[protected report](examples/sessions.rs) with a freshly generated, disposable
+credential. No database, external service or account is involved.
+
+```sh
+cargo run --offline -p pack_http_server --features openssl-sessions --example sessions
+cargo test --offline -p pack_http_server --features openssl-sessions --lib auth::sessions
+```
+
+Enable `openssl-sessions` on the `pack_http_server` dependency. Use
+`auth::sessions::Sessions::new(limit)` as the caller-owned context and pass
+`Sessions::verify` and `unix_seconds` to `Protected`. Authenticate the caller
+before issuing a token. Choose a short lifetime in seconds and a small
+capacity. Only deliver the returned secret over verified TLS. Never log it.
+Treat the original request, token buffers and memory dumps as sensitive.
+There is no guarantee of memory erasure.
+
+Each token encodes 32 random bytes as 64 lowercase hex characters. The
+store keeps a SHA-256 digest of the wire token, a principal and an exclusive
+Unix expiry. This design is for high-entropy tokens only. Each lookup scans
+the bounded store and compares fixed-size digests with OpenSSL. Only the
+digest comparison has a constant-time guarantee. Verification errors deny
+access. Issuance rejects zero or overflowing lifetimes and a full store.
+Expired entries become unusable at expiry and are reclaimed on issuance.
+
+Keep one authoritative store. Serialize access across workers. Call
+`revoke(token)` to remove one credential or `revoke_all(principal)` for
+account-wide logout. Check errors before confirming logout. Revocation
+applies at the next lookup. In-flight actions may still finish. Restarting
+the process invalidates every session. There is no cross-process replication,
+identity provider, cookie transport or CSRF support.
+
+The feature trusts the system clock, the local OpenSSL 3 library and
+provider configuration, and the [foreign calls](src/auth/sessions/crypto.rs)
+to [RAND_priv_bytes](https://docs.openssl.org/master/man3/RAND_bytes/),
+[EVP_Q_digest](https://docs.openssl.org/3.4/man3/EVP_DigestInit/) and
+[CRYPTO_memcmp](https://docs.openssl.org/master/man3/CRYPTO_memcmp/).
+The default Cargo and native targets do not link this adapter.
+There is no fallback verifier.
+
+#### Native linked sessions
+
+On x86-64 Linux, install the OpenSSL 3 development headers and libraries.
+Use [Bazel 9.3.1 and the pinned Rattle checkout](../../docs/verification.md#separate-crates)
+with prebuilt evidence and set `RATTLE` to the inner Rattle module directory.
+From the repository root, build and run the manual target.
+
+```sh
+bazel build --override_module=rattle="$RATTLE" --define checked=take --jobs=2 \
+  --sandbox_default_allow_network=false //crates/http_server:sessions
+scripts/test-auth-sessions
+```
+
+The check inspects the linked verdict, exercises the protected report with
+an issued token, a forgery and a revoked token, then runs a fresh process
+with only the OpenSSL null provider. It checks that issuance and revocation
+report provider errors and verification denies access. This simulates
+provider unavailability without modifying system entropy or global settings.
+
+Native consumers select `//crates/http_server:pack_http_server.sessions`
+in place of the plain server library. The crate name stays `pack_http_server`.
+Copy the [binary target's](BUILD.bazel) explicit `cc_deps`, `foreign_stack`
+and three fully qualified `axioms` into the consuming binary. The linked
+verdict is conditional on the three [private imports](src/auth/sessions/native.rs)
+implemented by the [C bridge](session_crypto.c). They generate 32 random
+bytes, hash exactly 64 input bytes into 32 bytes, and compare two 32-byte
+digests. The bridge must honor the buffer sizes, retain no pointers and
+return 1 only on success or equality. Inspect
+`bazel-bin/crates/http_server/sessions.verdict.axioms` for the precise
+assumptions. Rattle checks existing contracts under these assumptions.
+The executable, backend, linker and libc remain trusted. There is no
+functional proof of authentication, entropy, timing, the ABI,
+C or OpenSSL.

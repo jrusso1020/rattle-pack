@@ -641,3 +641,33 @@ fn json_body_checks_media_before_cap_before_single_decoder_call() {
         Status::UnprocessableContent
     );
 }
+
+#[test]
+fn selected_pattern_tracks_terminal_dispatch_only() {
+    let mut routes = Dispatcher::http();
+    assert!(routes.route(b"GET", b"/notes/:first", HandlerFn(decline)));
+    assert!(routes.route(b"GET", b"/notes/:id", HandlerFn(reply)));
+    assert!(routes.route(b"POST", b"/notes/:write", HandlerFn(fail)));
+    let app = Mount::new(b"/api", routes).unwrap();
+    let mut context = Recorder::default();
+    let mut pattern = Vec::new();
+    for (method, expected) in [
+        ("HEAD", "/api/notes/:id"),
+        ("POST", "/api/notes/:write"),
+        ("PUT", ""),
+    ] {
+        let result = app.handle_selected(
+            &request(method, "/api/notes/7?secret"),
+            &[],
+            &mut context,
+            Some(&mut pattern),
+        );
+        assert_eq!(pattern, expected.as_bytes());
+        if method == "PUT" {
+            assert_eq!(result.unwrap().unwrap().status, Status::MethodNotAllowed);
+        } else if method == "POST" {
+            assert!(result.is_err());
+        }
+    }
+    assert_eq!(context.events, ["decline", "reply", "error"]);
+}

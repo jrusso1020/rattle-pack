@@ -43,9 +43,11 @@ For a quick offline run with stable Rust, try `cargo run --offline -p pack-demo`
 | --- | --- | --- |
 | [pack_http](crates/http) | Bounded HTTP/1.1 request parsing and response encoding | [Parse pipelined requests](crates/http/examples/pipeline.rs) |
 | [pack_db](crates/db) | Typed models, queries, writes, associations, migrations and PostgreSQL transactions | [Define a schema offline](crates/db#try-a-schema) |
+| [pack_config](crates/config) | Typed startup settings from explicit files and environment variables | [Load settings](crates/config/examples/settings.rs) |
 | [pack_check](crates/check) | Seeded property checks, shrinking, replay and first-difference diagnostics | [Reduce a failure](crates/check/examples/shrink.rs) |
 | [pack_iotest](crates/iotest) | Scripted streams, exhaustive bounded fault schedules and minimization | [Retry a short transfer](crates/iotest/examples/short_io.rs) |
 | [pack_log](crates/log) | Bounded structured events with contextual fields and redaction | [Log one request](crates/log/examples/structured.rs) |
+| [pack_telemetry](crates/telemetry) | Bounded local metrics and Prometheus text | [Record a request](crates/telemetry/examples/metrics.rs) |
 | [pack_frame](crates/frame) | Incremental decoding of length-prefixed frames with a payload limit | [Read across fragments](crates/frame/examples/fragments.rs) |
 
 ### Building a database-backed service

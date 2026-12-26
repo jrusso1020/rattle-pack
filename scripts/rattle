@@ -128,7 +128,7 @@ case "$mode" in
     ;;
   stock-service)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle stock-service OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/stock_service" examples/stock-service/src/main.rs http http_server db log
+    scripts/stage "$work/stock_service" examples/stock-service/src/main.rs http http_server db log config
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/stock_service" >/dev/null
     exit 0
     ;;
@@ -152,7 +152,7 @@ case "$mode" in
     ;;
   server)
     [[ $# == 2 ]] || { echo 'Usage: scripts/rattle server OUTPUT' >&2; exit 2; }
-    scripts/stage "$work/notes" examples/notes/src/main.rs http http_server db
+    scripts/stage "$work/notes" examples/notes/src/main.rs http http_server db log telemetry
     rattle-run --proved --threads 3 --build-only -o "$2" "$work/notes" >/dev/null
     exit 0
     ;;
