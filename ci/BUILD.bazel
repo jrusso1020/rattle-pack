@@ -1,0 +1,24 @@
+load(":proof.bzl", "proof_output")
+
+# These expose existing action outputs. The package gate still requests all checks.
+proof_output(
+    name = "model",
+    crate = "//crates/db/model:pack_model",
+    tags = ["manual"],
+    testonly = True,
+)
+
+proof_output(
+    name = "model-tests",
+    crate = "//crates/db/model:pack_model.tests",
+    tags = ["manual"],
+    testonly = True,
+)
+
+proof_output(
+    name = "model-linked",
+    crate = "//crates/db/model:pack_model.tests",
+    linked = True,
+    tags = ["manual"],
+    testonly = True,
+)
