@@ -100,6 +100,7 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Setup,
+    Resolve,
     Connect,
     Handshake,
     Write,
@@ -110,6 +111,7 @@ pub enum Kind {
     InvalidLimits,
     InvalidEndpoint,
     UnsupportedTls,
+    Resolution,
     Tls,
     Certificate,
     Cancelled,

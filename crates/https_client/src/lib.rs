@@ -1,9 +1,11 @@
 //! Opt-in HTTPS to one explicitly authorized address, using OpenSSL 3.
 mod bridge;
-use pack_http_client::ResolvedHost;
+mod resolver;
 pub use pack_http_client::{
     Client, ContentType, Error, Kind, Limits, Method, Phase, Request, Response,
 };
+use pack_http_client::{Exchange, ResolvedHost};
+pub use resolver::Resolver;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -125,6 +127,36 @@ impl HttpsClient {
             limits: exchange.limits(),
             cancel,
         };
+        self.transmit(origin, exchange, budget)
+    }
+
+    /// Resolve and authorize one address within the same admission and total
+    /// budget as the TLS request. The DNS response cannot change the identity.
+    pub fn send_resolved(
+        &self,
+        url: &[u8],
+        resolver: &Resolver,
+        request: &Request,
+        cancel: &Cancellation,
+    ) -> Result<Response, Error> {
+        let mut origin = Origin::new(url, resolver.allowed(), 0)?;
+        let exchange = self.http.prepare(&origin.authority, request)?;
+        let budget = Budget {
+            started: exchange.started(),
+            limits: exchange.limits(),
+            cancel,
+        };
+        let host = origin.authority.split(|b| *b == b':').next().unwrap();
+        origin.address = resolver.lookup(host, &budget)?;
+        self.transmit(&origin, exchange, budget)
+    }
+
+    fn transmit(
+        &self,
+        origin: &Origin,
+        exchange: Exchange<'_>,
+        budget: Budget<'_>,
+    ) -> Result<Response, Error> {
         let mut session = self.roots.connect(origin, &budget)?;
         let mut sent = false;
         for part in exchange.parts() {

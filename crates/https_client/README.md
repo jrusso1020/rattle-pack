@@ -39,8 +39,43 @@ decimal port 1–65535 without leading zeros. The default is 443. Explicit ports
 remain in Host. Userinfo, IP literals, fragments, paths, search suffixes and
 IDNA conversion are outside this API. Caller-owned resolution and authorization
 must bound lookup time, validate destinations and refresh the snapshot of 1–8
-addresses. No resolver runs during send. Trust-file IO occurs at construction.
+addresses. No resolver runs during `send`. Trust-file IO occurs at construction.
 Use a trusted local file and trusted OpenSSL installation and configuration.
+
+## Optional bounded DNS policy
+
+Use `send_resolved` when a trusted local recursive DNS stub can answer one
+direct A or AAAA query over TCP. Provide one explicit loopback server, a
+positive lookup budget and 1–8 permitted destination IPs from the same family.
+The permit and whole-exchange deadline cover lookup through response parsing.
+
+```rust,ignore
+use pack_https_client::Resolver;
+use std::time::Duration;
+let resolver = Resolver::new("127.0.0.1:53".parse().unwrap(), &ips,
+                             Duration::from_millis(300)).unwrap();
+let response = tls.send_resolved(url.as_bytes(), &resolver, &request,
+                                 &Cancellation::default()).unwrap();
+```
+
+One connection carries one [length-prefixed DNS message](https://datatracker.ietf.org/doc/html/rfc1035#section-4.2.2)
+in each direction. Dialing the local stub is capped at one cancellation slice
+(20 ms). Partial reads and writes share the lookup budget. The client checks
+cancellation and both deadlines between operations. Responses must fit 4096
+bytes and echo the transaction ID and exact question. Accept only 1–8 direct
+IN answers, with literal owner names or a pointer to the question. Reject
+truncation, aliases, authority/additional records, malformed replies and
+answers without an allowed IP. The first permitted address in answer order
+wins only after the full answer validates. Host, SNI and SAN validation always
+use the requested origin. No search expansion, system resolver, cache,
+reconnection, fallback address or plaintext HTTP retry.
+
+DNS itself is unencrypted and unauthenticated on loopback. Only configure a
+trusted local stub and use an allowlist appropriate to the requested origin.
+This is a narrow stub client, with no DNSSEC validation, general recursive
+lookup, UDP transport or system resolver discovery. Existing callers can
+continue supplying a snapshot to `Origin::new`. Exhaustive matches must handle
+`Phase::Resolve` and `Kind::Resolution`. Lookup errors precede any HTTP write.
 
 ## Run against disposable servers
 
@@ -62,7 +97,9 @@ connect/handshake/read, stalled connect/handshake/read/write, total timeout desp
 progress, authenticated EOF and abrupt truncation. The harness checks for extra
 connections. Linux backlog saturation keeps a real TCP connect pending without
 changing the routing table. The IPv6 case uses ::1 with the same DNS identity and
-reports when the host lacks IPv6 loopback. No public DNS or external route is used.
+reports when the host lacks IPv6 loopback. The DNS fixture checks A and AAAA routing, wrong-host rejection after lookup,
+partial-frame cancellation and timeout, total budget, size, count, transaction
+ID, owner name and address authorization. No public DNS or external route is used.
 
 For a separate native source file, run
 `scripts/rattle-https /tmp/reader /absolute/path/to/src/main.rs`.

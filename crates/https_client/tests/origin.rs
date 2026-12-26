@@ -39,3 +39,21 @@ fn trust_setup_fails_without_an_explicit_readable_bundle() {
         assert!(!failure.request_may_have_been_sent);
     }
 }
+
+#[test]
+fn resolver_requires_a_local_stub_and_one_bounded_address_family() {
+    use pack_https_client::Resolver;
+    use std::time::Duration;
+    let local = "127.0.0.1:53".parse().unwrap();
+    let v4 = "192.0.2.1".parse().unwrap();
+    let v6 = "2001:db8::1".parse().unwrap();
+    let timeout = Duration::from_millis(300);
+    for server in ["192.0.2.2:53", "127.0.0.1:0"] {
+        assert!(Resolver::new(server.parse().unwrap(), &[v4], timeout).is_err());
+    }
+    assert!(Resolver::new(local, &[v4], Duration::ZERO).is_err());
+    assert!(Resolver::new(local, &[], timeout).is_err());
+    assert!(Resolver::new(local, &[v4, v6], timeout).is_err());
+    assert!(Resolver::new(local, &[v6; 9], timeout).is_err());
+    assert!(Resolver::new(local, &[v6; 8], timeout).is_ok());
+}

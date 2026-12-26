@@ -5,6 +5,7 @@ import errno
 import os
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,8 +89,50 @@ def serve(raw, mode, port):
                     pass  # Client consumes close_notify then closes its socket.
 
 
+def resolve(stub, mode):
+    with stub.accept()[0] as conn:
+        conn.settimeout(3)
+
+        def receive(size):
+            data = b""
+            while len(data) < size:
+                chunk = conn.recv(size - len(data))
+                assert chunk
+                data += chunk
+            return data
+
+        size = int.from_bytes(receive(2), "big")
+        assert 12 < size <= 271
+        query = receive(size)
+        qtype = 28 if mode == "dns-aaaa" else 1
+        host = b"wrong" if mode == "dns-wrong" else b"upstream"
+        question = bytes([len(host)]) + host + b"\x04test\x00" + struct.pack("!HH", qtype, 1)
+        assert query[2:] == struct.pack("!5H", 256, 1, 0, 0, 0) + question
+        if mode in ("dns-stall", "dns-cancel", "dns-total"):
+            # Leave the client part way through the frame prefix.
+            conn.sendall(b"\x00")
+            assert conn.recv(1) == b""
+            return
+        if mode == "dns-size":
+            conn.sendall(struct.pack("!H", 4097))
+            return
+        ips = [socket.inet_aton("127.0.0.2"), socket.inet_aton("127.0.0.1")]
+        if mode == "dns-denied":
+            ips = ips[:1]
+        elif mode == "dns-aaaa":
+            ips = [socket.inet_pton(socket.AF_INET6, "::1")]
+        elif mode == "dns-count":
+            ips = [ips[1]] * 9
+        ident = int.from_bytes(query[:2], "big") ^ int(mode == "dns-id")
+        reply = struct.pack("!6H", ident, 0x8180, 1, len(ips), 0, 0) + question
+        for i, ip in enumerate(ips):
+            owner = 0xc00d if i == 1 and mode == "dns-owner" else 0xc00c
+            reply += struct.pack("!HHHIH", owner, qtype, 1, 60, len(ip)) + ip
+        conn.sendall(struct.pack("!H", len(reply)) + reply)
+
+
 def check(binary, mode):
-    family, ip = ((socket.AF_INET6, "::1") if mode == "ipv6"
+    family, ip = ((socket.AF_INET6, "::1") if mode in ("ipv6", "dns-aaaa")
                   else (socket.AF_INET, "127.0.0.1"))
     pending = mode in ("connect", "cancel-connect")
     with ExitStack() as stack:
@@ -97,7 +140,7 @@ def check(binary, mode):
             listener = stack.enter_context(socket.socket(family))
             listener.bind((ip, 0))
         except OSError as err:
-            if mode == "ipv6" and err.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+            if mode in ("ipv6", "dns-aaaa") and err.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
                 print("ipv6 unavailable on this host", flush=True)
                 return
             raise
@@ -111,11 +154,23 @@ def check(binary, mode):
         else:
             listener.listen()
         ca = "other.pem" if mode == "unknown" else "root.pem"
-        with subprocess.Popen([binary, ca, str(port), mode]) as proc:
+        args = [binary, ca, str(port), mode]
+        if mode.startswith("dns-"):
+            stub = stack.enter_context(socket.socket())
+            stub.bind(("127.0.0.1", 0))
+            stub.listen()
+            stub.settimeout(3)
+            args.append(str(stub.getsockname()[1]))
+        with subprocess.Popen(args) as proc:
             try:
-                if not pending and mode != "precancel":
+                tls_mode = mode
+                if mode.startswith("dns-"):
+                    resolve(stub, mode)
+                    tls_mode = {"dns-a": "success", "dns-aaaa": "ipv6",
+                                "dns-wrong": "wrong"}.get(mode)
+                if not pending and tls_mode and mode != "precancel":
                     with listener.accept()[0] as raw:
-                        serve(raw, mode, port)
+                        serve(raw, tls_mode, port)
                 assert proc.wait(timeout=3) == 0, mode
                 if pending:
                     queued, address = listener.accept()
@@ -143,5 +198,7 @@ with tempfile.TemporaryDirectory() as tmp:
         issue(leaf, "intermediate", True, leaf == "expired")
     for case in ("success", "ipv6", "connect", "cancel-connect", "wrong", "unknown", "expired", "missing", "plain",
                  "precancel", "cancel", "cancel-read", "stall", "read", "write",
-                 "drip", "eof", "truncated"):
+                 "drip", "eof", "truncated", "dns-a", "dns-aaaa", "dns-wrong",
+                 "dns-stall", "dns-cancel", "dns-total", "dns-size", "dns-count",
+                 "dns-id", "dns-owner", "dns-denied"):
         check(binary, case)
