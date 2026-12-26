@@ -22,6 +22,11 @@ int pack_tls_roots(roots *r, const unsigned char *path) {
     if (r->ctx || path[4095]) return FAILED;
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return FAILED;
+    // Preserve authenticated EOF and return to the caller between control
+    // records. Forbid renegotiation even if the system config permits it.
+    SSL_CTX_clear_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
+    SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
+    SSL_CTX_clear_mode(ctx, SSL_MODE_AUTO_RETRY | SSL_MODE_ENABLE_PARTIAL_WRITE);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
     if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
@@ -61,13 +66,21 @@ int pack_tls_start(session *s, const roots *r, const unsigned char *name,
     struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons(port)};
     memcpy(&v4.sin_addr, ip, 4);
     memcpy(&v6.sin6_addr, ip, 16);
-    s->fd = socket(family == 4 ? AF_INET : AF_INET6,
-                   SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (s->fd < 0 || !SSL_set_fd(ssl, s->fd)) return FAILED;
-    int rc = family == 4 ? connect(s->fd, (struct sockaddr *)&v4, sizeof v4)
-                         : connect(s->fd, (struct sockaddr *)&v6, sizeof v6);
-    if (!rc) return 0;
-    return errno == EINPROGRESS ? AGAIN : FAILED;
+    int fd = socket(family == 4 ? AF_INET : AF_INET6,
+                    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return FAILED;
+    if (!SSL_set_fd(ssl, fd)) {
+        close(fd);
+        return FAILED;
+    }
+    int rc = family == 4 ? connect(fd, (struct sockaddr *)&v4, sizeof v4)
+                         : connect(fd, (struct sockaddr *)&v6, sizeof v6);
+    if (rc && errno != EINPROGRESS) {
+        close(fd);
+        return FAILED;
+    }
+    s->fd = fd;  // ownership transfers to Session::drop
+    return rc ? AGAIN : 0;
 }
 
 static int wait_fd(int fd, short events, int ms) {

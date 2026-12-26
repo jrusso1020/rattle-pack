@@ -2,7 +2,9 @@
 # Pinned rattleup layout. Use the standard proof steps, adding the foreign image
 # required by Rattle's C ABI. No --unproved link or broad crate axiom.
 set -euo pipefail
-out=$(realpath -m "${1:?Usage: scripts/rattle-https OUTPUT}")
+out=$(realpath -m "${1:?Usage: scripts/rattle-https OUTPUT [MAIN.rs]}")
+entry=
+if [[ -n ${2:-} ]]; then entry=$(realpath "$2"); fi
 cd "$(dirname "$0")/.."
 bridge=$PWD/crates/https_client/tls.c
 compiler=$(realpath "$(command -v rattle)")
@@ -10,11 +12,11 @@ tools=$(dirname "$compiler")/../toolchain
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 stage=$work/local_tls
-scripts/stage "$stage" crates/https_client/examples/local_tls.rs http http_client https_client
+scripts/stage "$stage" "${entry:-crates/https_client/examples/local_tls.rs}" http http_client https_client
 cd "$tools/root"
 stem=$work/app
 step() {
-    local file=$1 line args=()
+    local file=$1 line folder flag path args=()
     shift
     while IFS= read -r line; do
         if [[ $line == @EXTRA@ ]]; then
@@ -47,6 +49,10 @@ done
 "$compiler" imports --crate-name local_tls --output "$stem.o" "${objects[@]}" "$stem.rto"
 cc -std=c11 -Wall -Wextra -Werror -O2 "$stem.o" "$bridge" -lssl -lcrypto -o "$stem.image"
 step theorem
-step verdict --image "$stem.image" --foreign-stack 524288 --axiom 'local_tls::pack_https_client::bridge::*'
-cat "$stem.verdict.axioms"
+axioms=()
+for symbol in roots free_roots start connected step close; do
+    axioms+=(--axiom "local_tls::pack_https_client::bridge::pack_tls_$symbol")
+done
+step verdict --image "$stem.image" --foreign-stack 524288 "${axioms[@]}"
 install -m 755 "$stem.verdict" "$out"
+install -m 644 "$stem.verdict.axioms" "$out.axioms"

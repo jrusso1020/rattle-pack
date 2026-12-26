@@ -150,3 +150,27 @@ fn resolved_host_is_bounded_owned_and_explicit() {
         Kind::UnsupportedTls
     );
 }
+
+#[test]
+fn prepared_exchange_holds_admission_until_reader_failure() {
+    let client = Client::new(Limits {
+        max_in_flight: 1,
+        ..Limits::default()
+    })
+    .unwrap();
+    let request = client.get(b"/").unwrap();
+    let exchange = client.prepare(b"example.test", &request).unwrap();
+    assert_eq!(
+        client
+            .clone()
+            .prepare(b"example.test", &request)
+            .err()
+            .unwrap()
+            .kind,
+        Kind::Busy
+    );
+    let failure = exchange.receive(|buf| Ok(buf.len() + 1)).unwrap_err();
+    assert_eq!(failure.kind, Kind::Io(io::ErrorKind::InvalidData));
+    assert!(failure.request_may_have_been_sent);
+    assert_eq!(client.in_flight(), 0);
+}
