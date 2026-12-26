@@ -214,9 +214,12 @@ impl Connection {
     ) -> Result<T, String> {
         self.transaction_check(poisoned)?;
         let result = operation(self);
-        // SQLite can apply every RETURNING write before the row cap is observed.
+        // SQLite can apply every RETURNING write before result copying is complete.
         // Rejecting the result must also make the enclosing transaction abort.
-        if matches!(&result, Err(error) if error == "row cap") {
+        if matches!(&result, Err(error) if matches!(error.as_str(),
+            "row cap" | "result byte cap" | "result size overflow" |
+            "SQLite conversion allocation failed"))
+        {
             poisoned.set(true);
         }
         if !self.in_transaction() {

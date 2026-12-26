@@ -275,6 +275,32 @@ fn rejected_multirow_typed_write_cannot_be_committed() {
             .unwrap(),
         vec![vec![Some(b"0".to_vec())], vec![Some(b"0".to_vec())]]
     );
+    db.transaction(|tx| {
+        tx.query("CREATE TABLE public.payload(body TEXT)", &[], 0)?;
+        tx.query("INSERT INTO public.payload VALUES('original')", &[], 0)
+    })
+    .unwrap();
+    let mut tx = db.begin().unwrap();
+    assert_eq!(
+        tx.query(
+            "UPDATE public.payload SET body=hex(zeroblob(600000)) RETURNING body",
+            &[],
+            1
+        )
+        .unwrap_err(),
+        "result byte cap"
+    );
+    assert!(tx
+        .query("UPDATE public.payload SET body='later'", &[], 0)
+        .is_err());
+    assert!(tx.commit().is_err());
+    assert_eq!(
+        db.select("SELECT body FROM public.payload", &[], 1)
+            .unwrap(),
+        vec![vec![Some(b"original".to_vec())]]
+    );
+    db.transaction(|tx| tx.query("UPDATE public.payload SET body='recovered'", &[], 0))
+        .unwrap();
     drop(db);
     std::fs::remove_file(path).unwrap();
 }
