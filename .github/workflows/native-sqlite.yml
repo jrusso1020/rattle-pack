@@ -1,5 +1,13 @@
 name: Native SQLite opt-in conditional acceptance
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native/sqlite/**'
+      - '.github/workflows/native-sqlite.yml'
+      - 'crates/db/**'
+      - 'scripts/stage'
+      - 'scripts/fetch-rattle'
   workflow_dispatch:
     inputs:
       expected_head:
@@ -13,17 +21,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measured-proof:
+    # Same-repository owner PRs in the explicit native SQLite branch namespace.
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.user.login == github.repository_owner && startsWith(github.head_ref, 'sqlite/native-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.expected_head }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
           persist-credentials: false
           fetch-depth: 0
       - name: Verify immutable lifecycle and proof inputs
         env:
-          EXPECTED: ${{ inputs.expected_head }}
+          EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
