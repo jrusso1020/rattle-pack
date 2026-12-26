@@ -34,9 +34,15 @@ fn main() {
     let mut forged = token.as_bytes().to_vec();
     forged[0] = if forged[0] == b'a' { b'b' } else { b'a' };
     assert_eq!(get(&forged, &mut store), Status::Unauthorized);
+    // Keep both entries in the store so expiry cannot pass via eviction.
+    let short = store.issue(7u32, 1).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(Sessions::verify(short.as_bytes(), &store).is_none());
+    assert_eq!(get(short.as_bytes(), &mut store), Status::Unauthorized);
+    assert_eq!(get(token.as_bytes(), &mut store), Status::Ok);
     assert!(store.revoke(token.as_bytes()).unwrap());
     assert_eq!(get(token.as_bytes(), &mut store), Status::Unauthorized);
     println!(
-        "Accepted the issued credential and rejected both forgery and replay after revocation."
+        "Accepted the issued credential and rejected forgery, expiry and replay after revocation."
     );
 }
