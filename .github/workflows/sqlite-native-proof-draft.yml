@@ -2,7 +2,7 @@ name: SQLite native conditional proof draft
 # UNVERIFIED branch-only experiment. Never register on main to run this attempt.
 on:
   push:
-    branches: [sqlite/native-proof-attempt-1]
+    branches: [sqlite/native-proof-attempt-2]
 permissions:
   contents: read
 concurrency:
