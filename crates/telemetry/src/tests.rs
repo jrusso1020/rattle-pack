@@ -28,11 +28,7 @@ fn elapsed_boundaries_and_label_safety() {
     assert!(r.http(Http::new(b"GET", "/notes/:id", 200), 0, 0));
     let text = r.prometheus();
     assert!(!text.contains("SECRET"));
-    assert_eq!(
-        text.matches("# TYPE pack_duration_http_server_duration")
-            .count(),
-        1
-    );
+    assert_eq!(text.matches("# TYPE pack_http_server_duration").count(), 1);
     assert!(text.contains("method=\"OTHER\",route=\"unmatched\",status=\"5xx\",le=\"100\"} 1\n"));
     assert!(text.contains("le=\"+Inf\"} 2\n"));
     assert!(text.contains("status=\"5xx\"} 10000101\n"));

@@ -227,7 +227,11 @@ fn write_histogram(out: &mut String, s: &Series, first: bool) {
     else {
         return;
     };
-    let name = format!("pack_duration_{}_microseconds", s.name);
+    let name = if s.http.is_some() {
+        String::from("pack_http_server_duration_microseconds")
+    } else {
+        format!("pack_duration_{}_microseconds", s.name)
+    };
     if first {
         let _ = writeln!(out, "# TYPE {name} histogram");
     }

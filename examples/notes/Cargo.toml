@@ -14,3 +14,5 @@ rust-compat = []
 pack_db = { path = "../../crates/db" }
 pack_http = { path = "../../crates/http" }
 pack_http_server = { path = "../../crates/http_server" }
+pack_log = { path = "../../crates/log" }
+pack_telemetry = { path = "../../crates/telemetry" }

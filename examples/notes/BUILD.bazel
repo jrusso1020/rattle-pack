@@ -7,6 +7,8 @@ rattle_binary(
         "//crates/db:pack_db",
         "//crates/http:pack_http",
         "//crates/http_server:pack_http_server",
+        "//crates/log:pack_log",
+        "//crates/telemetry:pack_telemetry",
         "@rattle//library/std",
     ],
 )
