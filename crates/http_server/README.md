@@ -202,3 +202,39 @@ application/configuration/listener errors stop all workers. Startup is not atomi
 panics are outside typed recovery. Contexts are consumed and dropped on success or
 error. The [full contract and acceptance](../../docs/plans/http-concurrency.md) explains
 error precedence, counters and native panic limits. Sequential methods are unchanged.
+
+## Protect a read-only route
+
+Run `cargo run --offline -p pack_http_server --example protected` to dispatch
+[synthetic team reports](examples/protected.rs). Register `auth::Protected` as
+the route handler and avoid an earlier public route matching the same path.
+The endpoint receives the verified principal and raw captures. It never receives
+the credential. Each request requires a fresh check, including HEAD via GET.
+
+The guard accepts exactly one Authorization field with a case-insensitive
+Bearer scheme, one space and 1–512 ASCII letters, digits or `-._~` after
+parser trimming. It rejects every Cookie field, including mixed credentials.
+It never takes tokens from the URL or body. Keep credentials out of logs,
+URLs and traces. Denials have empty bodies. Missing, malformed, rejected or
+expired credentials yield 401 with a Bearer challenge, unavailable time yields
+503, and a failed permission check yields 403. Reserve header space for
+`Cache-Control: no-store` on success.
+
+The example uses a public fixture lookup and fixed clock. The verifier
+interface provides **no cryptographic verification**. Before considering real
+credentials, require verified TLS and a reviewed verifier that checks authenticity,
+issuer, audience, validity and revocation as appropriate. Trust the clock to
+return current Unix seconds and the policy to check resource access. A grant
+expires at equality. This bearer-only example lacks cookie sessions, browser
+CSRF defenses and OIDC. Do not adapt it to accept ambient credentials without
+adding CSRF protection.
+
+The guard and callbacks are handwritten Rust. Native linked proof checking
+covers existing Rattle contracts only. To exercise the example with the
+[pinned tools](../../docs/verification.md#rattle-on-linux) on PATH, run
+
+```sh
+dir=$(mktemp -d)/protected
+scripts/stage "$dir" crates/http_server/examples/protected.rs http http_server
+rattle-run --proved --threads 3 "$dir"
+```
