@@ -42,6 +42,7 @@ dependencies = [
  "pack_db",
  "pack_http",
  "pack_http_server",
+ "pack_sqlite",
 ]
 
 [[package]]
@@ -103,3 +104,11 @@ version = "0.6.0"
 [[package]]
 name = "pack_pg_wire"
 version = "0.6.0"
+
+[[package]]
+name = "pack_sqlite"
+version = "0.0.0"
+dependencies = [
+ "pack_db",
+ "pack_model",
+]
