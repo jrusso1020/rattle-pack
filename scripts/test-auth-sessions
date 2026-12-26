@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Verify only the explicit linked session example and its adjacent evidence.
+set -euo pipefail
+exe=${1:-bazel-bin/crates/http_server/sessions}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export LC_ALL=C
+for symbol in digest equal random; do
+  echo "pack_http_server::auth::sessions::crypto::pack_session_$symbol"
+done > "$work/expected"
+sed -n 's/^axiom \([^,]*\),.*/\1/p' "$exe.verdict.axioms" | sort > "$work/actual"
+diff -u "$work/expected" "$work/actual"
+"$exe"
+# Loading only the null provider disables automatic default provider loading
+# in this process. No machine-wide configuration or OS entropy source changes.
+cat > "$work/null.cnf" <<'CONF'
+openssl_conf = init
+[init]
+providers = providers
+[providers]
+null = no_crypto
+[no_crypto]
+activate = 1
+CONF
+OPENSSL_CONF="$work/null.cnf" "$exe" --expect-outage

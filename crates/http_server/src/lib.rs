@@ -1,4 +1,6 @@
 //! Handlers and bounded sequential loopback serving over pack_http.
+pub mod auth;
+
 use pack_http::{
     encode_response, encode_response_headers, validate_response_headers, ContentType, ParseError,
     Request, RequestParser, ResponseFieldError, Status,

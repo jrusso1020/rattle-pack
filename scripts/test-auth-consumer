@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Exercise principal-wide revocation as a caller with only the server dependency.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+ln -s "$PWD" "$work/pack"
+mkdir "$work/src"
+cat > "$work/Cargo.toml" <<'TOML'
+[package]
+name = "session-reader"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+pack_http_server = { path = "pack/crates/http_server", features = ["openssl-sessions"] }
+TOML
+cat > "$work/src/main.rs" <<'RS'
+use pack_http_server::auth::sessions::Sessions;
+
+fn main() {
+    let mut store = Sessions::new(3);
+    let first = store.issue(7u32, 300).unwrap();
+    let second = store.issue(7, 300).unwrap();
+    let other = store.issue(8, 300).unwrap();
+    assert_eq!(store.revoke_all(7), 2);
+    assert!(Sessions::verify(first.as_bytes(), &store).is_none());
+    assert!(Sessions::verify(second.as_bytes(), &store).is_none());
+    assert_eq!(Sessions::verify(other.as_bytes(), &store).unwrap().principal, 8);
+}
+RS
+cargo run --offline --manifest-path "$work/Cargo.toml"
