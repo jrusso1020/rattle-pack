@@ -239,7 +239,7 @@ scripts/stage "$dir" crates/http_server/examples/protected.rs http http_server
 rattle-run --proved --threads 3 "$dir"
 ```
 
-### Optional opaque bearer sessions (Cargo only)
+### Optional opaque bearer sessions
 
 With stable Rust and OpenSSL 3 development libraries installed, try the
 [protected report](examples/sessions.rs) with a freshly generated, disposable
@@ -278,7 +278,39 @@ provider configuration, and the [foreign calls](src/auth/sessions/crypto.rs)
 to [RAND_priv_bytes](https://docs.openssl.org/master/man3/RAND_bytes/),
 [EVP_Q_digest](https://docs.openssl.org/3.4/man3/EVP_DigestInit/) and
 [CRYPTO_memcmp](https://docs.openssl.org/master/man3/CRYPTO_memcmp/).
-The default build does not link this adapter. The pinned native Rattle
-runner lacks support for its Cargo link attribute and the FFI has no
-Rattle contracts. Native checks cover the original guard example and
-existing package contracts only. There is no fallback verifier.
+The default Cargo and native targets do not link this adapter.
+There is no fallback verifier.
+
+#### Native linked sessions
+
+On x86-64 Linux, install the OpenSSL 3 development headers and libraries.
+Use [Bazel 9.3.1 and the pinned Rattle checkout](../../docs/verification.md#separate-crates)
+with prebuilt evidence and set `RATTLE` to the inner Rattle module directory.
+From the repository root, build and run the manual target.
+
+```sh
+bazel build --override_module=rattle="$RATTLE" --define checked=take --jobs=2 \
+  --sandbox_default_allow_network=false //crates/http_server:sessions
+scripts/test-auth-sessions
+```
+
+The check inspects the linked verdict, exercises the protected report with
+an issued token, a forgery and a revoked token, then runs a fresh process
+with only the OpenSSL null provider. It checks that issuance and revocation
+report provider errors and verification denies access. This simulates
+provider unavailability without modifying system entropy or global settings.
+
+Native consumers select `//crates/http_server:pack_http_server.sessions`
+in place of the plain server library. The crate name stays `pack_http_server`.
+Copy the [binary target's](BUILD.bazel) explicit `cc_deps`, `foreign_stack`
+and three fully qualified `axioms` into the consuming binary. The linked
+verdict is conditional on the three [private imports](src/auth/sessions/native.rs)
+implemented by the [C bridge](session_crypto.c). They generate 32 random
+bytes, hash exactly 64 input bytes into 32 bytes, and compare two 32-byte
+digests. The bridge must honor the buffer sizes, retain no pointers and
+return 1 only on success or equality. Inspect
+`bazel-bin/crates/http_server/sessions.verdict.axioms` for the precise
+assumptions. Rattle checks existing contracts under these assumptions.
+The executable, backend, linker and libc remain trusted. There is no
+functional proof of authentication, entropy, timing, the ABI,
+C or OpenSSL.

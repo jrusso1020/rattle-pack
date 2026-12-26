@@ -1,3 +1,5 @@
 module(name = "rattle_pack", version = "0.6.0")
 
 bazel_dep(name = "rattle")
+
+bazel_dep(name = "rules_cc", version = "0.2.18")

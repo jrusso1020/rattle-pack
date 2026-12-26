@@ -24,13 +24,7 @@ pub(super) fn generate() -> Result<Token, Error> {
     if unsafe { RAND_priv_bytes(random.as_mut_ptr(), random.len() as c_int) } != 1 {
         return Err(Error::Crypto);
     }
-    let mut token = Token([0; 64]);
-    let hex = b"0123456789abcdef";
-    for (chunk, byte) in token.0.as_chunks_mut::<2>().0.iter_mut().zip(random) {
-        chunk[0] = hex[(byte >> 4) as usize];
-        chunk[1] = hex[(byte & 15) as usize];
-    }
-    Ok(token)
+    Ok(Token::encode(random))
 }
 
 pub(super) struct Digest([u8; 32]);

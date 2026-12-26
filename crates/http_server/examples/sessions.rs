@@ -1,11 +1,18 @@
 //! Exercise an opaque credential without printing it or opening a socket.
 use pack_http::{RequestParser, Status};
-use pack_http_server::auth::sessions::{unix_seconds, Sessions};
+use pack_http_server::auth::sessions::{unix_seconds, Error, Sessions};
 use pack_http_server::auth::Protected;
 use pack_http_server::{Dispatcher, Handler, Response};
 
 fn main() {
     let mut store = Sessions::new(2);
+    if std::env::args().nth(1).as_deref() == Some("--expect-outage") {
+        assert_eq!(store.issue(7u32, 300).err(), Some(Error::Crypto));
+        assert_eq!(store.revoke(&[b'a'; 64]), Err(Error::Crypto));
+        assert!(Sessions::verify(&[b'a'; 64], &store).is_none());
+        println!("OpenSSL provider unavailable. Issuance, revocation and lookup failed closed.");
+        return;
+    }
     let token = store.issue(7u32, 300).unwrap();
     let guard = Protected {
         verify: Sessions::verify,

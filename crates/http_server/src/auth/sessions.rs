@@ -1,4 +1,5 @@
-//! Opt-in OpenSSL 3 bearer sessions for the Cargo compatibility build.
+//! Opt-in OpenSSL 3 bearer sessions.
+#[cfg_attr(not(feature = "rust-compat"), path = "sessions/native.rs")]
 mod crypto;
 use super::Grant;
 use crypto::Digest;
@@ -8,6 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Token([u8; 64]);
 
 impl Token {
+    fn encode(random: [u8; 32]) -> Self {
+        let mut token = Token([0; 64]);
+        let hex = b"0123456789abcdef";
+        for (i, byte) in random.iter().enumerate() {
+            token.0[2 * i] = hex[(byte >> 4) as usize];
+            token.0[2 * i + 1] = hex[(byte & 15) as usize];
+        }
+        token
+    }
+
     /// Expose only for confidential delivery to the client.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
