@@ -4,7 +4,11 @@ mod model;
 mod schema;
 
 use model::{History, NewNote, Note, StorageError};
-use pack_db::{Id, Postgres, Uuid};
+use pack_db::{Database, Id, Postgres, Uuid, WriteSession};
+trait Store: Database<Tx: WriteSession> {}
+impl<D: Database<Tx: WriteSession>> Store for D {}
+#[cfg(feature = "sqlite")]
+mod sqlite;
 use pack_http::{encode_response, Request, RequestParser, Status};
 use pack_http_server::{param, Dispatcher, Handler, HandlerFn, Param, Response};
 use std::io::{ErrorKind, Read, Write};
@@ -60,7 +64,7 @@ fn history_view(query: &[u8]) -> Option<(HistoryView, Option<Id>)> {
     Some((history, after))
 }
 
-fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), StorageError> {
+fn route<D: Store>(repo: &D, request: Request) -> Result<(Status, Vec<u8>), StorageError> {
     let path = request.target.as_slice();
     let method = request.method.as_slice();
     if method == b"POST" && path == b"/notes" {
@@ -166,48 +170,48 @@ fn route(repo: &Postgres<'_>, request: Request) -> Result<(Status, Vec<u8>), Sto
     Ok((Status::NotFound, Vec::new()))
 }
 
-fn read_by_uuid(
+fn read_by_uuid<D: Store>(
     _request: &Request,
     params: &[Param],
-    repo: &mut &Postgres<'_>,
+    repo: &mut &D,
 ) -> Result<Option<Response>, StorageError> {
     let Some(key) = param(params, b"key").and_then(Uuid::parse) else {
         return Ok(None);
     };
-    Ok(Note::by_public_id(repo, key)?.map(|value| Response::new(Status::Ok, value.into_bytes())))
+    Ok(Note::by_public_id(*repo, key)?.map(|value| Response::new(Status::Ok, value.into_bytes())))
 }
 
-fn read_identifier(
+fn read_identifier<D: Store>(
     _request: &Request,
     params: &[Param],
-    repo: &mut &Postgres<'_>,
+    repo: &mut &D,
 ) -> Result<Option<Response>, StorageError> {
     let Some(key) = param(params, b"id").and_then(Id::parse) else {
         return Ok(None);
     };
-    Ok(Note::identifier(repo, key)?
+    Ok(Note::identifier(*repo, key)?
         .map(|value| Response::new(Status::Ok, value.to_string().into_bytes())))
 }
 
-fn read_created_at(
+fn read_created_at<D: Store>(
     _request: &Request,
     params: &[Param],
-    repo: &mut &Postgres<'_>,
+    repo: &mut &D,
 ) -> Result<Option<Response>, StorageError> {
     let Some(key) = param(params, b"id").and_then(Id::parse) else {
         return Ok(None);
     };
-    Ok(Note::creation_time(repo, key)?
+    Ok(Note::creation_time(*repo, key)?
         .map(|value| Response::new(Status::Ok, value.to_string().into_bytes())))
 }
 
-fn read_revisions(
+fn read_revisions<D: Store>(
     _request: &Request,
     params: &[Param],
-    repo: &mut &Postgres<'_>,
+    repo: &mut &D,
 ) -> Result<Option<Response>, StorageError> {
     if let Some(id) = param(params, b"id").and_then(Id::parse) {
-        if let Some(history) = Note::history(repo, id)? {
+        if let Some(history) = Note::history(*repo, id)? {
             let mut body = Vec::new();
             for entry in history {
                 body.extend_from_slice(entry.version.get().to_string().as_bytes());
@@ -221,20 +225,20 @@ fn read_revisions(
     Ok(None)
 }
 
-fn read_note(
+fn read_note<D: Store>(
     _request: &Request,
     params: &[Param],
-    repo: &mut &Postgres<'_>,
+    repo: &mut &D,
 ) -> Result<Option<Response>, StorageError> {
     if let Some(id) = param(params, b"id").and_then(Id::parse) {
-        if let Some(body) = Note::read_body(repo, id)? {
+        if let Some(body) = Note::read_body(*repo, id)? {
             return Ok(Some(Response::new(Status::Ok, body.into_bytes())));
         }
     }
     Ok(None)
 }
 
-fn serve(mut stream: TcpStream, repo: &Postgres<'_>) -> std::io::Result<()> {
+fn serve<D: Store>(mut stream: TcpStream, repo: &D) -> std::io::Result<()> {
     let timeout = Duration::from_secs(5);
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -301,6 +305,14 @@ fn main() -> u8 {
 
 fn run() -> u8 {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "sqlite")]
+    if args.first().map(String::as_str) == Some("--sqlite") {
+        if args.len() != 2 {
+            eprintln!("Usage: notes --sqlite FILE");
+            return 2;
+        }
+        return sqlite::run(&args[1]);
+    }
     if !args.is_empty() {
         return schema::run(&args);
     }
@@ -313,13 +325,17 @@ fn serve_local() {
         .unwrap()
         .with_pool(1, Duration::ZERO)
         .unwrap();
+    serve_database(&repo);
+}
+
+fn serve_database<D: Store>(repo: &D) {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
     let listener = TcpListener::bind(addr).expect("could not bind loopback");
     println!("Ready on 127.0.0.1:8080");
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = serve(stream, &repo);
+                let _ = serve(stream, repo);
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
