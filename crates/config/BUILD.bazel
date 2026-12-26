@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "pack_config",
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "config_test",
+    crate = ":pack_config",
+)

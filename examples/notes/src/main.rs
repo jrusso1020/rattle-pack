@@ -3,6 +3,8 @@ mod migrations;
 mod model;
 mod observe;
 mod schema;
+#[cfg(feature = "sqlite")]
+mod sqlite_runtime;
 
 use model::{History, NewNote, Note, StorageError};
 use pack_db::{Id, Postgres, Uuid};
@@ -338,6 +340,18 @@ fn main() -> u8 {
 
 fn run() -> u8 {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() > 1 && args.iter().any(|arg| arg == "--telemetry") {
+        eprintln!("Use --telemetry alone with PostgreSQL. SQLite telemetry is unsupported.");
+        return 2;
+    }
+    #[cfg(feature = "sqlite")]
+    if args.first().map(String::as_str) == Some("--sqlite") {
+        if args.len() != 2 || args[1].starts_with("--") {
+            eprintln!("Usage: notes --sqlite FILE");
+            return 2;
+        }
+        return sqlite_runtime::run();
+    }
     let enabled = args.len() == 1 && args[0] == "--telemetry";
     if !enabled && !args.is_empty() {
         return schema::run(&args);

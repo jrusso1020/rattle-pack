@@ -9,6 +9,7 @@ repository = "https://github.com/jrusso1020/rattle-pack"
 [features]
 default = ["rust-compat"]
 rust-compat = []
+sqlite = ["dep:pack_sqlite"]
 
 [dependencies]
 pack_db = { path = "../../crates/db" }
@@ -16,3 +17,5 @@ pack_http = { path = "../../crates/http" }
 pack_http_server = { path = "../../crates/http_server" }
 pack_log = { path = "../../crates/log" }
 pack_telemetry = { path = "../../crates/telemetry" }
+
+pack_sqlite = { path = "../../experiments/sqlite", optional = true }

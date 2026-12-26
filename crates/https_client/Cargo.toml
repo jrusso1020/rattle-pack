@@ -1,0 +1,12 @@
+[package]
+name = "pack_https_client"
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+pack_http_client = { path = "../http_client" }
+
+# Opt in explicitly. Plain HTTP consumers need neither C nor OpenSSL.
+[workspace]

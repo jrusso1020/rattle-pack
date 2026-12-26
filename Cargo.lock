@@ -43,6 +43,7 @@ dependencies = [
  "pack_http",
  "pack_http_server",
  "pack_log",
+ "pack_sqlite",
  "pack_telemetry",
 ]
 
@@ -50,6 +51,7 @@ dependencies = [
 name = "pack-stock-service"
 version = "0.6.0"
 dependencies = [
+ "pack_config",
  "pack_db",
  "pack_http",
  "pack_http_server",
@@ -58,6 +60,10 @@ dependencies = [
 
 [[package]]
 name = "pack_check"
+version = "0.6.0"
+
+[[package]]
+name = "pack_config"
 version = "0.6.0"
 
 [[package]]
@@ -105,6 +111,14 @@ version = "0.6.0"
 [[package]]
 name = "pack_pg_wire"
 version = "0.6.0"
+
+[[package]]
+name = "pack_sqlite"
+version = "0.0.0"
+dependencies = [
+ "pack_db",
+ "pack_model",
+]
 
 [[package]]
 name = "pack_telemetry"

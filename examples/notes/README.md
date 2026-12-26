@@ -99,6 +99,8 @@ the existing 404 fallback. POST and the sequential socket loop remain app-owned.
 
 ## Local telemetry
 
+Telemetry is available only with PostgreSQL. Combining `--telemetry` with other arguments exits with status 2.
+
 On Linux with a disposable migrated Notes database, run the following from the repository root.
 
 ```sh
@@ -119,3 +121,17 @@ The flag enables the metrics endpoint and structured JSON on stderr. Without the
 Sampled requests produce an HTTP span and child records from up to 32 retained driver events. Each child reports the driver's measured duration. Log time is the request completion time, since the query log has no absolute timestamps. This correlation requires the sequential Notes server. Do not share a query log across concurrent requests. Missing or invalid parents start a sampled trace using Linux entropy. A valid unsampled parent suppresses spans. Entropy or sink failures lose observations and never replay requests. Keep this demo private because callers can influence sampling and read aggregate counts.
 
 Stop the server before running `python3 examples/notes/test-telemetry.py target/debug/pack-notes`. This Linux smoke test starts its own processes and inserts synthetic rows in the disposable database. It requires port 8080 free and uses /dev/full to exercise a failing sink.
+
+## Experimental SQLite runtime mode
+
+PostgreSQL remains the default. On Linux with system SQLite installed:
+
+```
+cargo run --offline -p pack-notes --features sqlite -- --sqlite /tmp/fresh-notes.db
+```
+
+This explicit opt-in applies/checks SQLite migrations and serves the same routes
+on 127.0.0.1:8080. Existing administrative commands remain PostgreSQL commands.
+This is Rust compatibility functionality, not a proof-enabled native adapter.
+See [the experimental adapter](../../experiments/sqlite/README.md) for tests and
+limits; prototype schema identities are not a released compatibility promise.

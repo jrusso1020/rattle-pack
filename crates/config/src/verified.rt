@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+
+#[total]
+pub fn permits(secret: bool, request_secret: bool) -> bool
+    ensures allowed { result ≡ true → request_secret ≡ secret }
+    ensures matching { request_secret ≡ secret → result ≡ true }
+{
+    secret == request_secret
+}
