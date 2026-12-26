@@ -1,5 +1,7 @@
 """Exercise an actual consumer with disposable OpenSSL credentials on loopback."""
+from contextlib import ExitStack
 from pathlib import Path
+import errno
 import os
 import socket
 import ssl
@@ -73,7 +75,7 @@ def serve(raw, mode, port):
                 except OSError:
                     break
                 time.sleep(0.12)
-        elif mode == "success":
+        elif mode in ("success", "ipv6"):
             peer.sendall(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"
                          b"Transfer-Encoding: chunked\r\n\r\n4\r\ndone\r\n0\r\n\r\n")
             assert peer.recv(1) == b""
@@ -87,18 +89,38 @@ def serve(raw, mode, port):
 
 
 def check(binary, mode):
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
+    family, ip = ((socket.AF_INET6, "::1") if mode == "ipv6"
+                  else (socket.AF_INET, "127.0.0.1"))
+    pending = mode in ("connect", "cancel-connect")
+    with ExitStack() as stack:
+        try:
+            listener = stack.enter_context(socket.socket(family))
+            listener.bind((ip, 0))
+        except OSError as err:
+            if mode == "ipv6" and err.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                print("ipv6 unavailable on this host", flush=True)
+                return
+            raise
         listener.settimeout(3)
         port = listener.getsockname()[1]
+        if pending:
+            # Linux accepts one queued connection with backlog zero. Hold it
+            # until the client exits, so the next TCP handshake cannot finish.
+            listener.listen(0)
+            filler = stack.enter_context(socket.create_connection((ip, port), timeout=3))
+        else:
+            listener.listen()
         ca = "other.pem" if mode == "unknown" else "root.pem"
         with subprocess.Popen([binary, ca, str(port), mode]) as proc:
             try:
-                if mode != "precancel":
+                if not pending and mode != "precancel":
                     with listener.accept()[0] as raw:
                         serve(raw, mode, port)
                 assert proc.wait(timeout=3) == 0, mode
+                if pending:
+                    queued, address = listener.accept()
+                    with queued:
+                        assert address == filler.getsockname()
                 listener.setblocking(False)
                 try:
                     listener.accept()[0].close()
@@ -119,7 +141,7 @@ with tempfile.TemporaryDirectory() as tmp:
     issue("intermediate", "root")
     for leaf in ("leaf", "expired", "missing"):
         issue(leaf, "intermediate", True, leaf == "expired")
-    for case in ("success", "wrong", "unknown", "expired", "missing", "plain",
+    for case in ("success", "ipv6", "connect", "cancel-connect", "wrong", "unknown", "expired", "missing", "plain",
                  "precancel", "cancel", "cancel-read", "stall", "read", "write",
                  "drip", "eof", "truncated"):
         check(binary, case)

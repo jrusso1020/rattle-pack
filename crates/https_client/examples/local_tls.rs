@@ -22,7 +22,8 @@ fn main() {
         "upstream.test"
     };
     let url = format!("https://{name}:{}", args[2]);
-    let ips = ["127.0.0.2".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+    let selected = if mode == "ipv6" { "::1" } else { "127.0.0.1" };
+    let ips = ["127.0.0.2".parse().unwrap(), selected.parse().unwrap()];
     let origin = Origin::new(url.as_bytes(), &ips, 1).unwrap();
     let request = if mode == "write" {
         http.post_json(b"/orders", &vec![b'x'; 8388608]).unwrap()
@@ -33,7 +34,7 @@ fn main() {
     if mode == "precancel" {
         token.cancel();
     }
-    let timer = if mode == "cancel" || mode == "cancel-read" {
+    let timer = if matches!(mode, "cancel" | "cancel-read" | "cancel-connect") {
         let other = token.clone();
         Some(std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(180));
@@ -49,7 +50,7 @@ fn main() {
         t.join().unwrap();
     }
     assert_eq!(http.in_flight(), 0);
-    if mode == "success" || mode == "eof" {
+    if matches!(mode, "success" | "eof" | "ipv6") {
         let response = result.unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"done");
@@ -59,7 +60,8 @@ fn main() {
         "wrong" | "unknown" | "expired" | "missing" => (Kind::Certificate, Phase::Handshake, false),
         "plain" => (Kind::Tls, Phase::Handshake, false),
         "stall" => (Kind::Timeout, Phase::Handshake, false),
-        "precancel" => (Kind::Cancelled, Phase::Connect, false),
+        "connect" => (Kind::Timeout, Phase::Connect, false),
+        "precancel" | "cancel-connect" => (Kind::Cancelled, Phase::Connect, false),
         "cancel" => (Kind::Cancelled, Phase::Handshake, false),
         "cancel-read" => (Kind::Cancelled, Phase::Read, true),
         "read" | "drip" => (Kind::Timeout, Phase::Read, true),
@@ -72,8 +74,12 @@ fn main() {
         (e.kind, e.phase, e.request_may_have_been_sent),
         (kind, phase, sent)
     );
-    if mode == "cancel" || mode == "cancel-read" {
+    if matches!(mode, "cancel" | "cancel-read" | "cancel-connect") {
         assert!(elapsed < Duration::from_millis(360));
+    }
+    if mode == "connect" {
+        assert!(elapsed >= Duration::from_millis(480));
+        assert!(elapsed < Duration::from_millis(850));
     }
     if mode == "drip" {
         assert!(elapsed >= Duration::from_millis(900));

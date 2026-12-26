@@ -58,9 +58,11 @@ scripts/https-client /tmp/local_tls
 The [example](examples/local_tls.rs) uses the public API. Both paths test a trusted
 chain, identity and observed SNI, wrong hostname, unrelated CA, expired leaf,
 missing intermediate, plaintext rejection, cancellation before connect and during
-handshake/read, stalled handshake/read/write, total timeout despite progress,
-authenticated EOF and abrupt truncation. The harness checks for extra connections.
-It does not exercise public DNS, a real blackholed TCP route or IPv6 networking.
+connect/handshake/read, stalled connect/handshake/read/write, total timeout despite
+progress, authenticated EOF and abrupt truncation. The harness checks for extra
+connections. Linux backlog saturation keeps a real TCP connect pending without
+changing the routing table. The IPv6 case uses ::1 with the same DNS identity and
+reports when the host lacks IPv6 loopback. No public DNS or external route is used.
 
 For a separate native source file, run
 `scripts/rattle-https /tmp/reader /absolute/path/to/src/main.rs`.
