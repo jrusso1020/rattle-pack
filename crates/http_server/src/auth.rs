@@ -1,5 +1,8 @@
 //! Bearer-only route guard. The application supplies trusted verification,
-//! time and policy. This module implements no cryptography or cookie sessions.
+//! time and policy. For opaque tokens see the optional sessions adapter. No cookie sessions.
+#[cfg(feature = "openssl-sessions")]
+pub mod sessions;
+
 use super::{Handler, Param, Response};
 use pack_http::{Request, Status};
 

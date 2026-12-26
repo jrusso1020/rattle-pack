@@ -9,6 +9,11 @@ description = "Small in-process HTTP handlers and dispatch for Rattle"
 [features]
 default = ["rust-compat"]
 rust-compat = ["pack_http/rust-compat"]
+openssl-sessions = ["rust-compat"]
 
 [dependencies]
 pack_http = { path = "../http", default-features = false }
+
+[[example]]
+name = "sessions"
+required-features = ["openssl-sessions"]

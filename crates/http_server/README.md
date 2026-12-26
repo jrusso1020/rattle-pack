@@ -238,3 +238,47 @@ dir=$(mktemp -d)/protected
 scripts/stage "$dir" crates/http_server/examples/protected.rs http http_server
 rattle-run --proved --threads 3 "$dir"
 ```
+
+### Optional opaque bearer sessions (Cargo only)
+
+With stable Rust and OpenSSL 3 development libraries installed, try the
+[protected report](examples/sessions.rs) with a freshly generated, disposable
+credential. No database, external service or account is involved.
+
+```sh
+cargo run --offline -p pack_http_server --features openssl-sessions --example sessions
+cargo test --offline -p pack_http_server --features openssl-sessions --lib auth::sessions
+```
+
+Enable `openssl-sessions` on the `pack_http_server` dependency. Use
+`auth::sessions::Sessions::new(limit)` as the caller-owned context and pass
+`Sessions::verify` and `unix_seconds` to `Protected`. Authenticate the caller
+before issuing a token. Choose a short lifetime in seconds and a small
+capacity. Only deliver the returned secret over verified TLS. Never log it.
+Treat the original request, token buffers and memory dumps as sensitive.
+There is no guarantee of memory erasure.
+
+Each token encodes 32 random bytes as 64 lowercase hex characters. The
+store keeps a SHA-256 digest of the wire token, a principal and an exclusive
+Unix expiry. This design is for high-entropy tokens only. Each lookup scans
+the bounded store and compares fixed-size digests with OpenSSL. Only the
+digest comparison has a constant-time guarantee. Verification errors deny
+access. Issuance rejects zero or overflowing lifetimes and a full store.
+Expired entries become unusable at expiry and are reclaimed on issuance.
+
+Keep one authoritative store. Serialize access across workers. Call
+`revoke(token)` to remove one credential or `revoke_all(principal)` for
+account-wide logout. Check errors before confirming logout. Revocation
+applies at the next lookup. In-flight actions may still finish. Restarting
+the process invalidates every session. There is no cross-process replication,
+identity provider, cookie transport or CSRF support.
+
+The feature trusts the system clock, the local OpenSSL 3 library and
+provider configuration, and the [foreign calls](src/auth/sessions/crypto.rs)
+to [RAND_priv_bytes](https://docs.openssl.org/master/man3/RAND_bytes/),
+[EVP_Q_digest](https://docs.openssl.org/3.4/man3/EVP_DigestInit/) and
+[CRYPTO_memcmp](https://docs.openssl.org/master/man3/CRYPTO_memcmp/).
+The default build does not link this adapter. The pinned native Rattle
+runner lacks support for its Cargo link attribute and the FFI has no
+Rattle contracts. Native checks cover the original guard example and
+existing package contracts only. There is no fallback verifier.
