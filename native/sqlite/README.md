@@ -67,3 +67,5 @@ file persists across independently opened sessions. Application modifications
 require their own reviewed proof input inventory and complete conditional verdict;
 the original acceptance verdict does not certify arbitrary consumer changes.
 The runtime-inputs-only mode remains diagnostic and cannot satisfy the proof gate.
+Installation requires a Git source checkout for provenance; this is validated
+before output creation. The installed consumer itself requires no Git checkout.
