@@ -108,6 +108,10 @@ jobs:
           BAZEL_SCOPE: consumers
           EXPECTED: ${{ steps.main-seed.outputs.digest }}
         run: scripts/ci-seed import "$EXPECTED"
+      - name: Stop pending exact action coverage review
+        run: |
+          echo '::error::Trusted seed restored; per-action coverage is not established. No proof retry authorized.'
+          exit 1
       - name: Run one hard-bounded full conditional attempt as nonroot
         env:
           SQLITE_PACKAGE_ACCEPTANCE: '1'
