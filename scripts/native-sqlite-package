@@ -23,7 +23,18 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
   with (report/'package-build.log').open('w') as log:
    # Analysis first: no compiler/proof actions run with --nobuild.
    subprocess.run([bazel,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
-   subprocess.run([bazel,'build',*flags,'//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
+   import importlib.util,json
+   spec=importlib.util.spec_from_file_location('cache_watch',repo/'scripts/sqlite-cache-watch.py');watch=importlib.util.module_from_spec(spec);spec.loader.exec_module(watch)
+   graph=subprocess.check_output([bazel,'aquery',*flags,'--output=jsonproto','--include_artifacts','--include_commandline','deps(@rattle_pack//ci:model-linked)'],cwd=client,text=True)
+   (report/'preflight-aquery.json').write_text(graph)
+   expected=watch.expected_from_graph(json.loads(graph))
+   (report/'expected-cache-actions.json').write_text(json.dumps(expected,indent=2))
+   spawn=report/'cache-preflight.json'
+   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),'@rattle_pack//ci:model-linked'],client,log,pathlib.Path(rattle)/'build/rattle',report,60)
+   watch.require_hits(spawn.read_text(),expected)
+   # Subsequent persistent action-cache hits may be omitted from SpawnExec logs.
+   # Prior exact disk-hit coverage plus continuous no-cold-theorem watch is required.
+   watch.monitored([bazel,'build',*flags,'//:consumer'],client,log,pathlib.Path(rattle)/'build/rattle',report,3900)
    binary=client/'bazel-bin/consumer'
    axioms=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
    actual=sorted(line.split()[1].rstrip(',') for line in axioms.splitlines() if line.startswith('axiom '))

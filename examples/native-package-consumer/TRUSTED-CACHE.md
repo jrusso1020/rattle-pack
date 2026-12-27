@@ -35,3 +35,36 @@ restore was executed locally. If strict no-cold-action execution is required eve
 after authenticated payload import, this patch is insufficient: review a supported
 Bazel cache-only mode or exact action-cache availability probe first. Do not retry
 an unchanged failing theorem merely because a valid seed archive exists.
+
+## Reviewed disk-hit preflight and bounded cold-action watcher
+
+The new preflight uses the SAME external workspace/output base, authenticated cache
+and flags as the final build. It queries actual action arguments/artifact paths,
+then builds model-linked for at most60seconds, requiring both exact model.tests
+and linked-theorem SpawnExec records to report cacheHit=true, runner="disk cache
+hit", successful status/exit code. Missing, malformed, duplicate, remote or mismatched
+records fail closed. Bazel9.3.1 official spawn.proto confirms these fields and notes
+persistent-action-cache hits are omitted: preflight must observe disk hits in the
+fresh output base; final build may legitimately omit them after preflight.
+
+An independent20ms poller scans ONLY its dedicated unified service cgroup and
+subgroups while both preflight and final build run. Actual execution of a
+pack_model --tests theorem with the protected output suffix causes CACHE_MISS and
+service failure; systemd's unchanged control-group stop kills remaining work.
+Permission/visibility failures also stop. Other library typing, linking and new
+consumer proofs remain enabled. The hardOOM/deadline guard is unchanged.
+Polling has a race: a compiler can start and consume CPU before the next scan,
+and a short-lived action can evade observation. This is minimal-cost detection,
+NOT a kernel guarantee of zero cold proof execution. Preflight successful disk-hit
+evidence is mandatory even if polling observes no process. No unsupported remote
+cache-only flag is used.
+
+Official schema: https://raw.githubusercontent.com/bazelbuild/bazel/9.3.1/src/main/protobuf/spawn.proto
+The public analysis artifact17959700690 external graph was inspected locally:
+actual RattleTheorem commands use --crate-name pack_model --tests --output and
+pack_model.tests.theorem / pack_model.tests.linked-theorem paths under
+external/rattle_pack+. Both selected commands resolved successfully with their
+listed artifact paths. Fixture negatives and source visibility tests passed.
+No real cache/preflight/build/proof or hosted execution occurred here. Package
+remains provisional; root must review the polling limitation before authorizing
+one guarded attempt after matching successful-main seed publication.
