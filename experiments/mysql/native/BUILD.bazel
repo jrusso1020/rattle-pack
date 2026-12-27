@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(
     name = "registry",
@@ -19,6 +19,30 @@ rattle_binary(
     ]],
     foreign_stack = 524288,
     crate_edition = "2021",
+    deps = ["//crates/db:pack_db", "@rattle//library/std"],
+    tags = ["manual"],
+)
+
+# Generated siblings preserve audited implementation bytes; no .rt #[path] alias.
+genrule(
+    name = "library_sources",
+    srcs = ["lib.rs", "adapter.rs", "boundary.rt", "driver.rs", "error.rs", "//experiments/mysql:src/plan.rs"],
+    outs = ["generated/lib.rs", "generated/adapter.rs", "generated/boundary.rt", "generated/driver.rs", "generated/error.rs", "generated/plan.rs"],
+    cmd = "cp $(location lib.rs) $(location generated/lib.rs); " +
+          "cp $(location adapter.rs) $(location generated/adapter.rs); " +
+          "cp $(location boundary.rt) $(location generated/boundary.rt); " +
+          "cp $(location driver.rs) $(location generated/driver.rs); " +
+          "cp $(location error.rs) $(location generated/error.rs); " +
+          "cp $(location //experiments/mysql:src/plan.rs) $(location generated/plan.rs)",
+)
+rattle_library(
+    name = "pack_mysql_native",
+    root = "generated/lib.rs",
+    srcs = [":library_sources"],
+    cc_deps = [":registry"],
+    crate_edition = "2021",
+    large = True,
+    visibility = ["//visibility:public"],
     deps = ["//crates/db:pack_db", "@rattle//library/std"],
     tags = ["manual"],
 )

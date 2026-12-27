@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(
+    name = "consumer",
+    cc_deps = [],
+    foreign_stack = 524288,
+    crate_edition = "2021",
+    axioms = ["pack_mysql_native::boundary::" + op for op in [
+        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows",
+    ]],
+    deps = ["@rattle_pack//crates/db:pack_db", "@rattle_pack//experiments/mysql/native:pack_mysql_native", "@rattle//library/std"],
+    tags = ["manual"],
+)

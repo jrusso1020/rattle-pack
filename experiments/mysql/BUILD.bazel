@@ -8,3 +8,5 @@ cc_library(
     visibility = ["//experiments/mysql/native:__pkg__"],
     tags = ["manual"],
 )
+
+exports_files(["src/plan.rs"], visibility = ["//experiments/mysql/native:__pkg__"])

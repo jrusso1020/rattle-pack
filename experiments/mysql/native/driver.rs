@@ -16,7 +16,7 @@ impl Connection {
   fn word(data:&[u8],pos:&mut usize)->Result<u32,Error>{let end=pos.checked_add(4).ok_or(Error::Result)?;let b=data.get(*pos..end).ok_or(Error::Result)?;*pos=end;Ok(u32::from_le_bytes([b[0],b[1],b[2],b[3]]))}
   let mut pos=0;let count=word(&data,&mut pos)? as usize;let cols=word(&data,&mut pos)? as usize;
   if count>max||cols>16||cols==0{return Err(Error::Result);}let mut rows=Vec::new();
-  for _ in 0..count{let mut row=Vec::new();for _ in 0..cols{let n=word(&data,&mut pos)?;if n==u32::MAX{row.push(None);}else{let end=pos.checked_add(n as usize).ok_or(Error::Result)?;row.push(Some(data.get(pos..end).ok_or(Error::Result)?.to_vec()));pos=end;}}rows.push(row);}
+  for _ in 0..count{let mut row=Vec::new();for _ in 0..cols{let n=word(&data,&mut pos)?;if n==u32::MAX{row.push(None);}else{if n>8192{return Err(Error::Result);}let end=pos.checked_add(n as usize).ok_or(Error::Result)?;row.push(Some(data.get(pos..end).ok_or(Error::Result)?.to_vec()));pos=end;}}rows.push(row);}
   if pos!=data.len(){return Err(Error::Result);}Ok(rows)
  }
 }

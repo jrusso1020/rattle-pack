@@ -37,3 +37,7 @@ image; real explicit-ID typed CRUD, no-op update, rollback, raw COMMIT rejection
 duplicate-key error followed by operation/commit rejection, process-reopen single
 row7/value11. Narrow boundary theorem passed with Auto. No shared full theorem,
 hosted execution, push, registry publication or release occurred.
+
+Public package candidate: `:pack_mysql_native`; external typed consumer and exact
+commands are documented in examples/native-mysql-consumer/README.md. This target
+reuses source through generated labels; no additional proof status is implied.
