@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(
+    name = "registry",
+    srcs = ["shim.c"],
+    copts = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread"],
+    linkopts = ["-pthread"],
+    deps = ["//experiments/mysql:connector"],
+    tags = ["manual"],
+)
+# PROVISIONAL shared Session consumer; full dependency proof remains unverified.
+rattle_binary(
+    name = "boundary_consumer",
+    root = "main.rs",
+    srcs = ["main.rs", "boundary.rt", "driver.rs", "adapter.rs", "plan.rs", "error.rs"],
+    cc_deps = [":registry"],
+    axioms = ["boundary_consumer::boundary::" + name for name in [
+        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows",
+    ]],
+    foreign_stack = 524288,
+    crate_edition = "2021",
+    deps = ["//crates/db:pack_db", "@rattle//library/std"],
+    tags = ["manual"],
+)
