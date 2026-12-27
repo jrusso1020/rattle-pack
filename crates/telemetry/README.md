@@ -25,3 +25,5 @@ Pass monotonic microsecond ticks to `Registry::http` and map the selected patter
 Use `Context::extract` with all traceparent values, `child` with a fresh random span ID, and `inject` for the next outbound request. Extraction accepts one lowercase version 00 value and retains the sampled bit. Invalid and duplicate headers yield None. The caller supplies nonzero, unique random IDs and chooses whether to trust incoming sampling. There is no tracestate or baggage handling.
 
 See [Notes](../../examples/notes#local-telemetry) for the HTTP and database integration.
+
+For opt-in HTTPS trace export, see [pack_otlp](../otlp). It runs in a separate Cargo workspace.

@@ -8,6 +8,9 @@ on:
       - '.github/workflows/https.yml'
       - 'MODULE.bazel'
       - 'crates/https_client/**'
+      - 'crates/otlp/**'
+      - 'crates/telemetry/BUILD.bazel'
+      - 'crates/telemetry/src/**'
       - 'crates/http_client/**'
       - 'crates/http/**'
       - '!crates/**/README.md'
@@ -51,13 +54,25 @@ jobs:
           mkdir -p upstream/rattle/build
           mv tools/bin/rattle upstream/rattle/build/
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
-      - name: Check the six foreign imports and run the native HTTPS client
+      - name: Check both native clients against the six HTTPS imports and exercise HTTPS
         shell: bash
         run: |
           "$RUNNER_TEMP/bazel" build --override_module=rattle="$RUNNER_TEMP/upstream/rattle" \
             --define checked=take --jobs=2 --sandbox_default_allow_network=false \
-            //crates/https_client:pack_https_client //crates/https_client:local_tls
-          client=bazel-bin/crates/https_client/local_tls
+            //crates/https_client:pack_https_client //crates/https_client:local_tls //crates/otlp:local
           printf 'pack_https_client::bridge::pack_tls_%s,\n' close connected free_roots roots start step > "$RUNNER_TEMP/expected"
-          awk '/^axiom / {print $2}' "$client.verdict.axioms" | LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected" -
-          scripts/https-client "$client"
+          for client in bazel-bin/crates/https_client/local_tls bazel-bin/crates/otlp/local; do
+            awk '/^axiom / {print $2}' "$client.verdict.axioms" | LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected" -
+          done
+          scripts/https-client bazel-bin/crates/https_client/local_tls
+      - name: Exercise native OTLP over loopback TLS with the pinned Collector
+        shell: bash
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/otelcol.XXXXXXXX")
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --retry 2 \
+            https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.120.0/otelcol_0.120.0_linux_amd64.tar.gz \
+            -o "$work/collector.tar.gz"
+          echo "542120312dd55a68239aef9e28a8516ff5024e92c9b58679511c0adcf4511694  $work/collector.tar.gz" | sha256sum -c -
+          tar -xzf "$work/collector.tar.gz" -C "$work" otelcol
+          # The harness checks the executable digest before starting the local receiver.
+          python3 crates/otlp/check.py --binary bazel-bin/crates/otlp/local --otelcol "$work/otelcol"
