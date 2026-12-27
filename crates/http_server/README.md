@@ -326,7 +326,7 @@ Keep one authoritative store. Serialize access across workers. Call
 `revoke(token)` to remove one credential or `revoke_all(principal)` for
 account-wide logout. Check errors before confirming logout. Revocation
 applies at the next lookup. In-flight actions may still finish. Restarting
-the process invalidates every session. There is no cross-process replication,
+the process invalidates every session. The bearer store has no cross-process replication,
 identity provider, cookie transport or CSRF support.
 
 The feature trusts the system clock, the local OpenSSL 3 library and
@@ -370,3 +370,64 @@ assumptions. Rattle checks existing contracts under these assumptions.
 The executable, backend, linker and libc remain trusted. There is no
 functional proof of authentication, entropy, timing, the ABI,
 C or OpenSSL.
+
+### Cookie sessions for same-origin POSTs
+
+Use the [cookie example](examples/cookies.rs) on a dedicated HTTPS origin.
+It simulates successful authentication and TLS in memory. It opens no
+listener. With the same prerequisites as the bearer example, run
+
+```sh
+cargo run --offline -p pack_http_server --features openssl-sessions --example cookies
+cargo test --offline -p pack_http_server --features openssl-sessions --test cookies
+bazel build --override_module=rattle="$RATTLE" --define checked=take --jobs=2 \
+  --sandbox_default_allow_network=false //crates/http_server:cookies
+bazel-bin/crates/http_server/cookies
+```
+
+1. Pin the lowercase DNS host on HTTPS port 443 in `Cookies::new`. Give
+   each origin its own store. Construct `Browser` per request. Assert
+   `Transport::TrustedTls` only after verified TLS termination and over a
+   trusted connection to that terminator. A direct plaintext listener must
+   use `Untrusted`. No request header establishes trust. Block direct access
+   to the backend, preserve Host and Origin and disable cross-origin access.
+2. Authenticate a synthetic principal before calling `Cookies::issue` on a
+   clean same-origin POST. It rejects existing cookies and Authorization.
+   The response sets `__Host-session` with Secure, HttpOnly, SameSite=Strict,
+   Path=/ and Max-Age equal to the lifetime in seconds. It omits Domain.
+   Keep lifetimes short. Server expiry remains authoritative.
+3. Read the independent 64-byte CSRF token from the no-store response body
+   and keep it in page memory. Send it as `X-CSRF-Token` with each POST,
+   including logout. Never put it in a cookie, URL or log. The server
+   compares its digest against the digest bound to this session. The caller
+   must prevent XSS and avoid logging request fields or response bodies.
+4. Register `CookieRoute::Post` with an explicit permission check and
+   `CookieRoute::Logout` for the current session. Logout revokes the
+   credential before clearing the cookie. Use `Cookies::revoke_all(id)` on
+   account changes to invalidate every session for that principal.
+   Revoked cookies and lost CSRF tokens require clearing
+   the browser cookie or waiting for expiry before fresh authentication.
+
+For a same-origin page, use the response from your authenticated login
+handler. The browser manages the HttpOnly cookie. Keep the other value
+local to this session and discard it after logout.
+
+```js
+async function openSession(loginResponse) {
+  if (!loginResponse.ok) throw new Error("Login failed")
+  const csrf = await loginResponse.text()
+  const post = path => fetch(path, {
+    method: "POST", mode: "same-origin", redirect: "error",
+    headers: { "X-CSRF-Token": csrf },
+  })
+  return { save: () => post("/save"), logout: () => post("/logout") }
+}
+```
+
+The [guard](src/auth/sessions/cookies.rs) requires exact Host and HTTPS
+Origin matches, and same-origin Fetch Metadata when supplied. Protected
+POSTs accept only one cookie pair, one CSRF header and no Authorization.
+Missing, ambiguous, forged or cross-site credentials yield empty 403
+responses. This scope excludes other methods, concurrent bearer credentials,
+OIDC and automatic TLS discovery. Native builds have the same three trusted
+imports as the bearer adapter. There is no formal proof of the CSRF policy.

@@ -59,3 +59,18 @@ rattle_binary(
     tags = ["manual"],
     deps = [":pack_http_server.sessions", "//crates/http:pack_http", "@rattle//library/std"],
 )
+
+rattle_binary(
+    name = "cookies",
+    root = "examples/cookies.rs",
+    srcs = ["examples/cookies.rs"],
+    axioms = [
+        "pack_http_server::auth::sessions::crypto::pack_session_" + symbol
+        for symbol in ["random", "digest", "equal"]
+    ],
+    cc_deps = [],
+    crate_edition = "2021",
+    foreign_stack = 524288,
+    tags = ["manual"],
+    deps = [":pack_http_server.sessions", "//crates/http:pack_http", "@rattle//library/std"],
+)
