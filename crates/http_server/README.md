@@ -2,7 +2,7 @@
 
 Small HTTP/1.1 app primitives over `pack_http`: handlers, named routes, explicit
 middleware, typed response helpers and bounded sequential or owned-worker loopback serving.
-The parser and wire encoding stay in `pack_http`. There are no framework dependencies.
+The request parser and buffered response encoder stay in `pack_http`. There are no framework dependencies.
 
 Start with the [native quickstart](../../examples/http-server/README.md) and its
 [complete source](../../examples/http-server/src/main.rs). It registers health and
@@ -155,7 +155,9 @@ These are regression/compiler-verdict checks, not new functional postconditions 
 routing, middleware, encoding or sockets. Parser contracts are unchanged.
 
 Bounded input helpers and owned concurrent workers are documented below.
-Production transport, TLS, upgrades, streaming and deployment are outside this slice.
+For a finite progress feed on a dedicated socket, see the [standalone SSE writer](SSE.md)
+and [runnable example](examples/events.rs). The buffered handler API is unchanged.
+Production transport, TLS, upgrades and deployment are outside this slice.
 
 The quickstart also demonstrates a fixed synthetic authorization-header check on
 `/private` and allowlisted CORS. It rejects duplicate Authorization/Origin values,
