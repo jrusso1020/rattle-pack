@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{.github/workflows,scripts,crates/db/examples,proof-cache}
-cp scripts/{ci-seed,fetch-rattle,stage,showcase,dispatch-inputs} "$work/scripts/"
+cp scripts/{ci-seed,fetch-rattle,stage,showcase,dispatch-inputs,notes-inputs} "$work/scripts/"
 cp .github/workflows/check.yml "$work/.github/workflows/"
 cd "$work"
 touch crates/db/examples/{fields,locks}.rs
@@ -240,4 +240,43 @@ invalid_client clients
 cp "$archive" "linked/${archive##*/}"
 scripts/ci-seed replay "$(tail -1 output | cut -d= -f2-)"
 cmp original-clients/transaction clients/transaction
+
+# The Notes pair is one cache unit. Never mix a partial pair with a
+# transaction, even if the transfer checksum matches.
+export DB_EXAMPLE=ci-server
+mv clients restored-transaction
+mkdir -p clients crates/telemetry crates/db/pg_wire/examples examples/notes/src/migrations
+echo server > clients/notes
+echo probe > clients/parameter
+chmod 755 clients/{notes,parameter}
+if scripts/ci-seed pack; then exit 1; fi
+GITHUB_EVENT_NAME=push scripts/ci-seed pack
+archive=$(tail -1 output | cut -d= -f2-)
+mv clients original-pair
+scripts/ci-seed collect
+expected=$(tail -1 output | cut -d= -f2-)
+for input in examples/notes/src/migrations/edit.sql crates/db/pg_wire/examples/parameter.rs \
+    crates/telemetry/changed crates/db/model/proofs/edit.antt; do
+  echo changed > "$input"
+  if scripts/ci-seed replay "$expected" || [[ -e clients ]]; then exit 1; fi
+  rm "$input"
+done
+echo unrelated >> crates/config/file
+scripts/ci-seed replay "$expected"
+diff -r original-pair clients
+mv clients restored-pair
+echo corrupt >> "linked/${archive##*/}"
+if scripts/ci-seed replay "$expected" || [[ -e clients ]]; then exit 1; fi
+rm malformed/transaction
+cp -p original-pair/notes malformed/
+invalid_client clients
+ln -s notes malformed/parameter
+invalid_client clients
+rm malformed/parameter
+cp -p original-pair/parameter malformed/
+chmod 644 malformed/parameter
+invalid_client clients
+chmod 755 malformed/parameter
+touch malformed/transaction
+invalid_client clients
 echo 'Verified archive round trip and rejected mismatched sources and provenance.'

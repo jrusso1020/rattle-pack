@@ -1,0 +1,6 @@
+# The server and parameter example share this read-only compiler mount.
+# The database fixture and runtime assertions run from the current checkout.
+notes_inputs=(
+  scripts/rattle scripts/stage examples/notes/src
+  crates/http crates/http_server crates/db crates/log crates/telemetry
+)

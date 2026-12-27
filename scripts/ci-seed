@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cache=${RUNNER_TEMP:?}/proof-cache
 scope=${DB_EXAMPLE:-${BAZEL_SCOPE:-}}
-if [[ $scope == ci-transaction ]]; then cache="$RUNNER_TEMP/clients"; fi
+if [[ $scope == ci-transaction || $scope == ci-server ]]; then cache="$RUNNER_TEMP/clients"; fi
 inputs() {
   echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_ARCH:?}"
   sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle || return 1
@@ -32,6 +32,11 @@ inputs() {
       [[ -z $(find scripts/rattle scripts/stage crates/db ! -type d ! -type f -print -quit) ]] || exit 2
       sha256sum scripts/showcase || return 1
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - scripts/rattle scripts/stage crates/db ;;
+    ci-server)
+      source scripts/notes-inputs || return 1
+      sha256sum scripts/showcase scripts/notes-inputs || return 1
+      [[ -z $(find "${notes_inputs[@]}" ! -type d ! -type f -print -quit) ]] || exit 2
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "${notes_inputs[@]}" ;;
     dispatch)
       source scripts/dispatch-inputs || return 1
       sha256sum scripts/showcase scripts/dispatch-inputs || return 1
@@ -76,12 +81,23 @@ lookup() {
   exit 1
 }
 
+# Reject any other entry before Notes merges in the transaction client.
+notes_pair() {
+  local unexpected
+  [[ -s $1/notes && -s $1/parameter ]] || return 1
+  unexpected=$(find "$1" -mindepth 1 ! \
+    \( -type f -links 1 -perm 0755 \( -name notes -o -name parameter \) \) -print -quit) || return 1
+  [[ -z $unexpected ]]
+}
+
 install_seed() {
   mkdir "$tmp/cache"
   zstd -dc "$1" | tar -C "$tmp/cache" -xf -
   # Linked cold builds require a fresh output directory. Never publish
   # a partial client tree, even when the archive itself was authentic.
-  if [[ $scope == ci-* ]]; then
+  if [[ $scope == ci-server ]]; then
+    notes_pair "$tmp/cache" || return 1
+  elif [[ $scope == ci-* ]]; then
     local client=$scope
     if [[ $scope == ci-transaction ]]; then client=transaction; fi
     local file="$tmp/cache/$client"
@@ -97,6 +113,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 case "$1" in
   pack)
     [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]] || exit 2
+    if [[ $scope == ci-server ]]; then notes_pair "$cache" || exit 1; fi
     path="$RUNNER_TEMP/$name"
     if [[ -n ${BAZEL_SCOPE:-} ]]; then
       tar -C "$cache" -cf - . | zstd -T2 -3 -f -o "$payload"
