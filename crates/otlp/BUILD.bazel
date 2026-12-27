@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+
+rattle_library(
+    name = "pack_otlp",
+    crate_edition = "2021",
+    tags = ["manual"],
+    deps = [
+        "//crates/https_client:pack_https_client",
+        "//crates/telemetry:pack_telemetry",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "local",
+    srcs = ["examples/local.rs"],
+    root = "examples/local.rs",
+    crate_edition = "2021",
+    tags = ["manual"],
+    axioms = [
+        "pack_https_client::bridge::pack_tls_" + symbol
+        for symbol in ["roots", "free_roots", "start", "connected", "step", "close"]
+    ],
+    cc_deps = [],
+    foreign_stack = 524288,
+    deps = [
+        ":pack_otlp",
+        "@rattle//library/std",
+    ],
+)

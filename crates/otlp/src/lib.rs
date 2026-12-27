@@ -224,13 +224,30 @@ impl Worker {
     }
 }
 
-// Deliberately accept only the canonical full-success object with JSON whitespace.
-// Never interpret an unknown or partial response as full delivery.
+// OTLP treats an empty partial_success message as full success. Match
+// tokens separately so whitespace inside a quoted key never changes its meaning.
 fn empty_ack(body: &[u8]) -> bool {
-    body.iter()
-        .filter(|b| !matches!(b, b' ' | b'\r' | b'\n' | b'\t'))
-        .copied()
-        .eq(b"{}".iter().copied())
+    fn skip(mut bytes: &[u8]) -> &[u8] {
+        while matches!(bytes.first(), Some(b' ' | b'\r' | b'\n' | b'\t')) {
+            bytes = &bytes[1..];
+        }
+        bytes
+    }
+    let Some(rest) = skip(body).strip_prefix(b"{") else {
+        return false;
+    };
+    let mut rest = skip(rest);
+    if let Some(after_key) = rest.strip_prefix(br#""partialSuccess""#) {
+        rest = skip(after_key);
+        for token in [b":", b"{", b"}"] {
+            let Some(next) = rest.strip_prefix(token) else {
+                return false;
+            };
+            rest = skip(next);
+        }
+    }
+    rest.strip_prefix(b"}")
+        .is_some_and(|tail| skip(tail).is_empty())
 }
 
 fn render(out: &mut String, span: &Span) -> std::fmt::Result {
@@ -264,6 +281,20 @@ fn render(out: &mut String, span: &Span) -> std::fmt::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledgments_require_a_single_empty_message() {
+        assert!(empty_ack(br#" { "partialSuccess" : { } } "#));
+        for invalid in [
+            r#"{"partial Success":{}}"#,
+            r#"{"partialSuccess":{"errorMessage":"warning"}}"#,
+            r#"{"partialSuccess":{},"partialSuccess":{}}"#,
+            r#"{"partialSuccess":{}"#,
+            "{}{}",
+        ] {
+            assert!(!empty_ack(invalid.as_bytes()));
+        }
+    }
 
     #[test]
     fn invalid_configuration_fails_before_loading_roots() {
