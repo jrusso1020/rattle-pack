@@ -9,7 +9,7 @@ fn run() -> Option<()> {
     let db = Sqlite::open(path).ok()?;
     db.migrate(&[Migration::new(1, "consumer", "CREATE TABLE public.consumer(id INTEGER PRIMARY KEY)")]).ok()?;
     if mode == "create" {
-        db.transaction(|tx| tx.query("INSERT INTO public.consumer VALUES(?1)", &[Some(b"17")], 0)).ok()?;
+        db.transaction(|tx| tx.query("INSERT INTO public.consumer VALUES(?1)", &[b"17".as_slice()], 0)).ok()?;
     } else if mode != "verify" { return None; }
     let rows = db.select("SELECT id FROM public.consumer", &[], 1).ok()?;
     if rows == vec![vec![Some(b"17".to_vec())]] { Some(()) } else { None }
