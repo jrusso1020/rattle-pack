@@ -54,3 +54,46 @@ with tempfile.TemporaryDirectory() as d:
  (p/'self/cgroup').unlink()
  with check.assertRaises(FileNotFoundError):m.scan('/unused',p)
 print('PASS vanished PID races, live PID visibility, permissions, cgroups and protected child')
+
+# The graph registers the linked action even when no requested output reads it.
+from copy import deepcopy
+base='bazel-out/k8-fastbuild/bin/'
+ordinary=base+m.MODEL+'theorem'
+files=[base+'consumer',base+'consumer.verdict.axioms',ordinary,ordinary+'.cache',
+       base+m.MODEL+'linked-theorem',base+m.MODEL+'contracts.records','source.rs']
+fragments=[]
+def fragment(path):
+ parent=0
+ for label in path.split('/'):
+  parent_id=parent
+  parent=len(fragments)+1
+  fragments.append(dict(id=parent,label=label,parentId=parent_id))
+ return parent
+theorem=dict(targetId=1,mnemonic='RattleTheorem',primaryOutputId=3,outputIds=[3,4],
+             arguments=args[:-1]+[ordinary],inputDepSetIds=[1],actionKey='key',executionPlatform='host')
+graph=dict(pathFragments=fragments,targets=[dict(id=1,label=m.OWNER)],
+           artifacts=[dict(id=i,pathFragmentId=fragment(f)) for i,f in enumerate(files,1)],
+           depSetOfFiles=[dict(id=1,directArtifactIds=[7]),dict(id=2,transitiveDepSetIds=[3]),
+                          dict(id=3,directArtifactIds=[7])],
+           actions=[theorem,dict(mnemonic='RattleVerdict',outputIds=[1,2],inputDepSetIds=[2]),
+                    dict(mnemonic='RattleTheorem',outputIds=[5],inputDepSetIds=[1])])
+consumer=([files[:2],[ordinary]],graph)
+prime=([[ordinary],[]],graph)
+expected=m.expected_from_graph(consumer,prime)
+assert expected==[dict(commandArgs=theorem['arguments'],listedOutputs=files[2:4])]
+m.require_hits(json.dumps({**good,**expected[0]}),expected)
+with check.assertRaises(ValueError):m.require_hits(json.dumps(good),expected)
+for item in (5,6,99):
+ changed=deepcopy(consumer)
+ changed[1]['depSetOfFiles'][2]['directArtifactIds'].append(item)
+ with check.assertRaises((ValueError,KeyError)):m.expected_from_graph(changed,prime)
+for groups in ([files[:2],[]],[files[:1],[ordinary]],[files[:2],[ordinary,ordinary]],None):
+ with check.assertRaises((ValueError,TypeError)):m.expected_from_graph((groups,graph),prime)
+for mutation in (dict(actionKey='other'),dict(arguments=args),dict(outputIds=[3]),
+                 dict(inputDepSetIds=[]),dict(mnemonic='RattleContracts')):
+ changed=deepcopy(prime)
+ changed[1]['actions'][0].update(mutation)
+ with check.assertRaises(ValueError):m.expected_from_graph(consumer,changed)
+for actions in (graph['actions'][1:],graph['actions']+[theorem]):
+ with check.assertRaises((ValueError,KeyError)):m.expected_from_graph(consumer,(prime[0],dict(graph,actions=actions)))
+print('PASS required ordinary validation, unreachable siblings, linked/contract edges and identity drift')

@@ -25,12 +25,22 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    subprocess.run([bazel,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
    import importlib.util,json
    spec=importlib.util.spec_from_file_location('cache_watch',repo/'scripts/sqlite-cache-watch.py');watch=importlib.util.module_from_spec(spec);spec.loader.exec_module(watch)
-   graph=subprocess.check_output([bazel,'aquery',*flags,'--output=jsonproto','--include_artifacts','--include_commandline','deps(@rattle_pack//ci:model-linked)'],cwd=client,text=True)
-   (report/'preflight-aquery.json').write_text(graph)
-   expected=watch.expected_from_graph(json.loads(graph))
+   prime='@rattle_pack//ci:model-tests'
+   def analyze(name,target):
+    def query(kind,*args):
+     text=subprocess.check_output([bazel,kind,*flags,*args],cwd=client,text=True)
+     (report/(name+'-'+kind+'.json')).write_text(text)
+     return json.loads(text)
+    roots=query('cquery','--output=starlark',
+                '--starlark:expr=[[f.path for f in target.files.to_list()], '
+                '[f.path for f in target.output_groups._validation.to_list()] '
+                'if hasattr(target.output_groups, "_validation") else []]',target)
+    graph=query('aquery','--output=jsonproto','--include_artifacts','--include_commandline','deps('+target+')')
+    return roots,graph
+   expected=watch.expected_from_graph(analyze('consumer','//:consumer'),analyze('preflight',prime))
    (report/'expected-cache-actions.json').write_text(json.dumps(expected,indent=2))
    spawn=report/'cache-preflight.json'
-   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),'@rattle_pack//ci:model-linked'],client,log,pathlib.Path(rattle)/'build/rattle',report,180)
+   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),prime],client,log,pathlib.Path(rattle)/'build/rattle',report,180)
    watch.require_hits(spawn.read_text(),expected)
    # Subsequent persistent action-cache hits may be omitted from SpawnExec logs.
    # Prior exact disk-hit coverage plus continuous no-cold-theorem watch is required.

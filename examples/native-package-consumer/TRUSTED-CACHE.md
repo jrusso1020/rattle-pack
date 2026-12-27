@@ -7,7 +7,7 @@ restore key, forged runner identity or broader write token is allowed. Workflow
 permissions add actions:read for successful-main metadata; no cache upload occurs.
 Missing receipt or payload hard-stops before the guarded package proof. The native
 package workflow requires the authenticated seed. This guarded acceptance script
-now requires evidence of the expensive model actions hitting a disk cache; an
+now requires a disk hit for the ordinary model test theorem; an
 uncached full proof is a separate experiment, not part of this gate.
 
 BAZEL_DISK_CACHE is passed to the fixed guarded package command. The exact existing
@@ -39,14 +39,23 @@ an unchanged failing theorem merely because a valid seed archive exists.
 
 ## Reviewed disk-hit preflight and bounded cold-action watcher
 
-The new preflight uses the SAME external workspace/output base, authenticated cache
-and flags as the final build. It queries actual action arguments/artifact paths,
-then builds model-linked for at most 180 seconds, requiring both exact model.tests
-and linked-theorem SpawnExec records to report cacheHit=true, runner="disk cache
-hit", successful status/exit code. Missing, malformed, duplicate, remote or mismatched
-records fail closed. Bazel 9.3.1 official spawn.proto confirms these fields and notes
-persistent-action-cache hits are omitted: preflight must observe disk hits in the
-fresh output base; final build may legitimately omit them after preflight.
+Before compiling, the package entry point queries the configured default and
+`_validation` files of `//:consumer` and `@rattle_pack//ci:model-tests`. It walks
+the producers and inputs in each `aquery` graph from those files. Bazel also
+registers sibling actions that the requested outputs do not consume. The ordinary
+`pack_model.tests.theorem` must be a consumer validation and the sole prime
+output. Its action key, inputs, command, execution settings and outputs must
+agree. If either closure requires test contracts or the linked test theorem,
+stop and review a separate external producer. Check still proves the linked
+test harness in the root module.
+
+The prime uses the consumer's external workspace, output base, authenticated
+cache and flags. Within 180 seconds it must produce exactly one matching
+ordinary theorem SpawnExec record with `cacheHit=true`, runner `disk cache hit`
+and successful status and exit code. Missing, malformed, duplicate, remote or
+mismatched evidence fails closed. The final consumer build still requests all
+validations. Bazel may omit persistent action-cache hits from its execution log
+after the preflight.
 
 An independent 20 ms poller scans ONLY its dedicated unified service cgroup and
 subgroups while both preflight and final build run. Actual execution of a
@@ -61,11 +70,3 @@ evidence is mandatory even if polling observes no process. No unsupported remote
 cache-only flag is used.
 
 Official schema: https://raw.githubusercontent.com/bazelbuild/bazel/9.3.1/src/main/protobuf/spawn.proto
-The public analysis artifact 17959700690 external graph was inspected locally:
-actual RattleTheorem commands use --crate-name pack_model --tests --output and
-pack_model.tests.theorem / pack_model.tests.linked-theorem paths under
-external/rattle_pack+. Both selected commands resolved successfully with their
-listed artifact paths. Fixture negatives and source visibility tests passed.
-No real cache/preflight/build/proof or hosted execution occurred here. Package
-remains provisional; root must review the polling limitation before authorizing
-one guarded attempt after matching successful-main seed publication.

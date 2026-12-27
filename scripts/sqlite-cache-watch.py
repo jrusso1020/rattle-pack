@@ -72,17 +72,95 @@ def scan(_pinned,proc=pathlib.Path('/proc')):
   if protected(args):raise RuntimeError('CACHE_MISS: protected model theorem process executing')
  if not seen:raise ValueError('cannot see own service processes')
 
-def expected_from_graph(graph):
- artifacts={str(x['id']):x for x in graph['artifacts']}
- fragments={str(x['id']):x for x in graph['pathFragments']}
+MODEL='external/rattle_pack+/crates/db/model/pack_model.tests.'
+OWNER='@@rattle_pack+//crates/db/model:pack_model.tests'
+
+def ordinary_action(roots,graph,consumer):
+ """Walk only requested files. aquery also lists unrequested sibling actions."""
+ from functools import cache
+ import re
+ defaults,validations=roots
+ if not all(isinstance(group,list) and all(isinstance(x,str) for x in group)
+            for group in (defaults,validations)):
+  raise ValueError('invalid configured output groups')
+ requested=defaults+validations
+ if len(set(requested))!=len(requested):raise ValueError('duplicate configured output')
+ matches=[x for x in (validations if consumer else defaults) if x.endswith('/'+MODEL+'theorem')]
+ if len(matches)!=1:raise ValueError('expected exactly one ordinary model test theorem')
+ ordinary=matches[0]
+ prefix=ordinary[:-len(MODEL+'theorem')]
+ if not re.fullmatch(r'bazel-out/[^/]+/bin/',prefix):raise ValueError('unexpected theorem path')
+ if consumer:
+  if sorted(defaults)!=[prefix+'consumer',prefix+'consumer.verdict.axioms']:
+   raise ValueError('missing consumer binary or verdict output')
+ elif requested!=[ordinary]:raise ValueError('unexpected model-tests outputs')
+
+ def index(name):
+  rows=graph[name]
+  result={row['id']:row for row in rows}
+  if len(result)!=len(rows):raise ValueError('duplicate '+name+' id')
+  return result
+ fragments=index('pathFragments')
+ @cache
  def path(i):
-  f=fragments[str(i)];return (path(f['parentId'])+'/' if f.get('parentId') else '')+f['label']
- selected=[]
+  f=fragments[i];label=f['label']
+  if not label or '/' in label or label in ('.','..'):raise ValueError('invalid artifact path')
+  return (path(f['parentId'])+'/' if f.get('parentId') else '')+label
+ files={i:path(a['pathFragmentId']) for i,a in index('artifacts').items()}
+ if len(set(files.values()))!=len(files):raise ValueError('ambiguous artifact paths')
+ sets=index('depSetOfFiles')
+ @cache
+ def inputs(i):
+  row=sets[i]
+  return frozenset(files[j] for j in row.get('directArtifactIds',[])).union(
+      *(inputs(j) for j in row.get('transitiveDepSetIds',[])))
+ producers={}
  for action in graph['actions']:
-  args=action.get('arguments',[])
-  if protected(args):selected.append({'commandArgs':args,'listedOutputs':sorted(path(artifacts[str(i)]['pathFragmentId']) for i in action['outputIds'])})
- if len(selected)!=2:raise ValueError('expected exactly model tests theorem and linked theorem')
- return selected
+  for i in action['outputIds']:
+   output=files[i]
+   # Bazel repeats identical symlink actions across configured targets.
+   if output in producers and not (action['mnemonic'] in ('Symlink','SolibSymlink') and producers[output]==action):
+    raise ValueError('ambiguous producer for '+output)
+   producers[output]=action
+
+ def dependencies(action):
+  return frozenset().union(*(inputs(i) for i in action.get('inputDepSetIds',[])))
+
+ seen=set()
+ def visit(output):
+  if output in seen:return
+  if re.search(r'/pack_model\.tests\.(linked-theorem|contracts)(\.|$)',output):
+   raise ValueError('linked test proof required; separate external producer needed')
+  if output.endswith('/'+MODEL+'theorem') and output!=ordinary:
+   raise ValueError('multiple required model test configurations')
+  if output not in producers:raise ValueError('missing producer for '+output)
+  action=producers[output]
+  deps=dependencies(action)
+  if not deps and action['mnemonic'] not in ('RepoMappingManifest','SourceSymlinkManifest','FileWrite','CppModuleMap'):
+   raise ValueError('missing inputs for '+output)
+  for dep in deps:
+   if dep.startswith('bazel-out/') or dep in producers:visit(dep)
+  seen.add(output)
+ for output in requested:visit(output)
+
+ action=producers[ordinary]
+ args=action['arguments']
+ outputs=sorted(files[i] for i in action['outputIds'])
+ if (action['mnemonic']!='RattleTheorem' or index('targets')[action['targetId']]['label']!=OWNER
+     or not isinstance(args,list) or not all(isinstance(x,str) for x in args)
+     or not isinstance(action['actionKey'],str) or not action['actionKey'] or files[action['primaryOutputId']]!=ordinary
+     or outputs!=[ordinary,ordinary+'.cache'] or not protected(args)
+     or option(args,'--output')!=ordinary or args[1]!='theorem' or args.count('--tests')!=1):
+  raise ValueError('unexpected ordinary model test identity')
+ identity=(action['actionKey'],action['executionPlatform'],action.get('environmentVariables'),
+           action.get('executionInfo'),dependencies(action))
+ return {'commandArgs':args,'listedOutputs':outputs},identity
+
+def expected_from_graph(consumer,preflight):
+ required=ordinary_action(*consumer,consumer=True)
+ if ordinary_action(*preflight,consumer=False)!=required:
+  raise ValueError('model test identity differs between consumer and preflight')
+ return [required[0]]
 
 def monitored(command,cwd,log,pinned,report,seconds):
  import subprocess
