@@ -1,5 +1,5 @@
 //! Bearer-only route guard. The application supplies trusted verification,
-//! time and policy. For opaque tokens see the optional sessions adapter. No cookie sessions.
+//! time and policy. For opaque tokens see the optional sessions adapter. See sessions::cookies for protected POSTs.
 #[cfg(feature = "openssl-sessions")]
 pub mod sessions;
 

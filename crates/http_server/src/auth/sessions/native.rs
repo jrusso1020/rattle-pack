@@ -16,6 +16,7 @@ pub(super) fn generate() -> Result<Token, Error> {
     Ok(Token::encode(random))
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Digest([u8; 32]);
 
 impl Digest {
