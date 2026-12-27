@@ -17,3 +17,7 @@ pack_http = { path = "../http", default-features = false }
 [[example]]
 name = "sessions"
 required-features = ["openssl-sessions"]
+
+[[example]]
+name = "cookies"
+required-features = ["openssl-sessions"]

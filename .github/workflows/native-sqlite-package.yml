@@ -1,5 +1,16 @@
 name: PROVISIONAL native SQLite package acceptance
 on:
+  workflow_call:
+    inputs:
+      same_run:
+        required: true
+        type: boolean
+      model:
+        required: true
+        type: string
+      model_tests:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       expected_head:
@@ -29,8 +40,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measured-proof:
-    # Same-repository owner PRs in the explicit native SQLite branch namespace.
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.user.login == github.repository_owner && startsWith(github.head_ref, 'sqlite/native-'))
+    # The extra route is callable only for the owner integration PR.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.same_run) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.user.login == github.repository_owner &&
+       ((!inputs.same_run && startsWith(github.head_ref, 'sqlite/native-')) ||
+        (inputs.same_run && github.head_ref == 'mysql/shared-descriptor' &&
+         github.event.pull_request.user.login == github.repository_owner)))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:
@@ -39,6 +57,15 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Require Check and both cold primes before setup
+        if: inputs.same_run
+        env:
+          CALLER: ${{ github.workflow }}
+          MODEL: ${{ inputs.model }}
+          TESTS: ${{ inputs.model_tests }}
+        run: |
+          test "$CALLER" = Check
+          test -n "$MODEL" && test -n "$TESTS"
       - name: Verify immutable lifecycle and proof inputs
         env:
           EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
@@ -93,12 +120,14 @@ jobs:
           mv tools/bin/rattle upstream/rattle/build/
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
       - name: Authenticate matching successful-main consumers receipt
+        if: ${{ !inputs.same_run }}
         id: main-seed
         env:
           GH_TOKEN: ${{ github.token }}
           BAZEL_SCOPE: consumers
         run: scripts/ci-seed restore
       - name: Restore exact receipt-bound cache payload
+        if: ${{ !inputs.same_run }}
         id: payload
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -106,10 +135,28 @@ jobs:
           key: rattle-v1-consumers-${{ steps.main-seed.outputs.digest }}
           fail-on-cache-miss: true
       - name: Verify payload digest before importing
+        if: ${{ !inputs.same_run }}
         env:
           BAZEL_SCOPE: consumers
           EXPECTED: ${{ steps.main-seed.outputs.digest }}
         run: scripts/ci-seed import "$EXPECTED"
+      # No cross-run lookup or cache publication. Both compressed payloads
+      # must match the producer job outputs and this SHA, attempt and image.
+      - name: Download this attempt's external model proofs
+        if: inputs.same_run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prime-${{ github.run_attempt }}-consumer-model*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Require both same-run producer receipts
+        if: inputs.same_run
+        env:
+          BAZEL_SCOPE: consumers
+          MODEL: ${{ inputs.model }}
+          TESTS: ${{ inputs.model_tests }}
+        run: scripts/ci-model-cache restore "$MODEL" "$TESTS"
       - name: Run one hard-bounded full conditional attempt as nonroot
         env:
           SQLITE_PACKAGE_ACCEPTANCE: '1'

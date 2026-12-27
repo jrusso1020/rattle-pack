@@ -24,8 +24,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measured-proof:
-    # Same-repository owner PRs in the explicit native SQLite branch namespace.
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.user.login == github.repository_owner && startsWith(github.head_ref, 'sqlite/native-'))
+    # The shared descriptor changes the staged DB sources in this proof.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.user.login == github.repository_owner &&
+       (startsWith(github.head_ref, 'sqlite/native-') ||
+        (github.head_ref == 'mysql/shared-descriptor' &&
+         github.event.pull_request.user.login == github.repository_owner)))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:

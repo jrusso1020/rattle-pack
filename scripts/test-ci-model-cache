@@ -44,6 +44,9 @@ reject "$model" "$tests"
 reject "$standalone" "$external"
 reject "$external" "${standalone%:*}:$(printf '%064d' 0)"
 reject "$external" "${standalone/42-1-/42-2-}"
+reject "$external" ""
+reject "${external/-abc-/-other-}" "$standalone"
+reject "$external" "${standalone/-ubuntu24-1-/-ubuntu24-2-}"
 scripts/ci-model-cache restore "$external" "$standalone"
 cmp "$tmp/proof-cache/ac/consumer-model" <(echo consumer-model)
 cmp "$tmp/proof-cache/ac/consumer-model-tests" <(echo consumer-model-tests)
