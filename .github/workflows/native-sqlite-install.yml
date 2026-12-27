@@ -1,6 +1,7 @@
 name: Native SQLite source installation
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'native/sqlite/install-consumer.py'
       - 'native/sqlite/test-install.py'

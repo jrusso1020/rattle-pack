@@ -77,3 +77,4 @@ including dangling symlinks. The destination parent must exist. Install-only CI
 runs test-install.py; only README/installer/install-test changes are excluded from
 the native proof path trigger. Adapter, database, staging and proof workflow
 changes retain their full native acceptance gate.
+The install-only gate checks provenance and closure copying, not theorem proofs.
