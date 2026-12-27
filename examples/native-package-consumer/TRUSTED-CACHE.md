@@ -6,8 +6,9 @@ Actions cache payload digest verification before import. No branch cache, prefix
 restore key, forged runner identity or broader write token is allowed. Workflow
 permissions add actions:read for successful-main metadata; no cache upload occurs.
 Missing receipt or payload hard-stops before the guarded package proof. The native
-package workflow enables this option; local callers can omit it for an explicitly
-cold build, which this checkpoint does not authorize or execute.
+package workflow requires the authenticated seed. This guarded acceptance script
+now requires evidence of the expensive model actions hitting a disk cache; an
+uncached full proof is a separate experiment, not part of this gate.
 
 BAZEL_DISK_CACHE is passed to the fixed guarded package command. The exact existing
 bazel-check modify_execution_info flag permits only RattleTheorem/Contracts reuse;
@@ -40,19 +41,19 @@ an unchanged failing theorem merely because a valid seed archive exists.
 
 The new preflight uses the SAME external workspace/output base, authenticated cache
 and flags as the final build. It queries actual action arguments/artifact paths,
-then builds model-linked for at most60seconds, requiring both exact model.tests
+then builds model-linked for at most 180 seconds, requiring both exact model.tests
 and linked-theorem SpawnExec records to report cacheHit=true, runner="disk cache
 hit", successful status/exit code. Missing, malformed, duplicate, remote or mismatched
-records fail closed. Bazel9.3.1 official spawn.proto confirms these fields and notes
+records fail closed. Bazel 9.3.1 official spawn.proto confirms these fields and notes
 persistent-action-cache hits are omitted: preflight must observe disk hits in the
 fresh output base; final build may legitimately omit them after preflight.
 
-An independent20ms poller scans ONLY its dedicated unified service cgroup and
+An independent 20 ms poller scans ONLY its dedicated unified service cgroup and
 subgroups while both preflight and final build run. Actual execution of a
 pack_model --tests theorem with the protected output suffix causes CACHE_MISS and
 service failure; systemd's unchanged control-group stop kills remaining work.
 Permission/visibility failures also stop. Other library typing, linking and new
-consumer proofs remain enabled. The hardOOM/deadline guard is unchanged.
+consumer proofs remain enabled. The hard OOM/deadline guard is unchanged.
 Polling has a race: a compiler can start and consume CPU before the next scan,
 and a short-lived action can evade observation. This is minimal-cost detection,
 NOT a kernel guarantee of zero cold proof execution. Preflight successful disk-hit
@@ -60,7 +61,7 @@ evidence is mandatory even if polling observes no process. No unsupported remote
 cache-only flag is used.
 
 Official schema: https://raw.githubusercontent.com/bazelbuild/bazel/9.3.1/src/main/protobuf/spawn.proto
-The public analysis artifact17959700690 external graph was inspected locally:
+The public analysis artifact 17959700690 external graph was inspected locally:
 actual RattleTheorem commands use --crate-name pack_model --tests --output and
 pack_model.tests.theorem / pack_model.tests.linked-theorem paths under
 external/rattle_pack+. Both selected commands resolved successfully with their
