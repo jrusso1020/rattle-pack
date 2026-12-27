@@ -551,6 +551,8 @@ fn match_path(pattern: &[u8], path: &[u8]) -> Option<Vec<Param>> {
 #[cfg(test)]
 mod tests;
 
+pub mod sse;
+
 mod serving;
 pub use serving::{
     serve_connection, ConcurrentFailure, ConcurrentReport, ConnectionEnd, ConnectionLimits,
