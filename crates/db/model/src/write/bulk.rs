@@ -99,6 +99,7 @@ impl<M: Model> Insert<M> {
             }
             sql.push_str(&conflict);
             statements.push(BulkStatement(WriteStatement {
+                descriptor: None,
                 sql,
                 bindings,
                 rules,
