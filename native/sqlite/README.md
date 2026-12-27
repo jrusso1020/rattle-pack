@@ -46,3 +46,35 @@ Runtime-inputs-only is diagnostic-only and cannot meet acceptance. Normalized
 adapter/ABI/runner source equivalence to 775dce7 was checked; the current-main
 public dependency closure is independently hashed rather than assumed identical
 to the historical branch. The local linked consumer exited 0; no theorem verdict was generated.
+
+## Independent source installation
+
+From a pinned checkout, install a fresh self-contained source consumer:
+
+    python3 native/sqlite/install-consumer.py /tmp/my-native-sqlite
+    cd /tmp/my-native-sqlite
+    RATTLE_HOME=/absolute/path/to/pinned/rattle python3 native/sqlite/adapter/run.py
+
+The installer rejects existing destinations and verifies the audited input manifest
+first. It vendors the entire stage script and shared dependency/proof closure;
+no sibling checkout, symlink, Cargo download or repository Git metadata is needed
+in the installed directory. SOURCE.json records upstream commit and every copied
+file hash. The compiler installation and system SQLite library remain explicit
+external prerequisites. This is source installation, not package publication.
+The installed main.rs is the working shared Database/Session consumer: use it as
+a template, replacing its model/operations for your application. Its Sqlite::open
+file persists across independently opened sessions. Application modifications
+require their own reviewed proof input inventory and complete conditional verdict;
+the original acceptance verdict does not certify arbitrary consumer changes.
+The runtime-inputs-only mode remains diagnostic and cannot satisfy the proof gate.
+Installation requires a Git source checkout for provenance; this is validated
+before output creation. The installed consumer itself requires no Git checkout.
+
+Installation verifies the checked-in manifest and every vendored file against one
+captured HEAD before creating output, then writes those captured bytes with Git
+executable modes. Destination reservation is atomic and refuses existing paths
+including dangling symlinks. The destination parent must exist. Install-only CI
+runs test-install.py; only README/installer/install-test changes are excluded from
+the native proof path trigger. Adapter, database, staging and proof workflow
+changes retain their full native acceptance gate.
+The install-only gate checks provenance and closure copying, not theorem proofs.
