@@ -1,0 +1,110 @@
+name: Experimental native MySQL package acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact reviewed commit SHA
+        required: true
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - 'experiments/mysql/**'
+      - 'examples/native-mysql-consumer/**'
+      - '.github/workflows/native-mysql.yml'
+      - 'crates/db/**'
+      - 'MODULE.bazel'
+      - 'scripts/fetch-rattle'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: native-mysql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.user.login == github.repository_owner && startsWith(github.head_ref, 'mysql/native-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
+      - name: Verify reviewed source and prepare Connector C
+        env:
+          EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$EXPECTED" = "${{ github.sha }}"
+          mkdir -p "$RUNNER_TEMP/mysql-proof-report" "$RUNNER_TEMP/mysql-proof-work"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc libmariadb-dev
+          test -f /usr/include/mariadb/mysql.h
+          dpkg-query -W gcc libmariadb-dev libmariadb3 > "$RUNNER_TEMP/mysql-proof-report/system-packages.txt"
+          python3 experiments/mysql/native/test_hosted_guard.py
+      - name: Prepare pinned Bazel and Rattle with recorded library checks
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-x86_64 -o bazel
+          echo '7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c  bazel' | sha256sum -c -
+          chmod +x bazel
+          git init -q upstream
+          git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          git -C upstream checkout -q FETCH_HEAD
+          "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
+          mkdir -p upstream/rattle/build
+          mv tools/bin/rattle upstream/rattle/build/
+          tar -xzf tools/checked.tar.gz -C upstream/rattle/build
+      - name: Reserve swap and start disposable pinned MySQL
+        run: |
+          set -euo pipefail
+          test -d /run/systemd/system
+          test -r /sys/fs/cgroup/cgroup.controllers
+          available=$(df --output=avail -B1 /var/tmp | tail -1)
+          (( available > 22 * 1024 * 1024 * 1024 ))
+          swap=$(sudo mktemp /var/tmp/mysql-proof-swap.XXXXXXXX)
+          echo "MYSQL_PROOF_SWAP=$swap" >> "$GITHUB_ENV"
+          sudo dd if=/dev/zero of="$swap" bs=1M count=16384 status=none
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
+          name="pack-native-mysql-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "MYSQL_CONTAINER=$name" >> "$GITHUB_ENV"
+          docker run -d --name "$name" --memory=1g --memory-swap=1g -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+          ready=false
+          for attempt in {1..120}; do
+            if docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE DATABASE IF NOT EXISTS public; CREATE TABLE IF NOT EXISTS public.native_consumer(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB'; then ready=true; break; fi
+            sleep .5
+          done
+          test "$ready" = true
+          docker exec "$name" mysql -h127.0.0.1 -uroot -N -e 'SELECT VERSION()' > "$RUNNER_TEMP/mysql-proof-report/server-version.txt"
+          port=$(docker port "$name" 3306/tcp | awk -F: '{print $NF}')
+          echo "MYSQL_TEST_PORT=$port" >> "$GITHUB_ENV"
+          docker image inspect mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea > "$RUNNER_TEMP/mysql-proof-report/engine-image.json"
+      - name: One guarded fresh external package acceptance
+        env:
+          BAZEL: ${{ runner.temp }}/bazel
+          RATTLE: ${{ runner.temp }}/upstream/rattle
+        run: |
+          sha256sum "$BAZEL" "$RATTLE/build/rattle" > "$RUNNER_TEMP/mysql-proof-report/tool-sha256.txt"
+          python3 experiments/mysql/native/hosted_guard.py "$RUNNER_TEMP/mysql-proof-report" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/upstream/rattle" "$RUNNER_TEMP/mysql-proof-work" "mysql-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
+      - name: Stop service before engine and swap cleanup
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/mysql-proof-report"
+          sudo systemctl stop "mysql-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service" || true
+          state=$(sudo systemctl show "mysql-proof-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service" --property=ActiveState --value)
+          case "$state" in inactive|failed) ;; *) echo "Unsafe cleanup: $state"; exit 1 ;; esac
+          if [[ -n ${MYSQL_CONTAINER:-} ]]; then
+            docker logs "$MYSQL_CONTAINER" > "$RUNNER_TEMP/mysql-proof-report/mysql.log" 2>&1 || true
+            docker rm -fv "$MYSQL_CONTAINER"
+          fi
+          free -b > "$RUNNER_TEMP/mysql-proof-report/memory-after.txt"
+          if [[ -n ${MYSQL_PROOF_SWAP:-} ]]; then sudo swapoff "$MYSQL_PROOF_SWAP"; sudo rm -- "$MYSQL_PROOF_SWAP"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-mysql-package-evidence
+          path: ${{ runner.temp }}/mysql-proof-report
+          retention-days: 7

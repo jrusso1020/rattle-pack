@@ -41,3 +41,30 @@ Require library theorem+typing, dependent consumer verdict, exact eight-premise
 list, and real persistence acceptance. No workflow or hosted run is added/executed
 here, and no shared proof manifests/default gates are changed. Missing dependencies
 must stop before an expensive repeat, not be axiomatized away.
+
+## Isolated Actions acceptance
+
+native-mysql.yml provides a read-only owner/path-filtered PR or exact-head manual
+gate. It uses pinned Bazel9.3.1/Rattle3237 with checked standard-library evidence,
+Ubuntu24 libmariadb-dev (actual installed versions recorded), and immutable official
+MySQL8.4.13 image. Actual SELECT VERSION() is recorded separately. Connector/C is
+a trusted Ubuntu system dependency, not a claimed independently pinned artifact.
+No proof cache is restored or uploaded; changed model source makes old seeds
+ineligible. One fresh external build must establish all dependency theorem/typing
+and consumer verdict obligations. Exactly eight assumptions are audited before
+typed CRUD, no-op update, rollback, unsupported/duplicate poisoning and reopen.
+
+The isolated MySQL systemd guard verifies actual12GiB RAM/16GiB swap limits,
+3900s deadline, nonroot identity, visible ancestor/host headroom and kernel OOM
+kill-group before fixed-command startup. Failure/OOM/timeout is incomplete failure.
+Cleanup stops the exact service and checks inactive/failed status before removing
+the1GiB disposable engine and temporary swap. Source head/tree/file inventory,
+archive digest, tools/packages/server/image identity, configured graph, build logs,
+actual verdict artifact, assumptions and memory telemetry are retained on failure.
+No SQLite guard/workflow, shared source or proof manifest is modified.
+
+Local actionlint, five guard tests (including missing kernel control, bad group,
+OOM, deadline and cleanup invocation), source/assertion checks and synthetic
+analysis-failure retention passed. Actual Linux package/cgroup/proof/engine CI
+has NOT run. A cold model theorem may still exhaust the hard budget; no blind
+retry or passing-proof claim is authorized by this patch.
