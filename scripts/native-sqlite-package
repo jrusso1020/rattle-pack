@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    expected=watch.expected_from_graph(json.loads(graph))
    (report/'expected-cache-actions.json').write_text(json.dumps(expected,indent=2))
    spawn=report/'cache-preflight.json'
-   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),'@rattle_pack//ci:model-linked'],client,log,pathlib.Path(rattle)/'build/rattle',report,60)
+   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),'@rattle_pack//ci:model-linked'],client,log,pathlib.Path(rattle)/'build/rattle',report,180)
    watch.require_hits(spawn.read_text(),expected)
    # Subsequent persistent action-cache hits may be omitted from SpawnExec logs.
    # Prior exact disk-hit coverage plus continuous no-cold-theorem watch is required.

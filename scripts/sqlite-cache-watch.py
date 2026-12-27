@@ -50,7 +50,7 @@ def cgroup(path):
  if len(values)!=1 or not values[0].startswith('/'):raise ValueError('unified cgroup visibility unavailable')
  return values[0]
 
-def scan(pinned,proc=pathlib.Path('/proc')):
+def scan(_pinned,proc=pathlib.Path('/proc')):
  own=cgroup(proc/'self/cgroup');seen=0
  if own=='/':raise ValueError('dedicated service cgroup required')
  for path in proc.iterdir():
@@ -58,11 +58,15 @@ def scan(pinned,proc=pathlib.Path('/proc')):
   try:
    group=cgroup(path/'cgroup')
    if group!=own and not group.startswith(own.rstrip('/')+'/'):continue
-   if not (path/'cmdline').exists() or not (path/'exe').exists():raise ValueError('process visibility incomplete')
+   # Do not resolve exe: a process may exit between proc reads. Exact protected
+   # flags/output are matched conservatively regardless of executable identity.
+   command=(path/'cmdline').read_bytes()
    seen+=1
-   args=(path/'cmdline').read_bytes().rstrip(b'\0').decode().split('\0')
+   args=command.rstrip(b'\0').decode().split('\0')
    if protected(args):raise RuntimeError('CACHE_MISS: protected model theorem process executing')
-  except FileNotFoundError:continue # process exit race; other visibility failures fail closed
+  except FileNotFoundError:
+   if path.exists():raise ValueError('process visibility incomplete')
+   continue # disappeared PID only; permission and other visibility errors propagate
  if not seen:raise ValueError('cannot see own service processes')
 
 def expected_from_graph(graph):

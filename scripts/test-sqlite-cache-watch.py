@@ -19,3 +19,19 @@ with tempfile.TemporaryDirectory() as d:
  except ValueError:pass
  else:raise AssertionError('missing process visibility accepted')
 print('PASS strict hits, malformed/missing/duplicate/remote/error negatives and visibility fail-closed')
+
+# An ordinary subprocess disappears after its cgroup read, with another live
+# process still visible. No exe lookup is needed; missing live cmdline still fails.
+from unittest.mock import patch
+import shutil
+with tempfile.TemporaryDirectory() as d:
+ p=pathlib.Path(d);(p/'self').mkdir();(p/'self/cgroup').write_text('0::/service\n')
+ for pid in ('1','2'):
+  (p/pid).mkdir();(p/pid/'cgroup').write_text('0::/service\n');(p/pid/'cmdline').write_bytes(b'ordinary\0')
+ original=pathlib.Path.read_bytes
+ def exiting(path):
+  if path==p/'2/cmdline':
+   shutil.rmtree(p/'2');raise FileNotFoundError('exited')
+  return original(path)
+ with patch.object(pathlib.Path,'read_bytes',exiting):m.scan('/unused',p)
+print('PASS ordinary process disappearance race without exe lookup')
