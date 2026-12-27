@@ -76,6 +76,9 @@ elif [[ $mode == ci-models || $mode == ci-typed_query || $mode == ci-association
   mkdir "$tmp/src/scripts" "$tmp/src/crates"
   cp scripts/{rattle,stage} "$tmp/src/scripts/"
   cp -R crates/db "$tmp/src/crates/"
+elif [[ $mode == ci-server ]]; then
+  source scripts/notes-inputs
+  tar -cf - "${notes_inputs[@]}" | tar -C "$tmp/src" -xf -
 elif [[ $mode == dispatch ]]; then
   source scripts/dispatch-inputs
   tar -cf - "${dispatch_inputs[@]}" | tar -C "$tmp/src" -xf -
@@ -142,6 +145,7 @@ case "$mode" in
   ci-server)
     docker cp "$builder:/tmp/notes" "$output/notes"
     docker cp "$builder:/tmp/parameter" "$output/parameter"
+    chmod 755 "$output/notes" "$output/parameter"
     exit 0 ;;
   ci-transaction)
     docker cp "$builder:/tmp/transaction" "$output/transaction"
