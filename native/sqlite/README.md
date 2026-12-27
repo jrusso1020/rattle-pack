@@ -69,3 +69,11 @@ the original acceptance verdict does not certify arbitrary consumer changes.
 The runtime-inputs-only mode remains diagnostic and cannot satisfy the proof gate.
 Installation requires a Git source checkout for provenance; this is validated
 before output creation. The installed consumer itself requires no Git checkout.
+
+Installation verifies the checked-in manifest and every vendored file against one
+captured HEAD before creating output, then writes those captured bytes with Git
+executable modes. Destination reservation is atomic and refuses existing paths
+including dangling symlinks. The destination parent must exist. Install-only CI
+runs test-install.py; only README/installer/install-test changes are excluded from
+the native proof path trigger. Adapter, database, staging and proof workflow
+changes retain their full native acceptance gate.

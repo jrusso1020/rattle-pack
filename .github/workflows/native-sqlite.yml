@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'native/sqlite/**'
+      - '!native/sqlite/README.md'
+      - '!native/sqlite/install-consumer.py'
+      - '!native/sqlite/test-install.py'
       - '.github/workflows/native-sqlite.yml'
       - 'crates/db/**'
       - 'scripts/stage'
