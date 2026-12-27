@@ -21,6 +21,7 @@ on:
       - 'scripts/fetch-rattle'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: sqlite-native-package-acceptance
   cancel-in-progress: false
@@ -89,9 +90,29 @@ jobs:
           mkdir -p upstream/rattle/build
           mv tools/bin/rattle upstream/rattle/build/
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
+      - name: Authenticate matching successful-main consumers receipt
+        id: main-seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BAZEL_SCOPE: consumers
+        run: scripts/ci-seed restore
+      - name: Restore exact receipt-bound cache payload
+        id: payload
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/bazel-seed.tar.zst
+          key: rattle-v1-consumers-${{ steps.main-seed.outputs.digest }}
+          fail-on-cache-miss: true
+      - name: Verify payload digest before importing
+        env:
+          BAZEL_SCOPE: consumers
+          EXPECTED: ${{ steps.main-seed.outputs.digest }}
+        run: scripts/ci-seed import "$EXPECTED"
       - name: Run one hard-bounded full conditional attempt as nonroot
         env:
           SQLITE_PACKAGE_ACCEPTANCE: '1'
+          SQLITE_REQUIRE_MAIN_SEED: '1'
+          BAZEL_DISK_CACHE: ${{ runner.temp }}/proof-cache
           BAZEL: ${{ runner.temp }}/bazel
           RATTLE: ${{ runner.temp }}/upstream/rattle
         run: |
