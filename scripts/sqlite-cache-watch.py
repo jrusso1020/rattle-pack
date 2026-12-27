@@ -61,12 +61,15 @@ def scan(_pinned,proc=pathlib.Path('/proc')):
    # Do not resolve exe: a process may exit between proc reads. Exact protected
    # flags/output are matched conservatively regardless of executable identity.
    command=(path/'cmdline').read_bytes()
-   seen+=1
-   args=command.rstrip(b'\0').decode().split('\0')
-   if protected(args):raise RuntimeError('CACHE_MISS: protected model theorem process executing')
-  except FileNotFoundError:
-   if path.exists():raise ValueError('process visibility incomplete')
-   continue # disappeared PID only; permission and other visibility errors propagate
+  except (FileNotFoundError,ProcessLookupError) as error:
+   # A proc file can disappear at open (ENOENT) or during read (ESRCH).
+   # Require the PID itself to be gone. Never hide other stat failures.
+   try:path.stat()
+   except (FileNotFoundError,ProcessLookupError):continue
+   raise ValueError('process visibility incomplete') from error
+  seen+=1
+  args=command.rstrip(b'\0').decode().split('\0')
+  if protected(args):raise RuntimeError('CACHE_MISS: protected model theorem process executing')
  if not seen:raise ValueError('cannot see own service processes')
 
 def expected_from_graph(graph):

@@ -20,18 +20,37 @@ with tempfile.TemporaryDirectory() as d:
  else:raise AssertionError('missing process visibility accepted')
 print('PASS strict hits, malformed/missing/duplicate/remote/error negatives and visibility fail-closed')
 
-# An ordinary subprocess disappears after its cgroup read, with another live
-# process still visible. No exe lookup is needed; missing live cmdline still fails.
+# Linux may report ESRCH during a read or ENOENT while opening the file.
+import errno,shutil,unittest
 from unittest.mock import patch
-import shutil
+check=unittest.TestCase()
 with tempfile.TemporaryDirectory() as d:
- p=pathlib.Path(d);(p/'self').mkdir();(p/'self/cgroup').write_text('0::/service\n')
- for pid in ('1','2'):
-  (p/pid).mkdir();(p/pid/'cgroup').write_text('0::/service\n');(p/pid/'cmdline').write_bytes(b'ordinary\0')
- original=pathlib.Path.read_bytes
- def exiting(path):
-  if path==p/'2/cmdline':
-   shutil.rmtree(p/'2');raise FileNotFoundError('exited')
-  return original(path)
- with patch.object(pathlib.Path,'read_bytes',exiting):m.scan('/unused',p)
-print('PASS ordinary process disappearance race without exe lookup')
+ p=pathlib.Path(d)
+ for pid in ('self','1','2'):
+  (p/pid).mkdir();(p/pid/'cgroup').write_text('0::/service\n')
+  (p/pid/'cmdline').write_bytes(b'ordinary\0')
+ for leaf,method in [('cgroup','read_text'),('cmdline','read_bytes')]:
+  original=getattr(pathlib.Path,method)
+  def exiting(path):
+   if path==p/'2'/leaf:
+    if gone:shutil.rmtree(p/'2')
+    raise OSError(code,'proc read')
+   return original(path)
+  with patch.object(pathlib.Path,method,exiting):
+   for code in (errno.ESRCH,errno.ENOENT,errno.EACCES):
+    gone=False
+    with check.assertRaises(PermissionError if code==errno.EACCES else ValueError):
+     m.scan('/unused',p)
+    gone=True
+    if code==errno.EACCES:
+     with check.assertRaises(PermissionError):m.scan('/unused',p)
+    else:m.scan('/unused',p)
+    shutil.copytree(p/'1',p/'2')
+ (p/'2/cgroup').write_text('malformed')
+ with check.assertRaises(ValueError):m.scan('/unused',p)
+ (p/'2/cgroup').write_text('0::/service/child\n')
+ (p/'2/cmdline').write_bytes('\0'.join(args).encode())
+ with check.assertRaisesRegex(RuntimeError,'CACHE_MISS'):m.scan('/unused',p)
+ (p/'self/cgroup').unlink()
+ with check.assertRaises(FileNotFoundError):m.scan('/unused',p)
+print('PASS vanished PID races, live PID visibility, permissions, cgroups and protected child')
