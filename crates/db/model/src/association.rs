@@ -201,7 +201,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
             (Dialect::Postgres, true) => ParentFilter::Ranked,
             (Dialect::Postgres, false) => ParentFilter::PostgresArray,
             (Dialect::Sqlite, false) => ParentFilter::In,
-            (Dialect::Sqlite, true) => {
+            (Dialect::Mysql, _) | (Dialect::Sqlite, true) => {
                 return Err(PreloadError::Build(BuildError::UnsupportedDialect))
             }
         };

@@ -1,0 +1,111 @@
+# Experimental MySQL shared-trait subset
+
+Opt-in Linux Connector/C client and constrained `pack_db` adapter. It has no
+third-party Rust dependencies, package publication or default workspace integration.
+The unsafe Rust/C/Connector-C boundary is runtime-tested, not proved. This is not
+a complete or production-configurable backend.
+
+## Setup and validation
+
+Install official MariaDB Connector/C development headers and matching
+`libmariadb.so.3`, then identify their directories:
+
+```sh
+export MYSQL_INCLUDE_DIR=/path/to/include/mariadb
+export MYSQL_LIB_DIR=/path/to/lib
+export LD_LIBRARY_PATH="$MYSQL_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python3 experiments/mysql/check.py
+```
+
+Requires a C compiler/ar, Rust/Cargo, Python and Docker. Cargo compilation does not
+download or install system packages. The check creates a disposable official MySQL
+container pinned by digest, with an ephemeral IPv4 loopback port, empty root
+password and synthetic `public` database. It removes the container and volume.
+Docker may download the pinned image. Never point the fixture at user data.
+
+The check copies the focused tests into a fresh external Cargo consumer importing
+`pack_db` and `pack_mysql_client` by local path. Strict Clippy and C warnings are
+errors. Real-engine checks cover prepared sentinels/NULL/metacharacters, typed
+create/read/update/delete, no-op update, rollback, committed-row reopening,
+parameter-count failure, rejected transaction DDL, unsupported plans and nonunique
+key cardinality. No external database service is required.
+
+## Typed API and capabilities
+
+Use `pack_mysql_client::Mysql::open(port)` with the shared `Database`, `Session`
+and `WriteSession` traits. Portable model/operation functions retain their existing
+generic trait bounds; concrete backend setup and reviewed bootstrap SQL differ.
+The shared dialect explicitly names MySQL.
+
+Supported typed writes require a non-NULL caller-supplied column named `id`.
+Insert reads the actual row back by that ID on the same owned transaction,
+including database defaults for other omitted fields. Simple ID-equality
+update/delete lock and check at most two existing rows before execution. No-op
+updates return the actual row independently of MySQL changed-row counts. Delete
+returns the actual row locked before deletion. Multiple matches poison the
+transaction, and commit is denied.
+
+Shared `WriteStatement` exposes neutral `WriteDescriptor` metadata for the plain
+validated subset: kind, table/projection names, assignments and equality scope.
+Its descriptor field remains private with an immutable getter, so callers cannot
+inject forged metadata. This is not another builder DSL. Missing metadata means
+unsupported options, never permission to parse SQL. MySQL-specific identifiers,
+placeholders, caller-ID policy and locked result retrieval live in `src/plan.rs`.
+No PostgreSQL SQL is rewritten; no RETURNING rows are fabricated from bindings.
+Existing PostgreSQL/SQLite SQL and binding paths remain unchanged.
+
+Unsupported before execution: missing caller ID, auto-ID-only/default inserts,
+association-source inserts, conflict/upsert, guards/versioned writes, resets,
+updated-at behavior and compound/alternative keys. Typed reads currently support
+only unfiltered/unordered `Select`; other generated forms are rejected explicitly.
+ID/scalar-integer models are tested; boolean/UUID/time/array normalization is not
+established. There are no savepoints, pools, streaming or common error categories.
+
+Bootstrap uses trusted administrative SQL outside transactions. No schema renderer
+or `MigrationSession` is exposed. MySQL DDL implicitly commits, so single-DDL
+atomicity must not be presented as PostgreSQL/SQLite migration-batch/ledger rollback.
+See [the MySQL migration design boundary](../../examples/native-noteslite/MYSQL-DESIGN.md).
+
+## Ownership and error behavior
+
+Rust owns opaque handles; Connector/C structures stay in C built against official
+headers. Rust does not guess their layout. Statements finalize before borrowed
+parameter bytes expire, and results copy into bounded owned buffers (1MiB total,
+64 fields/rows). Connections cannot cross threads. Parameters use positional `?`
+slots without interpolation. Raw SQL remains trusted application/administrative
+code; these interfaces are not arbitrary-SQL safety filters.
+
+Fixture configuration is IPv4 loopback, database `public`, root/empty password and
+a five-second connect timeout. Authentication/TLS are delegated to Connector/C;
+production credential/TLS options require a separate change. Errors expose coarse
+status categories without SQL/value text.
+
+Low-level transaction writes admit only INSERT/UPDATE/DELETE as their first
+whitespace-separated keyword. DDL, CALL, leading comments and transaction control
+fail closed. Operation failures poison later writes/commit; unfinished work rolls
+back on drop. Framework control uses fixed literals through Connector/C because
+START TRANSACTION cannot use the server prepared-statement path. Only InnoDB
+transactional DML is covered; nontransactional tables and administration are outside
+this contract. Direct `Connection` operations are trusted administrative escape
+hatches, not the shared Session API.
+
+## Native boundary and remaining gates
+
+No native MySQL BUILD target, image, foreign contracts or theorem is included.
+Connector/C needs new narrow contracts for ownership, binding lifetime, returned
+length/status and transaction state; SQLite foreign premises cannot stand in for
+MySQL semantics. C/runtime acceptance does not prove C, MySQL or SQL semantics.
+
+This increment changes shared model source, exports and the closed dialect enum.
+The basic Select renderer remains shared because sealed query interfaces select
+the dialect internally. Existing exact-input/native proof verdicts do not cover
+these changed bytes. Existing native manifests remain unchanged and reject the
+new input scope. A reviewed digest/scope update plus genuine normal proof and
+linked-consumer gates remains required; hash refresh alone is not verification.
+No proof policy, workflow or trusted premise is weakened.
+
+Before normal integration, freeze reviewed source, obtain full configured graph
+analysis for model/db/Notes/native SQLite and the actual package consumer, then
+coordinate existing model/db proofs, Notes/live PostgreSQL and SQLite package
+acceptance. Preserve resource/cache guards and record exact compiler/source
+identity. Native MySQL acceptance is a subsequent distinct milestone.

@@ -1,0 +1,49 @@
+#include <mysql.h>
+#include <stdlib.h>
+#include <string.h>
+/* All Connector/C structs remain in C; Rust sees only owned opaque handles. */
+typedef struct { MYSQL *db; } Conn;
+typedef struct { MYSQL_STMT *stmt; MYSQL_BIND *params; unsigned long *lens; my_bool *nulls; unsigned int count; } Stmt;
+void *pm_open(unsigned int port) {
+ Conn *c=calloc(1,sizeof(*c)); if(!c)return NULL;
+ c->db=mysql_init(NULL); if(!c->db){free(c);return NULL;}
+ unsigned int timeout=5; mysql_options(c->db,MYSQL_OPT_CONNECT_TIMEOUT,&timeout);
+ if(!mysql_real_connect(c->db,"127.0.0.1","root","","public",port,NULL,0)){mysql_close(c->db);free(c);return NULL;}
+ return c;
+}
+void pm_close(void *p){Conn *c=p;if(c){mysql_close(c->db);free(c);}}
+void pm_finalize(void *p){Stmt *s=p;if(s){mysql_stmt_close(s->stmt);free(s->params);free(s->lens);free(s->nulls);free(s);}}
+void *pm_prepare(void *p,const unsigned char *sql,unsigned long len){
+ Conn *c=p; Stmt *s=calloc(1,sizeof(*s));if(!s)return NULL;
+ s->stmt=mysql_stmt_init(c->db);if(!s->stmt){free(s);return NULL;}
+ if(mysql_stmt_prepare(s->stmt,(const char*)sql,len)){pm_finalize(s);return NULL;}
+ s->count=mysql_stmt_param_count(s->stmt);
+ if(s->count){s->params=calloc(s->count,sizeof(MYSQL_BIND));s->lens=calloc(s->count,sizeof(unsigned long));s->nulls=calloc(s->count,sizeof(my_bool));if(!s->params||!s->lens||!s->nulls){pm_finalize(s);return NULL;}}
+ return s;
+}
+unsigned int pm_params(void *p){return ((Stmt*)p)->count;}
+int pm_bind(void *p,unsigned int i,const unsigned char *v,unsigned long n,int null){
+ Stmt*s=p;if(i>=s->count)return 1;s->lens[i]=n;s->nulls[i]=null!=0;
+ s->params[i].buffer_type=MYSQL_TYPE_STRING;s->params[i].buffer=(void*)v;s->params[i].buffer_length=n;s->params[i].length=&s->lens[i];s->params[i].is_null=&s->nulls[i];return 0;
+}
+int pm_execute(void*p){Stmt*s=p;if(s->count&&mysql_stmt_bind_param(s->stmt,s->params))return 1;return mysql_stmt_execute(s->stmt);}
+/* Bounded scalar text result. Failures after execution require caller rollback. */
+int pm_scalar(void*p,unsigned char*out,unsigned long cap,unsigned long*len,int*null){
+ Stmt*s=p;MYSQL_BIND b;my_bool isnull=0,error=0;memset(&b,0,sizeof(b));
+ if(mysql_stmt_field_count(s->stmt)!=1)return 1;
+ b.buffer_type=MYSQL_TYPE_STRING;b.buffer=out;b.buffer_length=cap;b.length=len;b.is_null=&isnull;b.error=&error;
+ if(mysql_stmt_bind_result(s->stmt,&b))return 1;
+ int rc=mysql_stmt_fetch(s->stmt);if(rc!=0||error||*len>cap)return 1;*null=isnull;
+ if(mysql_stmt_fetch(s->stmt)!=MYSQL_NO_DATA)return 1;
+ return 0;
+}
+int pm_control(void*p,int action){Conn*c=p;const char*sql=action==0?"START TRANSACTION":action==1?"COMMIT":"ROLLBACK";return mysql_real_query(c->db,sql,(unsigned long)strlen(sql));}
+/* Result bindings live in a separately owned object until all rows are copied. */
+typedef struct { Stmt *s; unsigned int count; MYSQL_BIND *bind; unsigned long *length; my_bool *nulls; my_bool *errors; } Rows;
+void pm_rows_close(void*p){Rows*r=p;if(r){free(r->bind);free(r->length);free(r->nulls);free(r->errors);free(r);}}
+void*pm_rows_open(void*p){Stmt*s=p;unsigned int n=mysql_stmt_field_count(s->stmt);if(!n||n>64)return NULL;Rows*r=calloc(1,sizeof(*r));if(!r)return NULL;r->s=s;r->count=n;r->bind=calloc(n,sizeof(MYSQL_BIND));r->length=calloc(n,sizeof(unsigned long));r->nulls=calloc(n,sizeof(my_bool));r->errors=calloc(n,sizeof(my_bool));if(!r->bind||!r->length||!r->nulls||!r->errors){pm_rows_close(r);return NULL;}for(unsigned int i=0;i<n;i++){r->bind[i].buffer_type=MYSQL_TYPE_STRING;r->bind[i].length=&r->length[i];r->bind[i].is_null=&r->nulls[i];r->bind[i].error=&r->errors[i];}if(mysql_stmt_bind_result(s->stmt,r->bind)){pm_rows_close(r);return NULL;}return r;}
+unsigned int pm_columns(void*p){return ((Rows*)p)->count;}
+int pm_next(void*p){Rows*r=p;int status=mysql_stmt_fetch(r->s->stmt);if(status==MYSQL_NO_DATA)return 0;return status==0||status==MYSQL_DATA_TRUNCATED?1:-1;}
+unsigned long pm_length(void*p,unsigned int i){Rows*r=p;return i<r->count?r->length[i]:0;}
+int pm_null(void*p,unsigned int i){Rows*r=p;return i<r->count?r->nulls[i]:1;}
+int pm_copy_column(void*p,unsigned int i,unsigned char*out,unsigned long length){Rows*r=p;if(i>=r->count||length!=r->length[i])return 1;MYSQL_BIND b;memset(&b,0,sizeof(b));my_bool error=0;b.buffer_type=MYSQL_TYPE_STRING;b.buffer=out;b.buffer_length=length;b.error=&error;return mysql_stmt_fetch_column(r->s->stmt,&b,i,0)||error;}
