@@ -1,0 +1,5 @@
+module(name = "native_sqlite_consumer")
+bazel_dep(name = "rattle")
+bazel_dep(name = "rattle_pack", version = "0.6.0")
+# PROVISIONAL target is not published. Point this at the exact reviewed checkout.
+local_path_override(module_name = "rattle_pack", path = "../..")

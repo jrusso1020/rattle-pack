@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+rattle_binary(
+    name = "consumer",
+    crate_edition = "2021",
+    cc_deps = [],
+    foreign_stack = 524288,
+    axioms = [
+        "pack_sqlite::boundary::" + operation
+        for operation in [
+            "ps_open", "ps_close", "ps_prepare", "ps_bind", "ps_step",
+            "ps_copy", "ps_finalize", "ps_shape", "ps_script", "ps_in_transaction",
+        ]
+    ],
+    tags = ["manual"],
+    deps = [
+        "@rattle_pack//crates/db:pack_db",
+        "@rattle_pack//native/sqlite:pack_sqlite",
+        "@rattle//library/std",
+    ],
+)

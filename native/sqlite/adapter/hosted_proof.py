@@ -36,6 +36,9 @@ def command(unit, report, repo, rattle, work):
             '--property=MemoryMax=12G','--property=MemorySwapMax=16G',
             '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
+            '--setenv=SQLITE_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_PACKAGE_ACCEPTANCE',''),
+            '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''), '--setenv=SQLITE_REQUIRE_MAIN_SEED='+os.environ.get('SQLITE_REQUIRE_MAIN_SEED',''),
+            '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
             sys.executable,str(pathlib.Path(__file__).resolve()),'inside',str(report)]
 
@@ -45,7 +48,8 @@ def inside(report):
     while not (report/'permit').exists():
         if time.monotonic()>deadline: raise RuntimeError('preflight gate timed out')
         time.sleep(.1)
-    result = subprocess.run([sys.executable,'native/sqlite/adapter/run.py'])
+    command = [sys.executable,'scripts/native-sqlite-package'] if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') == '1' else [sys.executable,'native/sqlite/adapter/run.py']
+    result = subprocess.run(command)
     (report/'compiler-result.json').write_text(json.dumps({'returncode':result.returncode}))
     raise SystemExit(result.returncode)
 
