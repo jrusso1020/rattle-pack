@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify only the explicit linked session example and its adjacent evidence.
+# Check the bearer example and, when supplied, the cookie example.
 set -euo pipefail
 exe=${1:-bazel-bin/crates/http_server/sessions}
 work=$(mktemp -d)
@@ -8,9 +8,15 @@ export LC_ALL=C
 for symbol in digest equal random; do
   echo "pack_http_server::auth::sessions::crypto::pack_session_$symbol"
 done > "$work/expected"
-sed -n 's/^axiom \([^,]*\),.*/\1/p' "$exe.verdict.axioms" | sort > "$work/actual"
-diff -u "$work/expected" "$work/actual"
-"$exe"
+check_and_run() {
+  sed -n 's/^axiom \([^,]*\),.*/\1/p' "$1.verdict.axioms" | sort > "$work/actual"
+  diff -u "$work/expected" "$work/actual"
+  "$1"
+}
+check_and_run "$exe"
+if (( $# >= 2 )); then
+  check_and_run "$2"
+fi
 # Loading only the null provider disables automatic default provider loading
 # in this process. No machine-wide configuration or OS entropy source changes.
 cat > "$work/null.cnf" <<'CONF'

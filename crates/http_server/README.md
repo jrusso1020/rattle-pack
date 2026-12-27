@@ -373,9 +373,15 @@ C or OpenSSL.
 
 ### Cookie sessions for same-origin POSTs
 
-Use the [cookie example](examples/cookies.rs) on a dedicated HTTPS origin.
-It simulates successful authentication and TLS in memory. It opens no
-listener. With the same prerequisites as the bearer example, run
+This guard supports POST routes on a dedicated HTTPS origin. It rejects
+**all cookies at login** and accepts **only the single `__Host-session`
+cookie** on protected requests and logout. Even an unrelated preference
+cookie or a cookie inherited from a parent domain causes a 403. Choose a
+host where browsers send no other cookies.
+
+The [cookie example](examples/cookies.rs) simulates successful authentication
+and TLS in memory. It opens no listener. With the same prerequisites as the
+bearer example, run
 
 ```sh
 cargo run --offline -p pack_http_server --features openssl-sessions --example cookies

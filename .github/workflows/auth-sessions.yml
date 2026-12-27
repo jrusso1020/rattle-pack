@@ -15,6 +15,8 @@ on:
       - 'crates/http_server/Cargo.toml'
       - 'crates/http_server/src/**'
       - 'crates/http_server/examples/sessions.rs'
+      - 'crates/http_server/examples/cookies.rs'
+      - 'crates/http_server/tests/cookies.rs'
       - 'crates/http_server/session_crypto.c'
       - 'scripts/fetch-rattle'
       - 'scripts/test-auth-*'
@@ -40,6 +42,8 @@ jobs:
           persist-credentials: false
       - name: Exercise the opt-in API from a fresh Cargo consumer
         run: scripts/test-auth-consumer
+      - name: Check cookie sessions and CSRF
+        run: cargo test --locked --offline -p pack_http_server --features openssl-sessions --test cookies
       - name: Prepare the pinned compiler, library evidence and Bazel
         working-directory: ${{ runner.temp }}
         run: |
@@ -54,9 +58,9 @@ jobs:
           mv tools/bin/rattle upstream/rattle/build/
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
           rm tools/checked.tar.gz
-      - name: Link and run the native route and check its foreign assumptions
+      - name: Link and run the native routes and check their foreign assumptions
         run: |
           "$RUNNER_TEMP/bazel" build --override_module=rattle="$RUNNER_TEMP/upstream/rattle" \
             --define checked=take --jobs=2 --sandbox_default_allow_network=false \
-            //crates/http_server:sessions
-          scripts/test-auth-sessions
+            //crates/http_server:sessions //crates/http_server:cookies
+          scripts/test-auth-sessions bazel-bin/crates/http_server/sessions bazel-bin/crates/http_server/cookies
