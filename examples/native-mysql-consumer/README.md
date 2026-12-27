@@ -1,0 +1,87 @@
+# Provisional public native MySQL package
+
+Public API: `pack_mysql_native::Mysql` implements pack_db Database/Session/
+WriteSession. `//experiments/mysql/native:pack_mysql_native` generates sibling
+modules from the existing audited sources, including the Cargo-owned renderer.
+No driver implementation is copied into the external application. This is an
+unverified package candidate, not a published/fully proved native adapter.
+
+`BAZEL=/absolute/pinned/bazel RATTLE=/absolute/upstream/rattle MYSQL_TEST_PORT=PORT
+python3 examples/native-mysql-consumer/check.py` exports committed source into a
+clean vendor directory, creates an external main module, analyzes first, then
+requires complete dependency theorem/typing and consumer conditional verdict.
+It audits exactly eight premises before separate-process create/verify. No
+unproved mode or bypass is available. The source must be committed before export.
+
+Precondition: disposable loopback MySQL8.4, fresh public database, and a fresh
+`native_consumer(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB` table.
+Use the pinned official image from experiments/mysql/check.py; schema setup is
+explicitly outside Session (no migration guarantee). Configure matching official
+Connector/C system headers at /usr/include/mariadb and libmariadb for Bazel C deps.
+The application inserts explicit ID7, actually inserts ID8 then rolls back, and
+checks only ID7/value11 after process reopen. It uses public imports and typed
+models, not registry calls or hand-copied modules.
+
+Local exact application-body smoke with import/module wiring adapted to staging
+passed pinned bodies compilation; this does NOT validate separate package imports,
+Bazel generated labels, library typing, full theorem or eight-premise verdict.
+Those remain pending. Existing runtime adapter evidence is preserved, not promoted.
+The row decoder now independently rejects >8192-byte fields as well as malformed
+length/count/trailing data. Any parser/copy error flows through Session.run and
+poisons later operations/commit. Original seven foreign signatures remain intact;
+only mn_rows is the explicit eighth length-bounded copy premise. SQL atomicity,
+server behavior and trusted C ownership are not established by that length bound.
+
+One coordinated hosted acceptance plan: first analyze exact target graph and record
+source SHA256 inventory/HEAD/tree plus pinned compiler/Bazel/Connector versions.
+Verify baseline/common source equivalence and authenticated successful-main cache
+provenance before reuse; no private/branch cache assumptions. Use the reviewed hard
+12GiB RAM/16GiB swap/65-minute cgroup guard, one attempt, preserving OOM/logs/axioms.
+Require library theorem+typing, dependent consumer verdict, exact eight-premise
+list, and real persistence acceptance. No workflow or hosted run is added/executed
+here, and no shared proof manifests/default gates are changed. Missing dependencies
+must stop before an expensive repeat, not be axiomatized away.
+
+## Isolated Actions acceptance
+
+native-mysql.yml provides a read-only owner/path-filtered PR or exact-head manual
+gate. It uses pinned Bazel9.3.1/Rattle3237 with checked standard-library evidence,
+Ubuntu24 libmariadb-dev (actual installed versions recorded), and immutable official
+MySQL8.4.13 image. Actual SELECT VERSION() is recorded separately. Connector/C is
+a trusted Ubuntu system dependency, not a claimed independently pinned artifact.
+No proof cache is restored or uploaded; changed model source makes old seeds
+ineligible. One fresh external build must establish all dependency theorem/typing
+and consumer verdict obligations. Exactly eight assumptions are audited before
+typed CRUD, no-op update, rollback, unsupported/duplicate poisoning and reopen.
+
+The isolated MySQL systemd guard verifies actual12GiB RAM/16GiB swap limits,
+3900s deadline, nonroot identity, visible ancestor/host headroom and kernel OOM
+kill-group before fixed-command startup. Failure/OOM/timeout is incomplete failure.
+Cleanup stops the exact service and checks inactive/failed status before removing
+the1GiB disposable engine and temporary swap. Source head/tree/file inventory,
+archive digest, tools/packages/server/image identity, configured graph, build logs,
+actual verdict artifact, assumptions and memory telemetry are retained on failure.
+No SQLite guard/workflow, shared source or proof manifest is modified.
+
+Local actionlint, five guard tests (including missing kernel control, bad group,
+OOM, deadline and cleanup invocation), source/assertion checks and synthetic
+analysis-failure retention passed. Actual Linux package/cgroup/proof/engine CI
+has NOT run. A cold model theorem may still exhaust the hard budget; no blind
+retry or passing-proof claim is authorized by this patch.
+
+The gate now saves cquery default and _validation output roots, then validates only
+their reachable aquery producer/input closure. Required library theorem/typing,
+ordinary test theorems, consumer theorem/verdict and reachable C compile sources
+must be present; unrequested sibling actions do not count. Pinned Rattle programs
+type-check within verdict rather than a separate consumer.typing action. A linked
+model-test requirement, missing inputs/producers, ambiguity or cycles fails closed
+before proof. The ordinary model validation remains required, not disabled.
+
+Bazel runs --batch with a fresh isolated output base. The outside supervisor tracks
+the service PID and its descendants/known surviving children, verifies their actual
+service cgroup before startup and while active, and refuses live visibility loss
+or observed escape. It reads command lines only for selected descendants, not
+unrelated host processes. ENOENT/ESRCH is ignored only if that PID has vanished.
+This polling monitor cannot guarantee detection of every short-lived or reparented
+process between samples; it is not a zero-escape security proof. Nonroot dedicated
+cgroup hard limits, batch execution and fixed trusted commands remain essential.

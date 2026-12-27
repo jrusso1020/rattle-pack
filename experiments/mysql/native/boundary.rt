@@ -1,0 +1,19 @@
+unsafe extern "C" {
+ #[total] pub(crate) safe fn mn_rows(id:u64,out:&mut[u8],copied:&mut usize,max:u32)->u32 ensures {copied.new ≤ length out.new};
+ #[total] pub(crate) safe fn mn_open(port:u32,out:&mut u64)->u32 requires {out.old ≡ 0} ensures {result ≤ 1};
+ #[total] pub(crate) safe fn mn_close(out:&mut u64)->u32 ensures {out.new ≡ 0};
+ #[total] pub(crate) safe fn mn_prepare(id:u64,sql:&[u8])->u32 ensures {result ≤ 1};
+ #[total] pub(crate) safe fn mn_bind(id:u64,index:u32,value:&[u8])->u32 ensures {result ≤ 1};
+ #[total] pub(crate) safe fn mn_execute(id:u64)->u32 ensures {result ≤ 1};
+ #[total] pub(crate) safe fn mn_scalar(id:u64,out:&mut [u8],copied:&mut usize)->u32 ensures {copied.new ≤ length out.new};
+ #[total] pub(crate) safe fn mn_control(id:u64,action:u32)->u32 ensures {result ≤ 1};
+}
+pub struct Connection{ pub(crate) id:u64 }
+impl Connection {
+ pub fn open(port:u32)->Option<Self>{let mut id=0;if mn_open(port,&mut id)==0 {Some(Self{id})}else{None}}
+ pub fn raw_execute(&mut self,sql:&[u8])->bool{mn_prepare(self.id,sql)==0&&mn_execute(self.id)==0}
+ pub fn execute_one(&mut self,sql:&[u8],value:&[u8])->bool{mn_prepare(self.id,sql)==0&&mn_bind(self.id,0,value)==0&&mn_execute(self.id)==0}
+ pub fn raw_control(&mut self,action:u32)->bool{mn_control(self.id,action)==0}
+ pub fn scalar(&mut self,sql:&[u8],out:&mut[u8])->Option<usize>{let mut copied=0;if mn_prepare(self.id,sql)==0&&mn_execute(self.id)==0&&mn_scalar(self.id,out,&mut copied)==0{Some(copied)}else{None}}
+}
+impl Drop for Connection{fn drop(&mut self){let _=mn_close(&mut self.id);}}

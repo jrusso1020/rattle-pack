@@ -1,0 +1,12 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+# Explicit opt-in: matching system MariaDB Connector/C development installation.
+cc_library(
+    name = "connector",
+    srcs = ["c/client.c"],
+    copts = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I/usr/include/mariadb"],
+    linkopts = ["-lmariadb"],
+    visibility = ["//experiments/mysql/native:__pkg__"],
+    tags = ["manual"],
+)
+
+exports_files(["src/plan.rs"], visibility = ["//experiments/mysql/native:__pkg__"])
