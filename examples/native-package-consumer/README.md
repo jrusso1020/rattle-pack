@@ -30,3 +30,33 @@ coordinated Linux run validates package analysis, complete dependency proof clos
 consumer conditional verdict and real-engine persistence. Use the reviewed
 12GiB RAM/16GiB swap/65-minute hard guard, one attempt, preserving logs/axioms.
 Do not count missing-tool failure or runtime-only diagnostics as proof success.
+
+## Repeatable guarded gate (provisional)
+
+`scripts/native-sqlite-package` exports the exact committed source with git archive,
+creates a separate external main module and resolves both dependencies through
+absolute Bazel module overrides into that clean exported source package. It does
+not depend on sibling checkouts or copy adapter modules into the application.
+BAZEL and RATTLE explicitly identify the pinned Bazel binary/upstream Rattle root.
+The gate analyzes with --nobuild first, then builds the full conditional consumer;
+Bazel must produce required dependency theorem/typing closure before its verdict.
+It audits exactly ten emitted foreign assumptions and runs create/verify in two
+processes against a fresh file. The consumer reserves the same explicit 512KiB
+foreign stack as the HTTPS precedent. None of these files sets proved=False.
+
+The new native-sqlite-package.yml uses the hash-pinned Bazel9.3.1 and compiler
+3237c1496 Linux setup from main a5ef91d6 HTTPS; checked standard-library evidence
+is imported through --define checked=take. Newly changed packages/consumer still
+require their own proof. Shared systemd supervision enforces 12GiB RAM/16GiB swap
+and 65minutes, with the existing safety preflight and OOM telemetry. Package mode
+selects a fixed acceptance command; ordinary native acceptance remains default.
+Read-only path-filtered owner/native-branch CI and exact-head manual dispatch are
+available for coordinated review after CI04 integration. Do not dispatch both
+native suites concurrently or bypass the guard. No hosted run was started here.
+
+Local actionlint, five resource-guard checks, source wiring/105-input audit and
+Python syntax passed. Bazel analysis, generated labels, public imports, foreign
+image linking, complete proofs and real package persistence remain UNVERIFIED
+because Bazel is absent locally. The previous staged source runtime evidence does
+not substitute for this package acceptance. One coordinated hosted attempt is the
+next measurement, not a claim of already-shipped package support.

@@ -3,6 +3,7 @@ rattle_binary(
     name = "consumer",
     crate_edition = "2021",
     cc_deps = [],
+    foreign_stack = 524288,
     axioms = [
         "pack_sqlite::boundary::" + operation
         for operation in [
