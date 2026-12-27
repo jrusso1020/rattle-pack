@@ -161,4 +161,83 @@ miss
 : > scripts/rattle
 echo changed > examples/dispatch/src/main.rs
 miss
+# Linked jobs receive a verified same-run copy, then check the mount
+# again. A changed driver, other scope or modified transfer must miss.
+export DB_EXAMPLE=ci-models
+mkdir proof-cache
+printf '%s\n' '#!/bin/bash' 'exit 73' > proof-cache/ci-models
+chmod +x proof-cache/ci-models
+GITHUB_EVENT_NAME=push scripts/ci-seed pack
+archive=$(tail -1 output | cut -d= -f2-)
+mv proof-cache original-models
+scripts/ci-seed collect
+expected=$(tail -1 output | cut -d= -f2-)
+reject_replay() {
+  if env "$@" scripts/ci-seed replay "$expected" || [[ -e proof-cache ]]; then exit 1; fi
+}
+reject_replay DB_EXAMPLE=ci-associations
+reject_replay ImageVersion=2
+echo edit >> scripts/rattle
+reject_replay
+: > scripts/rattle
+echo proof > crates/db/model/proofs/change.antt
+reject_replay
+rm crates/db/model/proofs/change.antt
+# Check invalid contents even when both archive checksums are correct.
+# The next attempt must be able to create its cold output directory.
+invalid_client() {
+  local bundle="linked/${archive##*/}" destination=$1 digest
+  tar -C malformed -cf - . | zstd -q -f -o "$bundle"
+  digest=$(sha256sum "$bundle" | cut -d' ' -f1)
+  if scripts/ci-seed replay "$digest"; then exit 1; fi
+  mkdir "$destination"
+  rmdir "$destination"
+}
+mkdir malformed
+invalid_client proof-cache
+touch malformed/ci-models
+chmod +x malformed/ci-models
+invalid_client proof-cache
+cp original-models/ci-models malformed/ci-models
+touch malformed/unexpected
+invalid_client proof-cache
+cp "$archive" "linked/${archive##*/}"
+scripts/ci-seed replay "$expected"
+cmp original-models/ci-models proof-cache/ci-models
+# Stub only the container boundary. A failed example must still fail
+# showcase on a warm hit, without invoking the compiler or fetching tools.
+cat > docker <<'DOCKER'
+#!/usr/bin/env bash
+case "$1" in
+  info) exit 0 ;;
+  run)
+    for arg in "$@"; do
+      if [[ $arg == *:/tmp/ci-models:ro ]]; then exec "${arg%:/tmp/ci-models:ro}"; fi
+    done ;;
+esac
+exit 1
+DOCKER
+chmod +x docker
+status=0
+LINKED_DIR="$work/proof-cache" RATTLE_TOOLS="$work/no-tools" scripts/showcase ci-models || status=$?
+[[ $status == 73 ]] || exit 1
+mv proof-cache restored-models
+echo corrupt >> "linked/${archive##*/}"
+reject_replay
+
+export DB_EXAMPLE=ci-transaction
+mkdir clients
+echo transaction > clients/transaction
+chmod +x clients/transaction
+GITHUB_EVENT_NAME=push scripts/ci-seed pack
+archive=$(tail -1 output | cut -d= -f2-)
+mv clients original-clients
+scripts/ci-seed collect
+echo transaction > malformed/transaction
+chmod 644 malformed/transaction
+rm malformed/ci-models malformed/unexpected
+invalid_client clients
+cp "$archive" "linked/${archive##*/}"
+scripts/ci-seed replay "$(tail -1 output | cut -d= -f2-)"
+cmp original-clients/transaction clients/transaction
 echo 'Verified archive round trip and rejected mismatched sources and provenance.'
