@@ -189,7 +189,10 @@ impl<M: Model> Delete<M> {
     /// Return the deleted model in declaration order.
     pub fn statement(self) -> Result<WriteStatement, BuildError> {
         let columns = self.scope.table.columns;
-        Ok(self.bulk_statement()?.returning(columns))
+        let plan = descriptor::existing(&self.scope, WriteKind::Delete);
+        let mut statement = self.bulk_statement()?.returning(columns);
+        statement.descriptor = plan;
+        Ok(statement)
     }
 
     /// Preview a scoped deletion of all matches without RETURNING.
@@ -310,14 +313,22 @@ impl<'a, M: Model> Edit<'a, M> {
     }
 }
 
+mod descriptor;
+pub use descriptor::{WriteDescriptor, WriteKind};
+
 /// A validated statement passed to a driver. No public raw SQL constructor.
 pub struct WriteStatement {
+    descriptor: Option<WriteDescriptor>,
     sql: String,
     bindings: Vec<Binding>,
     rules: Vec<Rule>,
 }
 
 impl WriteStatement {
+    /// Plain validated structure, when all options fit that subset. No SQL dialect is implied.
+    pub fn descriptor(&self) -> Option<&WriteDescriptor> {
+        self.descriptor.as_ref()
+    }
     pub fn sql(&self) -> &str {
         &self.sql
     }
@@ -493,6 +504,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         }
         bindings.iter().try_for_each(check_binding)?;
         Ok(BulkStatement(WriteStatement {
+            descriptor: None,
             sql,
             bindings,
             rules: self.rules,
@@ -577,6 +589,7 @@ impl<M: Model> Insert<M> {
 
     /// Render PostgreSQL SQL with numbered parameters.
     pub fn statement(self) -> Result<WriteStatement, BuildError> {
+        let descriptor = descriptor::insert(&self);
         if self.action.defaults {
             let columns = self.table.columns;
             return Ok(self.default_statement()?.returning(columns));
@@ -601,7 +614,9 @@ impl<M: Model> Insert<M> {
         }
         sql.push_str(&self.conflict_clause()?);
         let columns = self.table.columns;
-        Ok(self.finish(sql, Vec::new())?.returning(columns))
+        let mut statement = self.finish(sql, Vec::new())?.returning(columns);
+        statement.descriptor = descriptor;
+        Ok(statement)
     }
 }
 
@@ -701,7 +716,10 @@ impl<M: Model> Update<M> {
     /// Render PostgreSQL SQL. The update cannot proceed without a predicate.
     pub fn statement(self) -> Result<WriteStatement, BuildError> {
         let columns = self.table.columns;
-        Ok(self.bulk_statement()?.returning(columns))
+        let plan = descriptor::existing(&self, WriteKind::Update);
+        let mut statement = self.bulk_statement()?.returning(columns);
+        statement.descriptor = plan;
+        Ok(statement)
     }
 
     /// Preview a scoped update of all matches without RETURNING.

@@ -613,6 +613,9 @@ mod eager {
                     assert_eq!(params.len(), 16);
                     assert_eq!(cap, 1);
                     match dialect {
+                        Dialect::Mysql => {
+                            unreachable!("this test iterates PostgreSQL and SQLite only")
+                        }
                         Dialect::Postgres => {
                             assert!(sql.ends_with(r#""member_id" = ANY($15::bigint[]) LIMIT $16"#));
                             assert_eq!(params[14], b"{1,9223372036854775807}");

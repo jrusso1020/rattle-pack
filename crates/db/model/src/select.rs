@@ -85,6 +85,33 @@ impl<M: Model> ReadQuery for Select<M> {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         self.with_dialect(dialect);
+        if dialect == Dialect::Mysql {
+            if !self.filters.is_empty() || !self.orderings.is_empty() {
+                return Err(FetchError::Build(BuildError::UnsupportedDialect));
+            }
+            let columns = self
+                .table
+                .columns
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT {columns} FROM `{}`.`{}` LIMIT ?",
+                self.table.schema, self.table.name
+            );
+            let limit = self.limit.get().to_string();
+            let mut execute = execute;
+            let rows = execute(&sql, &[limit.as_bytes()], self.limit.get() as usize)
+                .map_err(FetchError::Adapter)?;
+            return rows
+                .iter()
+                .enumerate()
+                .map(|(index, r)| {
+                    M::from_row(r).map_err(|error| FetchError::Decode { row: index, error })
+                })
+                .collect();
+        }
         self.fetch(execute)
     }
 }
@@ -420,6 +447,8 @@ impl Sort {
 pub enum Dialect {
     /// PostgreSQL numbered bindings, starting at `$1`.
     Postgres,
+    /// Experimental MySQL; only explicitly rendered capabilities are supported.
+    Mysql,
     /// SQLite numbered bindings, starting at `?1`.
     Sqlite,
 }
