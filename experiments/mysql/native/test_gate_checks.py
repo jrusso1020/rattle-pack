@@ -53,5 +53,17 @@ with tempfile.TemporaryDirectory() as d:
  try:c.scan(10,'/service',known,proc)
  except ValueError:pass
  else:raise AssertionError('live invisible child accepted')
- import shutil;shutil.rmtree(proc/'11');c.scan(10,'/service',known,proc)
+ import shutil
+ # A never-seen missing root must fail, even if another process is visible.
+ try:c.scan(99,'/service',set(),proc)
+ except ValueError:pass
+ else:raise AssertionError('initial missing root accepted')
+ (proc/'11/cgroup').write_text('0::/service\n')
+ shutil.rmtree(proc/'10') # normal root exit after previous successful validation
+ c.scan(10,'/service',known,proc) # still checks known reparented live child
+ (proc/'11/cgroup').write_text('0::/escaped\n')
+ try:c.scan(10,'/service',known,proc)
+ except ValueError:pass
+ else:raise AssertionError('root exit hid escaped known child')
+ shutil.rmtree(proc/'11');c.scan(10,'/service',known,proc)
 print('PASS closure required outputs/ambiguity/missing inputs and descendant escape/live/dead races')
