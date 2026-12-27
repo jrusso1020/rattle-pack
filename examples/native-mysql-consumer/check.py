@@ -12,13 +12,19 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
  with tarfile.open(archive) as f:f.extractall(vendor,filter='data')
  client=root/'consumer';shutil.copytree(vendor/'examples/native-mysql-consumer',client)
  flags=['--override_module=rattle='+os.environ['RATTLE'],'--override_module=rattle_pack='+str(vendor),'--define=checked=take','--jobs=1','--sandbox_default_allow_network=false']
- bazel=os.environ['BAZEL']
+ bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(root/'bazel-output')]
  try:
   with (report/'package-build.log').open('w') as log:
-   subprocess.run([bazel,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
-   graph=subprocess.check_output([bazel,'aquery',*flags,'--output=jsonproto','--include_artifacts','--include_commandline','deps(//:consumer)'],cwd=client,text=True)
+   subprocess.run([bazel,*startup,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
+   roots_text=subprocess.check_output([bazel,*startup,'cquery',*flags,'--output=starlark','--starlark:expr=[[f.path for f in target.files.to_list()], [f.path for f in target.output_groups._validation.to_list()] if hasattr(target.output_groups, "_validation") else []]','//:consumer'],cwd=client,text=True)
+   (report/'configured-roots.json').write_text(roots_text)
+   graph=subprocess.check_output([bazel,*startup,'aquery',*flags,'--output=jsonproto','--include_artifacts','--include_commandline','deps(//:consumer)'],cwd=client,text=True)
    (report/'configured-graph.json').write_text(graph)
-   subprocess.run([bazel,'build',*flags,'//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
+   import importlib.util
+   spec=importlib.util.spec_from_file_location('graph_check',repo/'experiments/mysql/native/graph_check.py');checker=importlib.util.module_from_spec(spec);spec.loader.exec_module(checker)
+   closure=checker.validate(json.loads(roots_text),json.loads(graph))
+   (report/'validated-closure.json').write_text(json.dumps(closure,indent=2))
+   subprocess.run([bazel,*startup,'build',*flags,'//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
    binary=client/'bazel-bin/consumer';text=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
    actual=sorted(s.split()[1].rstrip(',') for s in text.splitlines() if s.startswith('axiom '))
    expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows'])

@@ -68,3 +68,20 @@ OOM, deadline and cleanup invocation), source/assertion checks and synthetic
 analysis-failure retention passed. Actual Linux package/cgroup/proof/engine CI
 has NOT run. A cold model theorem may still exhaust the hard budget; no blind
 retry or passing-proof claim is authorized by this patch.
+
+The gate now saves cquery default and _validation output roots, then validates only
+their reachable aquery producer/input closure. Required library theorem/typing,
+ordinary test theorems, consumer theorem/verdict and reachable C compile sources
+must be present; unrequested sibling actions do not count. Pinned Rattle programs
+type-check within verdict rather than a separate consumer.typing action. A linked
+model-test requirement, missing inputs/producers, ambiguity or cycles fails closed
+before proof. The ordinary model validation remains required, not disabled.
+
+Bazel runs --batch with a fresh isolated output base. The outside supervisor tracks
+the service PID and its descendants/known surviving children, verifies their actual
+service cgroup before startup and while active, and refuses live visibility loss
+or observed escape. It reads command lines only for selected descendants, not
+unrelated host processes. ENOENT/ESRCH is ignored only if that PID has vanished.
+This polling monitor cannot guarantee detection of every short-lived or reparented
+process between samples; it is not a zero-escape security proof. Nonroot dedicated
+cgroup hard limits, batch execution and fixed trusted commands remain essential.

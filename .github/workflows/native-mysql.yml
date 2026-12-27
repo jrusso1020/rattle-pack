@@ -44,6 +44,7 @@ jobs:
           test -f /usr/include/mariadb/mysql.h
           dpkg-query -W gcc libmariadb-dev libmariadb3 > "$RUNNER_TEMP/mysql-proof-report/system-packages.txt"
           python3 experiments/mysql/native/test_hosted_guard.py
+          python3 experiments/mysql/native/test_gate_checks.py
       - name: Prepare pinned Bazel and Rattle with recorded library checks
         working-directory: ${{ runner.temp }}
         run: |

@@ -42,6 +42,7 @@ def command(unit, report, repo, rattle, work):
             sys.executable,str(pathlib.Path(__file__).resolve()),'inside',str(report)]
 
 def inside(report):
+    (report/'service-pid').write_text(str(os.getpid()))
     (report/'ready').write_text('waiting for verified hard caps\n')
     deadline = time.monotonic()+45
     while not (report/'permit').exists():
@@ -79,9 +80,14 @@ def supervise(report, repo, rattle, work, unit):
             if number(group/'memory.oom.group') != 1: raise RuntimeError('kernel group OOM kill not enabled')
             check_headroom(group, CGROOT)
             (report/'preflight.json').write_text(json.dumps({'cgroup':relative,'limits':snapshot(group)},indent=2))
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('containment',repo/'experiments/mysql/native/containment.py');containment=importlib.util.module_from_spec(spec);spec.loader.exec_module(containment)
+            service_pid=int((report/'service-pid').read_text());known=set()
+            containment.scan(service_pid,relative,known)
             (report/'permit').write_text('hard caps and ancestor headroom checked\n')
             with (report/'cgroup-samples.jsonl').open('w') as samples:
                 while True:
+                    if process.poll() is None:containment.scan(service_pid,relative,known)
                     if group.exists():
                         sample=snapshot(group)
                         events=dict(line.split() for line in sample.get('memory.events','').splitlines())

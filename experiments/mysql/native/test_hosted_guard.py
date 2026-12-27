@@ -43,7 +43,7 @@ class Guard(unittest.TestCase):
     def test_mock_service_success_and_fail_closed_cleanup(self):
         for failure in (None, 'bad-group', 'oom', 'missing-result', 'bad-properties', 'nonzero', 'deadline', 'missing-kernel'):
             with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d:
-                base=pathlib.Path(d);group=base/'proof';group.mkdir();report=base/'report'
+                base=pathlib.Path(d);(base/'experiments/mysql/native').mkdir(parents=True);(base/'experiments/mysql/native/containment.py').write_text('def scan(*args): pass\n');group=base/'proof';group.mkdir();report=base/'report'
                 for name,value in [('memory.oom.group',0 if failure=='bad-group' else 1),('memory.max',h.MEMORY),('memory.swap.max',h.SWAP),('memory.events','oom 1' if failure=='oom' else 'oom 0')]: (group/name).write_text(str(value))
                 if failure=='missing-kernel':(group/'memory.oom.group').unlink()
                 class Process:
@@ -51,7 +51,7 @@ class Guard(unittest.TestCase):
                     def poll(self):return self.returncode
                     def wait(self,timeout=None):self.returncode=-15;return self.returncode
                 def launch(*args,**kwargs):
-                    (report/'ready').write_text('ready')
+                    (report/'ready').write_text('ready');(report/'service-pid').write_text('123')
                     if failure!='missing-result':(report/'compiler-result.json').write_text('{"returncode":0}')
                     return Process()
                 exists=pathlib.Path.exists
