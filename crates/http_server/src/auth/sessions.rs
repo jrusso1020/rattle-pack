@@ -1,4 +1,5 @@
 //! Opt-in OpenSSL 3 bearer sessions.
+pub mod cookies;
 #[cfg_attr(not(feature = "rust-compat"), path = "sessions/native.rs")]
 mod crypto;
 use super::Grant;

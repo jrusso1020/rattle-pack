@@ -1,0 +1,8 @@
+[package]
+name = "pack_mysql_client"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[workspace]
+[dependencies]
+pack_db = { path = "../../crates/db" }
