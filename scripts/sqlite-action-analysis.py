@@ -4,6 +4,9 @@ BASE='683b00aee12ff617cc54cf2062858625fc659d32'
 BRANCH='sqlite/package-action-analysis-1'
 def validate(branch,base):
  if branch!=BRANCH or base!=BASE:raise ValueError('unexpected analysis branch/base')
+def source_guard(repo):
+ paths=['.', ':(exclude).github/workflows/sqlite-action-analysis.yml', ':(exclude)scripts/sqlite-action-analysis.py', ':(exclude)scripts/test-sqlite-action-analysis.py', ':(exclude)examples/native-package-consumer/ACTION-ANALYSIS.md']
+ subprocess.run(['git','diff','--exit-code',BASE,'--',*paths],cwd=repo,check=True)
 def command(bazel,verb,target,rattle,pack=None):
  if verb!='aquery':raise ValueError('only aquery is permitted')
  if target not in ('//ci:model-tests','@rattle_pack//ci:model-tests'):raise ValueError('unexpected target')
@@ -17,6 +20,7 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--bazel',required=True);p.add_argument('--rattle',required=True);p.add_argument('--output',type=pathlib.Path,required=True);p.add_argument('--branch',required=True);p.add_argument('--base',required=True);a=p.parse_args();validate(a.branch,a.base)
  repo=pathlib.Path(__file__).resolve().parents[1]
  subprocess.run(['git','merge-base','--is-ancestor',BASE,'HEAD'],cwd=repo,check=True)
+ source_guard(repo)
  a.output.mkdir(parents=True,exist_ok=False)
  provenance={'source_sha256':{name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in subprocess.check_output(['git','ls-files'],cwd=repo,text=True).splitlines() if (repo/name).is_file()},'tool_sha256':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in [pathlib.Path(a.bazel),pathlib.Path(a.rattle)/'build/rattle']}}
  (a.output/'input-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')

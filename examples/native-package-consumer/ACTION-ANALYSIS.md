@@ -26,3 +26,7 @@ normalization is explanatory only. Equal key sets identify candidates, never a
 cache hit or reusable-cache verdict. Input-provenance.json records tracked source
 content digests and actual Bazel/compiler binary hashes. Full transitive input
 content/toolchain provenance still requires separate validation before cache use.
+Before any aquery, the helper requires source equality to the exact base, excluding
+only these four diagnostic files. A changed proof/source input fails before graph
+execution. This compares model-tests graphs only; it does not measure the final
+package-consumer proof closure or claim all downstream action keys are equal.
