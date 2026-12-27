@@ -21,3 +21,8 @@ analysis remains unmeasured because Bazel is absent locally. This diagnostic doe
 not retry model.tests OOM, change ten SQLite premises, authorize cache restoration,
 or implement a new proof decomposition. Review action-key/argument/input-path
 results alongside original cgroup memory evidence before proposing any proof run.
+The report preserves raw action keys and raw graphs as identity evidence;
+normalization is explanatory only. Equal key sets identify candidates, never a
+cache hit or reusable-cache verdict. Input-provenance.json records tracked source
+content digests and actual Bazel/compiler binary hashes. Full transitive input
+content/toolchain provenance still requires separate validation before cache use.

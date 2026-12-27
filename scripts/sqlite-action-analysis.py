@@ -18,6 +18,8 @@ def main():
  repo=pathlib.Path(__file__).resolve().parents[1]
  subprocess.run(['git','merge-base','--is-ancestor',BASE,'HEAD'],cwd=repo,check=True)
  a.output.mkdir(parents=True,exist_ok=False)
+ provenance={'source_sha256':{name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in subprocess.check_output(['git','ls-files'],cwd=repo,text=True).splitlines() if (repo/name).is_file()},'tool_sha256':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in [pathlib.Path(a.bazel),pathlib.Path(a.rattle)/'build/rattle']}}
+ (a.output/'input-provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
  with tempfile.TemporaryDirectory(prefix='sqlite-action-analysis-') as d:
   external=pathlib.Path(d);(external/'MODULE.bazel').write_text('module(name="sqlite_acceptance")\nbazel_dep(name="rattle")\nbazel_dep(name="rattle_pack")\n')
   (external/'BUILD.bazel').write_text('')
@@ -36,7 +38,7 @@ def main():
    if isinstance(v,list):return [normalize(x) for x in v]
    if isinstance(v,dict):return {k:normalize(x) for k,x in v.items()}
    return v
-  comparison={'base':BASE,'head':subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines(),'compiler':'3237c1496bb7566637d2bacf51c67d8c984d4e56','bazel':'9.3.1','actions':normalize(records),'normalized_graphs':normalize(graphs),'equal_action_key_sets':{x.get('actionKey') for x in records['root']}=={x.get('actionKey') for x in records['external']},'interpretation':'Analysis only; matching action keys are not a proof verdict or authorization to trust cache archives.'}
+  comparison={'base':BASE,'head':subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines(),'compiler':'3237c1496bb7566637d2bacf51c67d8c984d4e56','bazel':'9.3.1','actions':normalize(records),'normalized_graphs':normalize(graphs),'equal_action_key_sets':{x.get('actionKey') for x in records['root']}=={x.get('actionKey') for x in records['external']},'interpretation':'Matching action keys are CANDIDATES ONLY, not cache compatibility or a hit. Input content digests and complete transitive tool/provenance equality require independent validation. Normalized paths explain differences and never replace raw action identity.'}
   comparison['raw_sha256']={n:hashlib.sha256((a.output/(n+'.json')).read_bytes()).hexdigest() for n in records}
   (a.output/'comparison.json').write_text(json.dumps(comparison,indent=2)+'\n')
 if __name__=='__main__':main()
