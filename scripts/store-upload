@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case $# in
+  0)
+    cargo build --manifest-path crates/store/Cargo.toml --offline --locked --example upload
+    binary=${CARGO_TARGET_DIR:-crates/store/target}/debug/examples/upload ;;
+  1) binary=$1 ;;
+  *) echo 'Usage: scripts/store-upload [native-executable]' >&2; exit 2 ;;
+esac
+python3 scripts/test-store-upload.py "$binary"
