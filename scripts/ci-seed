@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cache=${RUNNER_TEMP:?}/proof-cache
 scope=${DB_EXAMPLE:-${BAZEL_SCOPE:-}}
+if [[ $scope == ci-transaction ]]; then cache="$RUNNER_TEMP/clients"; fi
 inputs() {
   echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_ARCH:?}"
   sha256sum .github/workflows/check.yml scripts/ci-seed scripts/fetch-rattle || return 1
@@ -26,6 +27,11 @@ inputs() {
       # are checked individually by Bazel even on a matching seed.
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - \
         crates/db/model/{BUILD.bazel,src,specs,proofs} ;;
+    ci-models|ci-associations|ci-typed_query|ci-transaction)
+      # Complete read-only source mount, including peer examples and logic.
+      [[ -z $(find scripts/rattle scripts/stage crates/db ! -type d ! -type f -print -quit) ]] || exit 2
+      sha256sum scripts/showcase || return 1
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - scripts/rattle scripts/stage crates/db ;;
     dispatch)
       source scripts/dispatch-inputs || return 1
       sha256sum scripts/showcase scripts/dispatch-inputs || return 1
@@ -73,6 +79,15 @@ lookup() {
 install_seed() {
   mkdir "$tmp/cache"
   zstd -dc "$1" | tar -C "$tmp/cache" -xf -
+  # Linked cold builds require a fresh output directory. Never publish
+  # a partial client tree, even when the archive itself was authentic.
+  if [[ $scope == ci-* ]]; then
+    local client=$scope
+    if [[ $scope == ci-transaction ]]; then client=transaction; fi
+    local file="$tmp/cache/$client"
+    [[ -f $file && ! -L $file && -s $file && -x $file ]] || return 1
+    [[ -z $(find "$tmp/cache" -mindepth 1 ! -path "$file" -print -quit) ]] || return 1
+  fi
   mv "$tmp/cache" "$cache"
   echo "Restored $scope seed ($(wc -c < "$1") bytes)"
 }
@@ -100,6 +115,21 @@ case "$1" in
       tar -C "$cache" -cf - . | zstd -T2 -3 -o "$path"
     fi
     echo "path=$path" >> "$GITHUB_OUTPUT"
+    ;;
+  collect)
+    # Only the existing read-only lookup job accesses earlier runs.
+    lookup
+    mkdir -p "$RUNNER_TEMP/linked"
+    mv "$tmp/archive" "$RUNNER_TEMP/linked/$name"
+    echo "$scope=$(sha256sum "$RUNNER_TEMP/linked/$name" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    ;;
+  replay)
+    # The workflow pins the bundle by producer ID and verifies its digest.
+    # Recompute the name here to check this runner and checkout independently.
+    [[ ! -e $cache && -f $RUNNER_TEMP/linked/$name ]] || exit 1
+    [[ $2 =~ ^[0-9a-f]{64}$ ]] || exit 1
+    echo "$2  $RUNNER_TEMP/linked/$name" | sha256sum -c -
+    install_seed "$RUNNER_TEMP/linked/$name"
     ;;
   restore|probe)
     [[ ! -e $cache ]] || exit 2

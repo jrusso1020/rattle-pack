@@ -29,6 +29,10 @@ jobs:
       - run: scripts/test-ci-model-cache
 
   rattle:
+    needs: proof-seeds
+    if: ${{ !cancelled() }}
+    env:
+      DB_EXAMPLE: ${{ matrix.proof }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,8 +59,25 @@ jobs:
             sleep 5
           done) > "$RUNNER_TEMP/pressure" 2>/dev/null < /dev/null &
       - *checkout
+      - &linked
+        name: Download verified linked clients from this run
+        id: linked
+        if: needs.proof-seeds.outputs.clients != '' && needs.proof-seeds.outputs[env.DB_EXAMPLE] != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.proof-seeds.outputs.clients }}
+          path: ${{ runner.temp }}/linked
+          merge-multiple: true
+          digest-mismatch: error
+      - &replay
+        name: Match this runner and the complete linked source mount
+        if: steps.linked.outcome == 'success'
+        env:
+          EXPECTED: ${{ needs.proof-seeds.outputs[env.DB_EXAMPLE] }}
+        run: scripts/ci-seed replay "$EXPECTED" || echo 'No matching client, proving locally'
       - name: Check linked Rattle proofs, reject mutations and run examples
-        run: scripts/showcase ${{ matrix.proof }}
+        run: LINKED_DIR="$RUNNER_TEMP/proof-cache" scripts/showcase "$DB_EXAMPLE"
       - &pressure
         name: Report sampled memory and paging
         if: always() && runner.environment == 'github-hosted'
@@ -68,6 +89,21 @@ jobs:
             if (n) printf "%d samples, min available %.0f MiB, peak swap %.0f MiB\n", n, low/1024, peak/1024
           }' "$RUNNER_TEMP/pressure"
           grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
+
+      - &pack
+        name: Pack verified outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.DB_EXAMPLE != 'ci-core' && env.DB_EXAMPLE != 'ci-server'
+        id: seed
+        continue-on-error: true
+        run: scripts/ci-seed pack
+      - &publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.seed.outputs.path != ''
+        continue-on-error: true
+        with:
+          path: ${{ steps.seed.outputs.path }}
+          archive: false
+          retention-days: 7
 
   postgres:
     permissions: &seed-permissions
@@ -112,22 +148,14 @@ jobs:
             scripts/showcase "$DB_EXAMPLE"
           fi
       - *pressure
-      - &pack
-        name: Pack verified outputs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: seed
-        continue-on-error: true
-        run: scripts/ci-seed pack
-      - &publish
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.seed.outputs.path != ''
-        continue-on-error: true
-        with:
-          path: ${{ steps.seed.outputs.path }}
-          archive: false
-          retention-days: 7
+      - *pack
+      - *publish
 
   notes-build:
+    needs: proof-seeds
+    if: ${{ !cancelled() }}
+    env:
+      DB_EXAMPLE: ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -137,8 +165,16 @@ jobs:
     steps:
       - *proof-memory
       - *checkout
-      - run: scripts/showcase ${{ matrix.group }} "$RUNNER_TEMP/clients"
+      - *linked
+      - *replay
+      - run: |
+          client="$RUNNER_TEMP/clients/transaction"
+          if [[ $DB_EXAMPLE != ci-transaction || ! -s $client || ! -x $client ]]; then
+            scripts/showcase "$DB_EXAMPLE" "$RUNNER_TEMP/clients"
+          fi
       - *pressure
+      - *pack
+      - *publish
       - name: Pass proved clients to the shared Notes database
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -175,6 +211,11 @@ jobs:
     timeout-minutes: 5
     continue-on-error: true
     outputs:
+      clients: ${{ steps.clients.outputs.artifact-id }}
+      ci-models: ${{ steps.collect.outputs.ci-models }}
+      ci-associations: ${{ steps.collect.outputs.ci-associations }}
+      ci-typed_query: ${{ steps.collect.outputs.ci-typed_query }}
+      ci-transaction: ${{ steps.collect.outputs.ci-transaction }}
       packages: ${{ steps.packages.outputs.cache-hit }}
       consumers: ${{ steps.consumers.outputs.cache-hit }}
     steps:
@@ -202,6 +243,25 @@ jobs:
           lookup-only: true
           path: ${{ runner.temp }}/bazel-seed.tar.zst
           key: rattle-v1-consumers-${{ steps.receipts.outputs.consumers }}
+
+      # Only this read-only job resolves successful main artifacts. Keep
+      # the execution jobs unprivileged, and pin the handoff by artifact ID.
+      - name: Collect matching proved clients
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for client in ci-models ci-associations ci-typed_query ci-transaction; do
+            DB_EXAMPLE="$client" timeout 30 scripts/ci-seed collect &
+          done
+          wait
+      - id: clients
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linked-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linked/*.tar.zst
+          if-no-files-found: ignore
+          retention-days: 1
 
   prime-model:
     needs: proof-seeds

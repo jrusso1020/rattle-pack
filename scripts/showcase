@@ -44,6 +44,20 @@ case "$mode" in
     echo "Using ${image%@*} for the disposable database." ;;
 esac
 docker info >/dev/null
+isolation=(--platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges
+           --user 1000:1000 -e HOME=/tmp)
+runtime=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+run_linked() {
+  docker run --rm "${isolation[@]}" -v "$linked/$mode:/tmp/$mode:ro" -w /src "$runtime" "/tmp/$mode"
+}
+case "$mode" in
+  ci-models|ci-typed_query|ci-associations)
+    linked=${LINKED_DIR:-$tmp/linked}
+    if [[ -x $linked/$mode && -s $linked/$mode ]]; then
+      run_linked
+      exit 0
+    fi ;;
+esac
 if [[ -n ${RATTLE_TOOLS:-} ]]; then
   tools=$(cd "$RATTLE_TOOLS" && pwd)
 else
@@ -58,6 +72,10 @@ if [[ $# == 1 && $mode == "$1" ]]; then
   mkdir "$tmp/src/scripts" "$tmp/src/crates"
   cp scripts/stage "$tmp/src/scripts/"
   cp -R crates/db "$tmp/src/crates/"
+elif [[ $mode == ci-models || $mode == ci-typed_query || $mode == ci-associations || $mode == ci-transaction ]]; then
+  mkdir "$tmp/src/scripts" "$tmp/src/crates"
+  cp scripts/{rattle,stage} "$tmp/src/scripts/"
+  cp -R crates/db "$tmp/src/crates/"
 elif [[ $mode == dispatch ]]; then
   source scripts/dispatch-inputs
   tar -cf - "${dispatch_inputs[@]}" | tar -C "$tmp/src" -xf -
@@ -65,10 +83,8 @@ else
   cp -R scripts crates examples contracts "$tmp/src/"
 fi
 echo 'Checking contracts and building the selected examples.'
-builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges \
-  --user 1000:1000 -e HOME=/tmp \
-  -v "$tools:/tools:ro" -v "$tmp/src:/src:ro" -w /src \
-  debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
+builder=$(docker create "${isolation[@]}" \
+  -v "$tools:/tools:ro" -v "$tmp/src:/src:ro" -w /src "$runtime" \
   bash -ec '
     export PATH=/tools/bin:$PATH
     # Only the executable is reused. Keep one client proof cache at a time.
@@ -80,7 +96,8 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
     }
     case "$1" in
       ci|ci-proofs) scripts/rattle ;;
-      ci-core|ci-models|ci-typed_query|ci-associations) scripts/rattle "$1" ;;
+      ci-core) scripts/rattle "$1" ;;
+      ci-models|ci-typed_query|ci-associations) LINKED_OUTPUT="/tmp/$1" scripts/rattle "$1" ;;
     esac
     if [[ $1 == ci || $1 == ci-apps || $1 == ci-notes || $1 == ci-server ]]; then
       scripts/stage /tmp/parameter-example crates/db/pg_wire/examples/parameter.rs pg_wire
@@ -116,6 +133,12 @@ builder=$(docker create --platform linux/amd64 --network none --cap-drop ALL --s
 docker start -a "$builder"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$builder") == 0 ]] || exit 1
 case "$mode" in
+  ci-models|ci-typed_query|ci-associations)
+    mkdir "$linked"
+    docker cp "$builder:/tmp/$mode" "$linked/$mode"
+    chmod 755 "$linked/$mode"
+    run_linked
+    exit 0 ;;
   ci-server)
     docker cp "$builder:/tmp/notes" "$output/notes"
     docker cp "$builder:/tmp/parameter" "$output/parameter"
