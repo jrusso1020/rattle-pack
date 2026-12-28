@@ -1,3 +1,31 @@
+# Generated-key metadata extension (unverified runtime candidate)
+
+Current trusted surface is NINE named operations: the prior eight plus
+mn_insert_metadata. Earlier eight-premise evidence below does not certify this
+extension. It captures mysql_stmt_insert_id/affected_rows inside the SAME successful
+prepared INSERT execution before another prepare; metadata is single-use, invalidated
+by prepare/bind/control/error, and accepted only for one affected row and a positive
+key <= i64::MAX. C remains trusted, not proved. The new contract states only status
+and numeric bounds, not SQL identity or trigger semantics.
+
+Native adapter requests metadata only from the explicit declared-generated-Id
+structural descriptor, never from empty byte values or guessed connection state.
+Explicit keys remain explicit. Metadata/readback errors poison the transaction and
+roll back; generated IDs need not be contiguous/reused after rollback. Public native
+consumer and diagnostic reuse generated_values.rs and bootstrap AUTO_INCREMENT plus
+UNIQUE payload/default stamp. Runtime/Cargo fixture changes owned separately must be
+combined before acceptance. Trigger behavior is limited to insert-side effects that
+do not rewrite the returned parent row; no universal AFTER-trigger parity is claimed.
+
+Focused pure C registry mocks passed immediate capture, one-shot consumption,
+statement replacement, rollback/control invalidation, execute error, stale handle,
+zero/unsigned-overflow keys, i64::MAX boundary and affected-row0/2 rejection. These
+are NOT real-engine trigger/duplicate proofs. Disk33MB/VFS ENOSPC before engine
+startup blocked fresh engine and native build/proof checks; no cleanup retry or
+engine retry was performed. The added Rattle wrapper/new premise and full adapter
+require focused theorem, actual native type/image checks and real engine fixtures
+on the existing guarded hosted target; no passing proof/runtime claim is made.
+
 # Experimental native shared MySQL Session
 
 This candidate implements pack_db Database, Session and WriteSession using neutral

@@ -111,3 +111,35 @@ fn bounded_reads_bind_the_limit_and_reject_unsupported_mysql_scopes_before_io() 
         ));
     }
 }
+
+model! { pub struct Identity("identity") { #[generated] pub id: Id, pub value: Id } }
+model! { pub struct LockIdentity("lock_identity") { #[lock_version] pub id: Id, pub value: Id } }
+#[test]
+fn generated_identity_requires_declared_id_and_excludes_lock() -> Result<(), BuildError> {
+    let value = Id::new(7).unwrap();
+    assert!(
+        Identity::insert()?
+            .set(Identity::value()?, &value)?
+            .statement()?
+            .descriptor()
+            .unwrap()
+            .generated_id
+    );
+    assert!(
+        !Item::insert()?
+            .set(Item::value()?, &value)?
+            .statement()?
+            .descriptor()
+            .unwrap()
+            .generated_id
+    );
+    assert!(
+        !LockIdentity::insert()?
+            .set(LockIdentity::value()?, &value)?
+            .statement()?
+            .descriptor()
+            .unwrap()
+            .generated_id
+    );
+    Ok(())
+}

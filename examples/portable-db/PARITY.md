@@ -1,7 +1,7 @@
 # Portable parity priorities
 
 A shared typed API does not establish equal engine behavior. SQLite's ten and
-MySQL's eight foreign premises are conditional native boundaries, not proofs of C
+MySQL's nine foreign premises (including the new statement-metadata operation) are conditional native boundaries, not proofs of C
 or SQL semantics. Cargo engine checks and native theorem acceptance are distinct.
 
 | Priority/capability | PostgreSQL | SQLite | MySQL | Acceptance before promotion |
@@ -55,7 +55,7 @@ shared digests (select.rs, select/predicate.rs and select_tests.rs). Acceptance
 hardening updates only those three reviewed digests, retaining all 106 source keys.
 The identity checker now passes and negative tests reject an unreviewed mutation
 and added source. This is source identity acceptance, not a theorem verdict.
-SQLite's ten and MySQL's eight premises, policies and resource guards are unchanged;
+At PARITY01, SQLite's ten and MySQL's then-eight premises and resource guards were unchanged;
 normal exact-source conditional/package proof gates remain outstanding.
 
 The native guard also requires one SELECT token, so balanced grouping cannot open
@@ -87,7 +87,7 @@ is added. Full native package/proof gates remain required after runtime checks.
 
 PARITY02 updates only the reviewed select.rs and write/descriptor.rs SQLite input
 digests; all 106 keys are retained and mutation/scope negatives still reject.
-That accepts source identity only. The eight MySQL and ten SQLite premises,
+That accepts source identity only. The earlier eight-premise MySQL checkpoint and ten SQLite premises,
 resource bounds and full conditional/package proof requirements remain unchanged.
 
 ## Transaction snapshot concurrency audit
@@ -163,7 +163,7 @@ first/versioned update and the final placeholder/no-unfilled-value check cover i
 
 Native raw Connection None parameters remain Unsupported; typed NULL assignments
 work through structural SQL literals, with no reinterpretation of empty bytes or
-new bind flag. The same eight MySQL and ten SQLite premises and resource guards
+new bind flag. At that scalar checkpoint, the eight MySQL and ten SQLite premises and resource guards
 remain. Connector/C open now explicitly selects utf8mb4 before publishing the
 handle and closes on charset failure; this is trusted C behavior, not a proof of
 Unicode/SQL semantics. Full native conditional/package proofs remain required.
@@ -171,3 +171,34 @@ Unicode/SQL semantics. Full native conditional/package proofs remain required.
 Defaults in this fixture mean omitted non-key fields with an explicit caller ID.
 Auto-ID-only and INSERT DEFAULT VALUES remain unsupported by MySQL. The UTF8
 fixture establishes byte roundtrips, not collation or normalization parity.
+
+### Generated identity/default readback (PARITY04)
+
+The Cargo common consumer uses the same `#[generated] id: Id` model and insert
+builder with backend-specific identity DDL. PostgreSQL and SQLite use RETURNING;
+MySQL captures the successful prepared statement's insert ID and affected-row
+count before finalization or another statement. It requires exactly one inserted
+row and checks the unsigned ID fits positive `Id` before readback on that session.
+A MySQL generated-ID model requires a matching AUTO_INCREMENT primary-key schema.
+Omitting a writable caller ID remains unsupported. No MAX query, connection-wide
+LAST_INSERT_ID query, contiguous-ID or rollback-reuse guarantee is used.
+
+This slice covers plain single-row inserts with supplied payload and omitted
+non-key defaults. All-column DEFAULT VALUES and upsert remain unsupported. Native
+MySQL now has a ninth named statement-metadata operation and generated-readback
+implementation candidate; focused C mocks pass, while native compilation, engine
+execution and the new conditional proof remain pending due to storage exhaustion.
+The portable result guarantee excludes triggers: AFTER-trigger changes
+can differ between RETURNING and MySQL's subsequent readback.
+
+Validation status: the fresh Cargo consumer passes strict Clippy. SQLite passes
+create/default/no-op/duplicate rejection/rollback/reopen; this fixture's INTEGER
+PRIMARY KEY reused rolled-back ID 2, which is an observed SQLite-specific result,
+not a portable allocation promise. The full pack_db unit, integration and doctest
+suite passes. Fresh PostgreSQL/MySQL execution remains blocked by local Docker
+storage exhaustion before server startup. The compiled MySQL fixture includes a
+side-table trigger with a distinct generated ID, explicit caller-ID readback,
+missing-ID rejection and unsigned identity overflow rollback. Those engine checks
+remain unverified; run the ordinary portable consumer entry point on a runner
+with sufficient storage before accepting this increment. Full scripts/check and
+native package proof remain pending. The native metadata extension is separate.

@@ -98,12 +98,18 @@ impl Drop for MysqlSession {
 impl WriteSession for MysqlSession {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
         self.check()?;
-        let Some(plan) = statement.descriptor().and_then(crate::plan::render) else {
+        let Some(descriptor) = statement.descriptor() else {
+            self.poisoned = true;
+            return Err(Error::Unsupported);
+        };
+        let generated = descriptor.kind == WriteKind::Insert
+            && descriptor.generated_id
+            && !descriptor.assignments.iter().any(|(name, _)| *name == "id");
+        let Some(plan) = crate::plan::render(&descriptor) else {
             self.poisoned = true;
             return Err(Error::Unsupported);
         };
         self.run(|c| {
-            let key = [Some(plan.key.as_slice())];
             let before = if plan.kind != WriteKind::Insert {
                 c.rows(
                     &plan.matched_read,
@@ -124,10 +130,14 @@ impl WriteSession for MysqlSession {
                 return Ok(Vec::new());
             }
             let bindings = plan.mutation_bindings(&before)?;
-            c.execute(
-                &plan.sql,
-                &bindings.iter().map(|v| v.as_deref()).collect::<Vec<_>>(),
-            )?;
+            let parameters = bindings.iter().map(|v| v.as_deref()).collect::<Vec<_>>();
+            let actual_key = if generated {
+                c.execute_generated(&plan.sql, &parameters)?
+            } else {
+                c.execute(&plan.sql, &parameters)?;
+                plan.key.clone()
+            };
+            let key = [Some(actual_key.as_slice())];
             if plan.kind == WriteKind::Delete {
                 return Ok(before);
             }

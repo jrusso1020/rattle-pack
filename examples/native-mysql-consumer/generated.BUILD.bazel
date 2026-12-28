@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+genrule(
+    name = "page_sources",
+    srcs = ["src/main.rs", "@rattle_pack//examples/portable-db:src/generated_values.rs"],
+    outs = ["generated/main.rs", "generated/generated_values.rs"],
+    cmd = "cp $(location src/main.rs) $(location generated/main.rs); " +
+          "cp $(location @rattle_pack//examples/portable-db:src/generated_values.rs) $(location generated/generated_values.rs)",
+)
+rattle_binary(
+    name = "consumer",
+    root = "generated/main.rs",
+    srcs = [":page_sources"],
+    cc_deps = [],
+    foreign_stack = 524288,
+    crate_edition = "2021",
+    axioms = ["pack_mysql_native::boundary::" + op for op in [
+        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows", "mn_insert_metadata",
+    ]],
+    deps = ["@rattle_pack//crates/db:pack_db", "@rattle_pack//experiments/mysql/native:pack_mysql_native", "@rattle//library/std"],
+    tags = ["manual"],
+)

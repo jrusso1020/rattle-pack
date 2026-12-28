@@ -52,9 +52,15 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
             let key = d
                 .assignments
                 .iter()
-                .find(|(name, _)| *name == "id")?
-                .1
-                .clone()?;
+                .find(|(name, _)| *name == "id")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| {
+                    if d.generated_id {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    }
+                })?;
             let names = d
                 .assignments
                 .iter()

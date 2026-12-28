@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn pm_params(p: *mut c_void) -> c_uint;
     fn pm_bind(p: *mut c_void, i: c_uint, v: *const u8, n: c_ulong, null: c_int) -> c_int;
     fn pm_execute(p: *mut c_void) -> c_int;
+    fn pm_insert_id(p: *mut c_void) -> u64;
+    fn pm_affected_rows(p: *mut c_void) -> u64;
     fn pm_scalar(
         p: *mut c_void,
         out: *mut u8,
@@ -71,7 +73,7 @@ impl Connection {
         &mut self,
         sql: &str,
         params: &[Option<&[u8]>],
-        scalar: bool,
+        scalar: u8,
     ) -> Result<Option<Vec<u8>>, Error> {
         if sql.len() > 65536
             || params.len() > 64
@@ -105,7 +107,14 @@ impl Connection {
             if pm_execute(s.0.as_ptr()) != 0 {
                 return Err(Error::Execute);
             }
-            if !scalar {
+            if scalar == 2 {
+                let key = pm_insert_id(s.0.as_ptr());
+                if pm_affected_rows(s.0.as_ptr()) != 1 || key == 0 || key > i64::MAX as u64 {
+                    return Err(Error::Result);
+                }
+                return Ok(Some(key.to_string().into_bytes()));
+            }
+            if scalar == 0 {
                 return Ok(None);
             }
             let mut out = vec![0u8; 1048576];
@@ -129,16 +138,23 @@ impl Connection {
             }
         }
     }
+    pub(crate) fn execute_generated(
+        &mut self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+    ) -> Result<Vec<u8>, Error> {
+        self.run(sql, params, 2)?.ok_or(Error::Result)
+    }
     /// Trusted administrative SQL only; no SQL concatenation with request values.
     pub fn execute(&mut self, sql: &str, params: &[Option<&[u8]>]) -> Result<(), Error> {
-        self.run(sql, params, false).map(|_| ())
+        self.run(sql, params, 0).map(|_| ())
     }
     pub fn scalar(
         &mut self,
         sql: &str,
         params: &[Option<&[u8]>],
     ) -> Result<Option<Vec<u8>>, Error> {
-        self.run(sql, params, true)
+        self.run(sql, params, 1)
     }
     fn control(&mut self, action: c_int) -> Result<(), Error> {
         if unsafe { pm_control(self.raw.as_ptr(), action) } == 0 {

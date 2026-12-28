@@ -180,6 +180,11 @@ macro_rules! declare_model {
         }
 
         impl $crate::Model for $record {
+            fn generated_id() -> Option<&'static str> {
+                $( if $crate::model!(@is_id $kind) && $crate::model!(@name $field $(, $source)?) == "id" && $crate::model!(@policy $kind Writable; $(#[$option $(($rule))?])*) == $crate::FieldWrite::Generated { return Some("id"); } )+
+                None
+            }
+
             $( $crate::model!(@lock $field; $(#[$option $(($rule))?])*); )+
 
             fn field_write(column: &str) -> $crate::FieldWrite {
@@ -231,6 +236,8 @@ macro_rules! declare_model {
         }
     };
     // Emit one reader per declaration. A second lock would define the same method twice.
+    (@is_id Id) => { true };
+    (@is_id $other:ident) => { false };
     (@lock $field:ident;) => {};
     (@lock $field:ident; #[lock_version] $($rest:tt)*) => {
         fn lock_column() -> ::std::result::Result<
