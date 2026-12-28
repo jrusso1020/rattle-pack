@@ -1,4 +1,6 @@
-"""Fresh typed consumer; synthetic disposable PostgreSQL and SQLite only."""
+"""Fresh typed consumer; synthetic disposable PostgreSQL, SQLite and MySQL."""
+import os,json
+import receipts
 import hashlib
 import pathlib
 import shutil
@@ -14,6 +16,13 @@ def run(*args):
     return subprocess.run(args, check=True)
 
 def main():
+    report_dir=pathlib.Path(os.environ['PORTABLE_REPORT_DIR']) if 'PORTABLE_REPORT_DIR' in os.environ else None
+    expected=receipts.identity(ROOT)
+    if report_dir is not None:
+        supplied=json.loads((report_dir/'expected.json').read_text())
+        if supplied != expected: raise ValueError('stale expected source identity')
+    reports={}
+
     name = "pack-portable-" + uuid.uuid4().hex[:12]
     image = subprocess.check_output([str(ROOT / "scripts/postgres-image")], text=True).strip()
     mysql_name = name + "-mysql"
@@ -52,9 +61,15 @@ def main():
             for backend, address in [("sqlite",str(work / "pages.db")),("pg",port),("mysql",mysql_port)]:
                 run(binary,backend,address,"pages")
                 run(binary,backend,address,"edit-verify")
+                receipt={'source':expected,'engine':backend,'coverage':receipts.COVERAGE,'status':'passed'}
+                reports[backend]=receipt
+                if report_dir is not None: (report_dir/(backend+'.json')).write_text(json.dumps(receipt,sort_keys=True)+'\n')
+                print(f"PASS {backend}: Date default/NULL/bounds/edit/rollback/reopen",flush=True)
                 print(f"PASS {backend}: typed bool/default/NULL/empty/UTF8/mixed-version update + reopen",flush=True)
                 print(f"PASS {backend}: atomic version/history, stale unchanged, failed append rollback + reopen, concurrent delete/edit classified",flush=True)
                 print(f"PASS {backend}: identical filtered ticket pages [1,2] [3,4]",flush=True)
+            receipts.validate(expected,reports)
+            if receipts.identity(ROOT)!=expected: raise ValueError("source changed during execution")
             for backend, address in [("sqlite", str(work / "synthetic.db")), ("pg", port)]:
                 run(binary, backend, address, "exercise")
                 run(binary, backend, address, "verify")

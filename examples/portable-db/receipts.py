@@ -1,0 +1,24 @@
+"""Exact-source runtime receipts, independent of native proof results."""
+import hashlib, json, pathlib, subprocess
+ENGINES = ('sqlite', 'pg', 'mysql')
+COVERAGE = ['date-default', 'date-null', 'date-bounds', 'date-edit', 'date-rollback', 'date-reopen']
+def identity(root):
+    def git(*args): return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+    subprocess.run(['git','diff','--quiet','HEAD'],cwd=root,check=True)
+    inventory={p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in git('ls-files').splitlines() if (root/p).is_file()}
+    return {'head':git('rev-parse','HEAD'),'tree':git('rev-parse','HEAD^{tree}'),'inventory':inventory,'inventory_sha256':hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+def validate(expected, reports):
+    if set(reports)!=set(ENGINES): raise ValueError('missing or unexpected engine')
+    for engine in ENGINES:
+        if reports[engine] != {'source':expected,'engine':engine,'coverage':COVERAGE,'status':'passed'}: raise ValueError('stale or incomplete receipt: '+engine)
+def main():
+    import sys
+    root=pathlib.Path(__file__).resolve().parents[2]
+    expected=identity(root)
+    out=pathlib.Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
+    if '--verify' in sys.argv:
+        saved=json.loads((out/'expected.json').read_text())
+        if saved!=expected: raise ValueError('stale expected source')
+        validate(saved,{e:json.loads((out/(e+'.json')).read_text()) for e in ENGINES})
+    else: (out/'expected.json').write_text(json.dumps(expected,sort_keys=True)+'\n')
+if __name__=='__main__': main()

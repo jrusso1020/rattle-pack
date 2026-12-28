@@ -63,11 +63,11 @@ where
     D::Error: std::fmt::Debug,
 {
     let r = rows(db)?;
+    assert_eq!(r.len(), 4);
     assert_eq!(r[0].due, Date::new(2024, 2, 29));
     assert_eq!(r[1].due, None);
     assert_eq!(r[2].due, Date::new(1000, 1, 1));
     assert_eq!(r[3].due, Date::new(9999, 12, 31));
-    assert_eq!(r.len(), 4);
     assert_eq!(r[0].id, Id::new(1).unwrap());
     assert_eq!(r[0].flag, Some(false));
     assert_eq!(r[0].note, None);
