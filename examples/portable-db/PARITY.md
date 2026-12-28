@@ -50,14 +50,23 @@ with owner/repository checks and resource/premise requirements retained. Eligibi
 is not evidence of execution. No full proof/hosted action or blind proof-manifest
 refresh is included. Changed shared bytes still require exact-source native gates.
 
-Exact-input review: the unchanged SQLite manifest currently rejects this slice's
-shared source digests (select.rs, select/predicate.rs and select_tests.rs). This is
-an unsatisfied gate, not a passing native verdict. Review those three digest changes
-against frozen source and run the normal applicable conditional/package gates;
-do not blindly refresh hashes or skip validation. MySQL's eight foreign premises
-and SQLite's ten remain unchanged. No proof manifest is modified in this slice.
+Exact-input review: the first slice's unchanged SQLite manifest rejected three
+shared digests (select.rs, select/predicate.rs and select_tests.rs). Acceptance
+hardening updates only those three reviewed digests, retaining all 106 source keys.
+The identity checker now passes and negative tests reject an unreviewed mutation
+and added source. This is source identity acceptance, not a theorem verdict.
+SQLite's ten and MySQL's eight premises, policies and resource guards are unchanged;
+normal exact-source conditional/package proof gates remain outstanding.
 
 The native guard also requires one SELECT token, so balanced grouping cannot open
 an unreviewed scalar/subquery SELECT path. Exact-helper negative cases include
 nested SELECT with/without whitespace, function calls and unbalanced/empty groups.
 This conservative raw-SQL guard is not a general SQL parser or feature guarantee.
+
+
+The proof-enabled independent native MySQL consumer now calls this same exported
+source during its existing create/verify gate, through generated sibling main and
+fixture modules. The workflow provisions its synthetic ticket table; existing
+CRUD/no-op/rollback/reopen acceptance is retained. No query logic is copied into
+a second fixture, and an unproved diagnostic cannot satisfy this gate. That full
+native package run has not been executed by this acceptance-hardening change.

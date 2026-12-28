@@ -74,6 +74,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$EXPECTED" = "${{ github.sha }}"
           python3 native/sqlite/adapter/verify_inputs.py
+          python3 native/sqlite/adapter/test_inputs.py
           mkdir -p "$RUNNER_TEMP/sqlite-proof-report" "$RUNNER_TEMP/sqlite-proof-work"
           git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/sqlite-proof-report/source.txt"
           git ls-files -z | xargs -0 sha256sum > "$RUNNER_TEMP/sqlite-proof-report/source-sha256.txt"
