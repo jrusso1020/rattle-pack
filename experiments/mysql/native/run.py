@@ -1,6 +1,7 @@
 import pathlib,subprocess,tempfile,os,argparse
 parser=argparse.ArgumentParser();parser.add_argument('--runtime-inputs-only',action='store_true');settings=parser.parse_args()
 native=pathlib.Path(__file__).resolve().parent;repo=native.parents[2];h=pathlib.Path(os.environ['RATTLE_HOME']).resolve();root=h/'toolchain/root';w=pathlib.Path(tempfile.mkdtemp(prefix='mysql-native-boundary-'));name='mysql_native_boundary';stage=w/name;stem=str(w/'consumer');compiler=str(h/'bin/rattle')
+assert (native/'plan.rs').read_bytes()==(native.parent/'src/plan.rs').read_bytes(), 'legacy plan mirror differs from shared plan'
 subprocess.run([str(repo/'scripts/stage'),str(stage),str(native/'main.rs'),'db'],cwd=repo,check=True)
 def run(args):
  print('STEP',args[0],flush=True);subprocess.run([compiler]+args,cwd=root,check=True)

@@ -7,7 +7,7 @@ or SQL semantics. Cargo engine checks and native theorem acceptance are distinct
 | Priority/capability | PostgreSQL | SQLite | MySQL | Acceptance before promotion |
 | --- | --- | --- | --- | --- |
 | 0: filters/order/keyset | Existing predicates/page_by | Common scalar path | This slice adds scalar comparisons/boolean groups/order | Same scoped two-page tickets, duplicate priorities, unique final ID |
-| 1: versioned edit/history | Notes/Dispatch established | Notes common subset | Descriptor excludes guarded/version writes | Same atomic edit/history and stale unchanged; next, not this slice |
+| 1: versioned edit/history | Notes/Dispatch established | Common versioned path | Explicit id+version guarded update subset | PARITY02 same update/history, Conflict/Missing, forced append rollback and reopen; native proof pending |
 | 2: scalars/NULL | Rich typed values | Text/NULL mapping, engine constraints differ | ID/integer subset established | Per-type roundtrip, invalid conversion and size boundaries |
 | 3: generated keys/defaults | RETURNING/defaults | RETURNING/SQLite identity differences | Explicit caller ID plus actual readback | Actual returned defaults/identity, precision/UUID differences explicit |
 | 4: associations/joins | Typed joins/preloads | Some reads; per-parent limits differ | Explicitly unsupported | Same scoped parent/child cardinality and missing rows |
@@ -70,3 +70,22 @@ fixture modules. The workflow provisions its synthetic ticket table; existing
 CRUD/no-op/rollback/reopen acceptance is retained. No query logic is copied into
 a second fixture, and an unproved diagnostic cannot satisfy this gate. That full
 native package run has not been executed by this acceptance-hardening change.
+
+
+## PARITY02 version/history fixture
+
+The ordinary consumer also imports one ticket_edits source unchanged for all three
+engines. Successful edit returns actual version2/payload20 and exactly one matching
+history row. Stale edits (including expected MAX) and a missing ID produce distinct
+checked outcomes without history. Duplicate history ID forces failure after the
+parent update and rolls both back. A matching MAX version fails without overflow
+or history. A second process checks payload, version, history count/content and MAX
+seed unchanged. Existing no-op plain-update acceptance remains separate and intact.
+DDL/bootstrap runs outside application edit transactions, with explicit InnoDB
+setup on MySQL. No savepoint, versioned delete or new error-normalization guarantee
+is added. Full native package/proof gates remain required after runtime checks.
+
+PARITY02 updates only the reviewed select.rs and write/descriptor.rs SQLite input
+digests; all 106 keys are retained and mutation/scope negatives still reject.
+That accepts source identity only. The eight MySQL and ten SQLite premises,
+resource bounds and full conditional/package proof requirements remain unchanged.

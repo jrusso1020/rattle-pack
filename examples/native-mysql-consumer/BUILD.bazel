@@ -1,10 +1,11 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 genrule(
     name = "page_sources",
-    srcs = ["src/main.rs", "@rattle_pack//examples/portable-db:src/ticket_pages.rs"],
-    outs = ["generated/main.rs", "generated/ticket_pages.rs"],
+    srcs = ["src/main.rs", "@rattle_pack//examples/portable-db:src/ticket_pages.rs", "@rattle_pack//examples/portable-db:src/ticket_edits.rs"],
+    outs = ["generated/main.rs", "generated/ticket_pages.rs", "generated/ticket_edits.rs"],
     cmd = "cp $(location src/main.rs) $(location generated/main.rs); " +
-          "cp $(location @rattle_pack//examples/portable-db:src/ticket_pages.rs) $(location generated/ticket_pages.rs)",
+          "cp $(location @rattle_pack//examples/portable-db:src/ticket_pages.rs) $(location generated/ticket_pages.rs); " +
+          "cp $(location @rattle_pack//examples/portable-db:src/ticket_edits.rs) $(location generated/ticket_edits.rs)",
 )
 rattle_binary(
     name = "consumer",

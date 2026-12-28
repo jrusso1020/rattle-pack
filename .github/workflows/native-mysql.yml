@@ -92,7 +92,7 @@ jobs:
           docker run -d --name "$name" --memory=1g --memory-swap=1g -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
           ready=false
           for attempt in {1..120}; do
-            if docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE DATABASE IF NOT EXISTS public; CREATE TABLE IF NOT EXISTS public.native_consumer(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB'; then ready=true; break; fi
+            if docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE DATABASE IF NOT EXISTS public; CREATE TABLE IF NOT EXISTS public.native_consumer(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB; CREATE TABLE IF NOT EXISTS public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES public.portable_edits(id)) ENGINE=InnoDB; INSERT IGNORE INTO public.portable_edits VALUES(42,10,9223372036854775807)'; then ready=true; break; fi
             sleep .5
           done
           test "$ready" = true
