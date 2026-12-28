@@ -86,9 +86,6 @@ impl<M: Model> ReadQuery for Select<M> {
     {
         self.with_dialect(dialect);
         if dialect == Dialect::Mysql {
-            if !self.filters.is_empty() || !self.orderings.is_empty() {
-                return Err(FetchError::Build(BuildError::UnsupportedDialect));
-            }
             let columns = self
                 .table
                 .columns
@@ -96,14 +93,35 @@ impl<M: Model> ReadQuery for Select<M> {
                 .map(|n| format!("`{n}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let sql = format!(
-                "SELECT {columns} FROM `{}`.`{}` LIMIT ?",
+            let mut sql = format!(
+                "SELECT {columns} FROM `{}`.`{}`",
                 self.table.schema, self.table.name
             );
-            let limit = self.limit.get().to_string();
+            for (index, filter) in self.filters.iter().enumerate() {
+                sql.push_str(if index == 0 { " WHERE " } else { " AND " });
+                sql.push_str(&filter.mysql_sql()?);
+            }
+            for (index, (column, sort)) in self.orderings.iter().enumerate() {
+                if sort.bytewise || sort.direction.nulls_first().is_some() {
+                    return Err(FetchError::Build(BuildError::UnsupportedDialect));
+                }
+                sql.push_str(if index == 0 { " ORDER BY " } else { ", " });
+                sql.push_str(&format!(
+                    "`{column}` {}",
+                    if sort.direction.descending() {
+                        "DESC"
+                    } else {
+                        "ASC"
+                    }
+                ));
+            }
+            sql.push_str(" LIMIT ?");
+            let mut values = self.filter_values();
+            values.push(self.limit.get().to_string().into_bytes());
+            let params = values.iter().map(|v| v.as_slice()).collect::<Vec<_>>();
             let mut execute = execute;
-            let rows = execute(&sql, &[limit.as_bytes()], self.limit.get() as usize)
-                .map_err(FetchError::Adapter)?;
+            let rows =
+                execute(&sql, &params, self.limit.get() as usize).map_err(FetchError::Adapter)?;
             return rows
                 .iter()
                 .enumerate()

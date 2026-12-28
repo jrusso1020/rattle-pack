@@ -7,7 +7,7 @@ with tempfile.TemporaryDirectory() as d:
  p=pathlib.Path(d);(p/'guard.rs').write_text(helper+'''
 #[test] fn grouped_scope(){
  for sql in ["SELECT `id` FROM `tickets` WHERE (`queue` = ?) AND ((`priority` > ?) OR (`priority` = ? AND `id` > ?)) ORDER BY `priority` ASC, `id` ASC LIMIT ?", "SELECT `id` FROM `tickets` WHERE `id` = ?"] {assert!(predicate_groups(sql));}
- for sql in ["SELECT SLEEP(?)", "SELECT COUNT (*) FROM tickets", "SELECT `id` FROM tickets WHERE SLEEP(?)", "SELECT `id` FROM tickets WHERE (COUNT(*) > ?)", "SELECT `id` FROM tickets WHERE ()", "SELECT `id` FROM tickets WHERE ((`id` = ?)"] {assert!(!predicate_groups(sql),"{}",sql);}
+ for sql in ["SELECT id FROM tickets WHERE (SELECT id FROM tickets)", "SELECT id FROM tickets WHERE(SELECT id FROM tickets)", "SELECT SLEEP(?)", "SELECT COUNT (*) FROM tickets", "SELECT `id` FROM tickets WHERE SLEEP(?)", "SELECT `id` FROM tickets WHERE (COUNT(*) > ?)", "SELECT `id` FROM tickets WHERE ()", "SELECT `id` FROM tickets WHERE ((`id` = ?)"] {assert!(!predicate_groups(sql),"{}",sql);}
 }
 ''')
  subprocess.run([os.environ.get('RUSTC','rustc'),'--test',str(p/'guard.rs'),'-o',str(p/'guard')],check=True)

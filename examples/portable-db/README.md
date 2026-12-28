@@ -26,3 +26,10 @@ a connection. SQLite setup rejects memory/URI paths as documented by its adapter
 
 The model and operation functions are identical for both engines; future application
 integration can reuse this typed seam without changing existing native Notes code.
+
+The same fresh consumer now also checks bound ticket scope and deterministic
+two-page `page_by((priority,id), ...)` reads on real PostgreSQL, SQLite and MySQL.
+Configure official Connector/C files as in experiments/mysql/README.md. See
+[the prioritized parity plan](PARITY.md). This is Cargo public-import runtime
+evidence; the native MySQL linked diagnostic is explicitly unproved and does not
+replace native package/theorem acceptance.

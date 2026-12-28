@@ -986,3 +986,18 @@ fn descending_scan_excludes_both_edges_and_rejects_out_of_range_rows() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn mysql_deferred_null_ordering_rejects_before_execution() {
+    let table = Table::<Project>::new("public", "projects", &["id"]).unwrap();
+    let column = Column::<Project, Id>::new("id").unwrap();
+    let mut query = Select::new(table, PageLimit::new(2).unwrap());
+    query.order_by(&column, Order::AscNullsFirst).unwrap();
+    let result = query.run::<(), _>(Dialect::Mysql, |_, _, _| {
+        panic!("unsupported ordering executed")
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+}

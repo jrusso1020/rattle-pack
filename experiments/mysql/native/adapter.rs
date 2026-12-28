@@ -57,6 +57,8 @@ impl MysqlSession {
 // Only predicate grouping after WHERE/AND/OR or another opening group.
 // Identifiers cannot introduce a call; all values remain bound parameters.
 fn predicate_groups(sql: &str) -> bool {
+    // One SELECT only: grouping must not admit scalar/subquery SELECTs.
+    if sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|word| word.eq_ignore_ascii_case("SELECT")).count() != 1 { return false; }
     let bytes=sql.as_bytes();let mut depth=0usize;
     for (i,byte) in bytes.iter().enumerate() {
         if *byte==b'(' {

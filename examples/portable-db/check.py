@@ -16,6 +16,7 @@ def run(*args):
 def main():
     name = "pack-portable-" + uuid.uuid4().hex[:12]
     image = subprocess.check_output([str(ROOT / "scripts/postgres-image")], text=True).strip()
+    mysql_name = name + "-mysql"
     try:
         run("docker", "run", "-d", "--name", name,
             "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", image)
@@ -27,6 +28,13 @@ def main():
         else:
             raise RuntimeError("disposable PostgreSQL did not become ready")
         port = subprocess.check_output(["docker", "port", name, "5432/tcp"], text=True).strip().rsplit(":", 1)[1]
+        run("docker","exec",name,"psql","-U","postgres","-c","CREATE DATABASE pages")
+        run("docker","run","-d","--name",mysql_name,"-e","MYSQL_ALLOW_EMPTY_PASSWORD=yes","-e","MYSQL_ROOT_HOST=%","-p","127.0.0.1::3306","mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea")
+        for _ in range(120):
+            if subprocess.run(["docker","exec",mysql_name,"mysql","-h127.0.0.1","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0: break
+            time.sleep(.5)
+        else: raise RuntimeError("MySQL not ready")
+        mysql_port=subprocess.check_output(["docker","port",mysql_name,"3306/tcp"],text=True).strip().rsplit(":",1)[1]
         with tempfile.TemporaryDirectory(prefix="pack-portable-") as directory:
             work = pathlib.Path(directory)
             shutil.copytree(ROOT / "examples/portable-db/src", work / "src")
@@ -36,10 +44,14 @@ def main():
             (work / "Cargo.toml").write_text(
                 '[package]\nname="portable-db"\nversion="0.0.0"\nedition="2021"\n[dependencies]\n'
                 f'pack_db={{path="{ROOT / "crates/db"}"}}\n'
-                f'pack_sqlite={{path="{ROOT / "experiments/sqlite"}"}}\n')
+                f'pack_sqlite={{path="{ROOT / "experiments/sqlite"}"}}\n'
+                f'pack_mysql_client={{path="{ROOT / "experiments/mysql"}"}}\n')
             run("cargo", "clippy", "--offline", "--manifest-path", str(work / "Cargo.toml"), "--", "-D", "warnings")
             run("cargo", "build", "--offline", "--manifest-path", str(work / "Cargo.toml"))
             binary = str(work / "target/debug/portable-db")
+            for backend, address in [("sqlite",str(work / "pages.db")),("pg",port),("mysql",mysql_port)]:
+                run(binary,backend,address,"pages")
+                print(f"PASS {backend}: identical filtered ticket pages [1,2] [3,4]",flush=True)
             for backend, address in [("sqlite", str(work / "synthetic.db")), ("pg", port)]:
                 run(binary, backend, address, "exercise")
                 run(binary, backend, address, "verify")
@@ -55,6 +67,7 @@ def main():
                 print("PASS PostgreSQL refused connection classified at connect/migrate", flush=True)
             print("PASS shared consumer source SHA256=" + digest, flush=True)
     finally:
+        subprocess.run(["docker","rm","-fv",mysql_name],check=False)
         subprocess.run(["docker", "rm", "-fv", name], check=False)
 
 if __name__ == "__main__":

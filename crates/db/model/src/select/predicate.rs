@@ -910,3 +910,54 @@ impl Expression {
         }
     }
 }
+
+impl<M: Model> Predicate<M> {
+    // Explicit portable scalar subset; all other operators fail before execution.
+    pub(super) fn mysql_sql(&self) -> Result<String, BuildError> {
+        self.expr.mysql_sql()
+    }
+}
+impl Expression {
+    fn mysql_sql(&self) -> Result<String, BuildError> {
+        match self {
+            Self::Cursor {
+                column,
+                comparison,
+                bytewise: false,
+                null_matches: None,
+            } => Ok(format!(
+                "`{column}` {} ?",
+                match comparison {
+                    std::cmp::Ordering::Less => "<",
+                    std::cmp::Ordering::Equal => "=",
+                    std::cmp::Ordering::Greater => ">",
+                }
+            )),
+            Self::False => Ok(String::from("FALSE")),
+            Self::Test {
+                column,
+                op,
+                slots: 1,
+            } => {
+                let token = match op {
+                    Operator::Equal => "=",
+                    Operator::Greater => ">",
+                    Operator::Less => "<",
+                    _ => return Err(BuildError::UnsupportedDialect),
+                };
+                Ok(format!("`{column}` {token} ?"))
+            }
+            Self::And(pair) | Self::Or(pair) => Ok(format!(
+                "({} {} {})",
+                pair.0.mysql_sql()?,
+                if matches!(self, Self::And(_)) {
+                    "AND"
+                } else {
+                    "OR"
+                },
+                pair.1.mysql_sql()?
+            )),
+            _ => Err(BuildError::UnsupportedDialect),
+        }
+    }
+}
