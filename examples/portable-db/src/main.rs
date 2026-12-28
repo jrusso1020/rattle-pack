@@ -1,3 +1,4 @@
+mod scalar_values;
 mod ticket_edits;
 mod ticket_pages;
 use pack_db::{model, Database, Id, Migration, WriteSession};
@@ -85,8 +86,15 @@ where
     assert!(rows[0].done);
     Ok(())
 }
+fn verify_fixture<D: Database>(db: &D) -> Result<(), String>
+where
+    D::Error: std::fmt::Debug,
+{
+    ticket_edits::verify(db)?;
+    scalar_values::verify(db)
+}
 fn page_entry(backend: &str, address: &str) -> Result<(), String> {
-    const BOOTSTRAP: &str = "CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807)";
+    const BOOTSTRAP: &str = "CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807);CREATE TABLE public.portable_scalars(id BIGINT PRIMARY KEY,flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1)";
     match backend {
         "sqlite" => {
             let db = pack_sqlite::Sqlite::open(address).map_err(fail)?;
@@ -94,7 +102,8 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
                 .map_err(fail)?;
             ticket_pages::check(&db)?;
             ticket_edits::check(&db)?;
-            ticket_edits::race_checks(&db, backend == "sqlite")
+            ticket_edits::race_checks(&db, backend == "sqlite")?;
+            scalar_values::check(&db)
         }
         "pg" => {
             let db = pack_db::Postgres::new(address.parse().map_err(fail)?, "pages", "postgres")
@@ -103,7 +112,8 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
                 .map_err(fail)?;
             ticket_pages::check(&db)?;
             ticket_edits::check(&db)?;
-            ticket_edits::race_checks(&db, backend == "sqlite")
+            ticket_edits::race_checks(&db, backend == "sqlite")?;
+            scalar_values::check(&db)
         }
         "mysql" => {
             let port = address.parse().map_err(fail)?;
@@ -114,11 +124,12 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
                     .map_err(fail)?,
                 Some(b"REPEATABLE-READ".to_vec())
             );
-            for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)"] { setup.execute(sql,&[]).map_err(fail)?; }
+            for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)", "CREATE TABLE portable_scalars(id BIGINT PRIMARY KEY,flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB"] { setup.execute(sql,&[]).map_err(fail)?; }
             let db = pack_mysql_client::Mysql::open(port).map_err(fail)?;
             ticket_pages::check(&db)?;
             ticket_edits::check(&db)?;
-            ticket_edits::race_checks(&db, backend == "sqlite")
+            ticket_edits::race_checks(&db, backend == "sqlite")?;
+            scalar_values::check(&db)
         }
         _ => Err("unsupported page backend".into()),
     }
@@ -130,12 +141,12 @@ fn run() -> Result<(), String> {
     }
     if args[2] == "edit-verify" {
         return match args[0].as_str() {
-            "pg" => ticket_edits::verify(
+            "pg" => verify_fixture(
                 &pack_db::Postgres::new(args[1].parse().map_err(fail)?, "pages", "postgres")
                     .map_err(fail)?,
             ),
-            "sqlite" => ticket_edits::verify(&pack_sqlite::Sqlite::open(&args[1]).map_err(fail)?),
-            "mysql" => ticket_edits::verify(
+            "sqlite" => verify_fixture(&pack_sqlite::Sqlite::open(&args[1]).map_err(fail)?),
+            "mysql" => verify_fixture(
                 &pack_mysql_client::Mysql::open(args[1].parse().map_err(fail)?).map_err(fail)?,
             ),
             _ => Err("unsupported backend".into()),

@@ -8,7 +8,7 @@ or SQL semantics. Cargo engine checks and native theorem acceptance are distinct
 | --- | --- | --- | --- | --- |
 | 0: filters/order/keyset | Existing predicates/page_by | Common scalar path | This slice adds scalar comparisons/boolean groups/order | Same scoped two-page tickets, duplicate priorities, unique final ID |
 | 1: versioned edit/history | Notes/Dispatch established | Common versioned path | Explicit id+version guarded update subset | PARITY02 same update/history, Conflict/Missing, forced append rollback and reopen; native proof pending |
-| 2: scalars/NULL | Rich typed values | Text/NULL mapping, engine constraints differ | ID/integer subset established | Per-type roundtrip, invalid conversion and size boundaries |
+| 2: scalars/NULL | Rich typed values | Bounded common subset | PARITY03 caller ID, bool, bounded UTF8/NULL/empty | Exact typed values/defaults/reopen; richer types remain separate |
 | 3: generated keys/defaults | RETURNING/defaults | RETURNING/SQLite identity differences | Explicit caller ID plus actual readback | Actual returned defaults/identity, precision/UUID differences explicit |
 | 4: associations/joins | Typed joins/preloads | Some reads; per-parent limits differ | Explicitly unsupported | Same scoped parent/child cardinality and missing rows |
 | 5: nested writes | Rich operations backed by PG | Full parity unestablished | Source/compound/guard paths excluded | Atomic parent/child failure and ownership |
@@ -120,9 +120,10 @@ the first transaction is rolled back and the operation retried serially. It is n
 reported as concurrent-writer parity. PostgreSQL/MySQL keep overlapping transactions.
 Backend-default isolation is tested, not a uniform isolation-level guarantee.
 
-## Next slice assessment only: generated IDs, defaults and scalar NULL
+## Remaining generated-ID and richer-scalar assessment
 
-No implementation is added by this assessment. MySQL still requires a caller ID.
+No additional implementation is added by this assessment beyond PARITY03 below.
+MySQL still requires a caller ID.
 A generated-key increment needs authoritative per-statement driver metadata on the
 same owned connection, checked unsigned-to-positive-Id conversion and declared model
 identity/default semantics. MAX(id), guessed IDs, stale session LAST_INSERT_ID state,
@@ -130,12 +131,43 @@ and fabricated returned records are unsuitable. Read actual omitted defaults bac
 using that authoritative key; triggers, duplicate/no-insert paths and rollback need
 separate real-engine cases and a reviewed native foreign boundary.
 
-Bound scalar types need deliberate metadata: bool currently uses shared text bytes,
-whereas MySQL numeric boolean columns must not rely on lossy text coercion. Preserve
-omitted assignment versus explicit NULL versus empty bytes. Typed NULL roundtrips
-and IS NULL/IS NOT NULL lowering precede nullable keyset ordering/collation work;
-those guard/rendering capabilities must be reviewed together. MySQL timestamp zone
-and precision, UUID defaults and SQLite rowid reuse are explicit engine differences,
-not normalization assumptions. Existing caller-ID readback does not establish general
-schema/default/type parity. Choose a small scalar/type contract before adding IDs,
-then one real-engine case per distinct guarantee; do not broaden this checkpoint.
+Bool encoding is covered by PARITY03. Richer scalar types still need deliberate
+metadata/encoding policy: timestamps require zone/precision decisions, UUID defaults
+and SQLite rowid reuse remain engine differences. Preserve omitted assignment,
+explicit NULL and empty bytes. Nullable keyset ordering/collation and arbitrary
+binary, decimal/time values require separate acceptance; caller-ID readback does
+not establish their parity. No later implementation belongs in this checkpoint.
+
+## PARITY03 bounded scalar/NULL subset
+
+`scalar_values.rs` is one unchanged typed fixture for PostgreSQL, SQLite and MySQL,
+reused by the ordinary native package consumer through generated sibling modules.
+It covers caller IDs, nullable booleans, application-owned text limited to 64 UTF8
+bytes (including empty, excluding NUL), and server defaults. Standard `Text` keeps
+its existing nonblank printable-ASCII rules; binary, decimal, time, generated IDs,
+collation and nullable ordering are not promoted.
+
+SQL boolean bindings now use type-derived canonical 1/0. PostgreSQL accepts these
+boolean text inputs; SQLite/MySQL receive the same representation. Read codecs
+still accept their existing server forms. Text "true"/"false" and embedded JSON
+remain text/JSON, never inferred as booleans. Clients inspecting raw boolean bind
+bytes see this deliberate representation change.
+
+The fixture distinguishes omitted defaults, explicit NULL, Some(empty text), true,
+false and non-ASCII UTF8; it verifies exact typed state after process reopen.
+IS NULL/IS NOT NULL reads are explicitly lowered. MySQL renders SQL NULL only for
+validated None assignments and omits those placeholders, while Some(empty) remains
+a real zero-byte bind. The pending checked-version parameter is separate: its slot
+counts non-NULL assignment bindings and is filled before execution. A mixed NULL-
+first/versioned update and the final placeholder/no-unfilled-value check cover it.
+
+Native raw Connection None parameters remain Unsupported; typed NULL assignments
+work through structural SQL literals, with no reinterpretation of empty bytes or
+new bind flag. The same eight MySQL and ten SQLite premises and resource guards
+remain. Connector/C open now explicitly selects utf8mb4 before publishing the
+handle and closes on charset failure; this is trusted C behavior, not a proof of
+Unicode/SQL semantics. Full native conditional/package proofs remain required.
+
+Defaults in this fixture mean omitted non-key fields with an explicit caller ID.
+Auto-ID-only and INSERT DEFAULT VALUES remain unsupported by MySQL. The UTF8
+fixture establishes byte roundtrips, not collation or normalization parity.

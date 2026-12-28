@@ -100,3 +100,28 @@ The same generated-source gate now includes ticket_edits.rs: versioned update pl
 exactly one history row, stale/Missing classification, duplicate-append rollback,
 MAX bounds and second-process verification. The eight premises and full conditional
 build requirement are unchanged; matching engine diagnostics are not theorem proof.
+
+The generated-source gate also imports scalar_values.rs unchanged: typed bool,
+omitted defaults, explicit NULL, empty/UTF8 text and mixed NULL/version parameters
+are checked again after process reopen. Raw native NULL binding is not enabled;
+validated typed NULL is rendered structurally as SQL NULL.
+
+### P3 acceptance consumer partition
+
+The combined consumer exhausted the existing hard budget in hosted run52315919897.
+Acceptance now proves/runs two smaller independent applications sequentially:
+main retains CRUD, pages and version/history/rollback/poison; scalars alone imports
+the exact shared scalar_values fixture for bool/default/NULL/empty/UTF8/predicates/
+mixed-version and create/reopen. Each uses public pack_db/pack_mysql_native,
+unchanged eight premises and target //:consumer in its own external workspace and
+fresh output base. Each repeats configured-root closure validation, exact ordinary
+model identity/disk-hit preflight, complete proof/verdict/axiom audit and runtime.
+Reports are separated under main/ and scalars/; overall acceptance requires both.
+
+The SAME single systemd service's3900-second total deadline and12GiB/16GiB caps
+cover both phases together. Per-command monitors cannot extend that outer budget;
+no second65-minute service or higher limit is introduced. Fresh typing/linking and
+new application proof obligations remain required. No scalar checks are dropped.
+This is source-only repair: local static/guard checks pass, but neither split
+consumer theorem nor engine execution has run here. Fit within the original
+aggregate budget remains unmeasured; OOM/timeout is still failure, never bypassed.

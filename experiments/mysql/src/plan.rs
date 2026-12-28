@@ -29,7 +29,14 @@ impl Plan {
                 .checked_add(1)
                 .and_then(Id::new)
                 .ok_or(Error::Result)?;
-            *bindings.get_mut(slot).ok_or(Error::Result)? = Some(next.get().to_string().into_bytes());
+            *bindings.get_mut(slot).ok_or(Error::Result)? =
+                Some(next.get().to_string().into_bytes());
+        }
+        // User NULL assignments are SQL literals, never pending bind values.
+        if bindings.iter().any(|v| v.is_none())
+            || self.sql.bytes().filter(|b| *b == b'?').count() != bindings.len()
+        {
+            return Err(Error::Result);
         }
         Ok(bindings)
     }
@@ -54,13 +61,18 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                 .map(|(name, _)| format!("`{name}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let slots = vec!["?"; d.assignments.len()].join(", ");
+            let slots = d
+                .assignments
+                .iter()
+                .map(|(_, v)| if v.is_some() { "?" } else { "NULL" })
+                .collect::<Vec<_>>()
+                .join(", ");
             (
                 key,
                 format!("INSERT INTO {target} ({names}) VALUES ({slots})"),
                 d.assignments
                     .iter()
-                    .map(|(_, v)| v.clone())
+                    .filter_map(|(_, v)| v.as_ref().map(|bytes| Some(bytes.clone())))
                     .collect::<Vec<_>>(),
             )
         }
@@ -80,7 +92,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                 version = Some((
                     d.columns.iter().position(|n| *n == column)?,
                     Id::parse(&d.equalities[1].1)?,
-                    d.assignments.len(),
+                    d.assignments.iter().filter(|(_, v)| v.is_some()).count(),
                 ));
             }
             let predicate = d
@@ -95,7 +107,9 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                 let mut fields = d
                     .assignments
                     .iter()
-                    .map(|(name, _)| format!("`{name}` = ?"))
+                    .map(|(name, value)| {
+                        format!("`{name}` = {}", if value.is_some() { "?" } else { "NULL" })
+                    })
                     .collect::<Vec<_>>();
                 if let Some(column) = d.increment {
                     fields.push(format!("`{column}` = ?"));
@@ -110,7 +124,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                 sql,
                 d.assignments
                     .iter()
-                    .map(|(_, v)| v.clone())
+                    .filter_map(|(_, v)| v.as_ref().map(|bytes| Some(bytes.clone())))
                     .collect::<Vec<_>>(),
             )
         }
