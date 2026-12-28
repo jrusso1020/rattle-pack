@@ -37,6 +37,11 @@ jobs:
           echo RUSTUP_TOOLCHAIN=1.100.1 >> "$GITHUB_ENV"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libmariadb-dev libsqlite3-0
+          mysql_include=/usr/include/mariadb
+          mysql_lib="/usr/lib/$(gcc -print-multiarch)"
+          test -r "$mysql_include/mysql.h"
+          test -r "$mysql_lib/libmariadb.so.3"
+          printf "MYSQL_INCLUDE_DIR=%s\nMYSQL_LIB_DIR=%s\n" "$mysql_include" "$mysql_lib" >> "$GITHUB_ENV"
       - name: Run public three-engine consumer and exact-source receipts
         env:
           PORTABLE_REPORT_DIR: ${{ runner.temp }}/portable-date-reports
