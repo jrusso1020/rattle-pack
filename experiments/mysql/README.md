@@ -135,9 +135,10 @@ MySQL's nontransactional DDL is not presented as migration atomicity. The native
 proof-enabled package imports this same exported source through generated siblings.
 Runtime/diagnostic success does not establish its conditional native theorem.
 
-MySQL exists uses current locking reads, including checked-write classification.
-Session record/range locks last until finish; factory existence checks use a short
-transaction. This prevents an earlier REPEATABLE-READ snapshot from misclassifying
-a concurrently deleted row. Native raw locking SELECT remains disallowed except
-for the exact generated bounded existence-probe shape. Global isolation, C ABI,
-foreign premises and general locking APIs are unchanged.
+Only guarded-miss classification in the shared write lookup uses the current
+locking existence probe. Ordinary Database.exists/Session.exists remain nonlocking
+consistent reads, including normal REPEATABLE-READ snapshot behavior. The internal
+write probe retains record/range locks until transaction finish; it prevents an old
+snapshot from classifying a committed deletion as Conflict. Native raw locking SQL
+remains disallowed except for that exact bounded framework-probe shape. No public
+hook, global isolation change, C ABI change or new foreign premise is introduced.

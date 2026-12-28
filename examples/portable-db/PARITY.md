@@ -98,14 +98,18 @@ stale edit on that original transaction. MySQL's default REPEATABLE-READ was che
 explicitly. Before repair, the real delete case returned Conflict instead of Missing:
 the locked write saw current absence but the existence probe reused an old snapshot.
 
-All MySQL public exists probes now use a current locking SELECT1 LIMIT1 FORUPDATE.
-Factory calls release locks with their short owned transaction; Session calls retain
-record/range locks until commit/rollback. Other consistent reads retain MySQL's
-normal snapshot semantics; no global isolation setting is changed. This is a
-specific existence-probe policy, not a portable general row-lock API. Native validation
-admits only the exact generated qualified-table/bound-WHERE probe and fixed suffix;
-ordinary SELECT*/FORUPDATE and JOIN/function/subquery lookalikes remain rejected.
-The executed SQL is unchanged; stripping the suffix is only a guard-validation view.
+Only guarded checked-write miss classification now uses a current locking
+SELECT1 LIMIT1 FORUPDATE, through a private fetch mode called from write/lookup.rs.
+Ordinary public exists is restored to a nonlocking consistent read: in one held
+REPEATABLE-READ transaction it can correctly retain its earlier snapshot after a
+peer deletion. The focused MySQL regression sets a one-second peer lock timeout,
+proves that deletion proceeds, verifies the held exists snapshot stays true, then
+checks a fresh factory exists returns false. This is not a new public hook/facade.
+
+The guarded-miss probe retains record/range locks until commit/rollback, without
+changing global isolation. Native validation still admits only its exact qualified
+table/bound-WHERE/fixed-suffix shape; general locking SQL remains rejected. The
+original parameterized SQL executes unchanged; suffix stripping is validation only.
 
 The peer-delete fixture uses an independent unversioned client model on a fresh
 no-history row. It does not add versioned-delete support. The peer edit uses the same

@@ -791,6 +791,24 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.fetch_exists_mode(false, execute)
+    }
+
+    pub(super) fn fetch_exists_for_write<E, F>(&self, execute: F) -> Result<bool, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.fetch_exists_mode(true, execute)
+    }
+
+    fn fetch_exists_mode<E, F>(
+        &self,
+        current_write_view: bool,
+        execute: F,
+    ) -> Result<bool, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
         if self.dialect == Dialect::Mysql {
             let mut sql = format!(
                 "SELECT 1 FROM `{}`.`{}`",
@@ -800,9 +818,11 @@ impl<M: Model> Select<M> {
                 sql.push_str(if index == 0 { " WHERE " } else { " AND " });
                 sql.push_str(&filter.mysql_sql()?);
             }
-            // Match the current locking view used by guarded writes, not an older
-            // repeatable-read snapshot. MySQL exists retains locks until tx end.
-            sql.push_str(" LIMIT 1 FOR UPDATE");
+            sql.push_str(if current_write_view {
+                " LIMIT 1 FOR UPDATE"
+            } else {
+                " LIMIT 1"
+            });
             let values = self.filter_values();
             let params = values.iter().map(|v| v.as_slice()).collect::<Vec<_>>();
             let rows = execute(&sql, &params, 1).map_err(FetchError::Adapter)?;

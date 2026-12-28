@@ -145,3 +145,49 @@ fn shared_typed_crud_transaction_reopen_and_explicit_limits() {
     );
     admin.execute("DROP TABLE adapter_items", &[]).unwrap();
 }
+
+#[test]
+fn ordinary_exists_is_nonlocking_and_keeps_its_repeatable_read_snapshot() {
+    model! { pub struct Snapshot("exists_snapshot") { pub id: Id } }
+    let port = std::env::var("MYSQL_TEST_PORT").unwrap().parse().unwrap();
+    let mut setup = Connection::open(port).unwrap();
+    assert_eq!(
+        setup.scalar("SELECT @@transaction_isolation", &[]).unwrap(),
+        Some(b"REPEATABLE-READ".to_vec())
+    );
+    setup
+        .execute(
+            "CREATE TABLE exists_snapshot(id BIGINT PRIMARY KEY) ENGINE=InnoDB",
+            &[],
+        )
+        .unwrap();
+    setup
+        .execute("INSERT INTO exists_snapshot VALUES(1)", &[])
+        .unwrap();
+    let db = Mysql::open(port).unwrap();
+    let query = || {
+        let mut query = Snapshot::select(PageLimit::new(2).unwrap()).unwrap();
+        query
+            .eq(&Snapshot::id().unwrap(), &Id::new(1).unwrap())
+            .unwrap();
+        query
+    };
+    let mut pending = db.begin().unwrap();
+    assert!(pending.exists(query()).unwrap());
+    let mut peer = Connection::open(port).unwrap();
+    // A regression that takes a row lock fails in one second, rather than hangs.
+    peer.execute("SET SESSION innodb_lock_wait_timeout = 1", &[])
+        .unwrap();
+    peer.execute("DELETE FROM exists_snapshot WHERE id=1", &[])
+        .unwrap();
+    assert!(
+        pending.exists(query()).unwrap(),
+        "ordinary exists must retain its snapshot"
+    );
+    pending.rollback().unwrap();
+    assert!(
+        !db.exists(query()).unwrap(),
+        "a fresh read must see the committed deletion"
+    );
+    setup.execute("DROP TABLE exists_snapshot", &[]).unwrap();
+}
