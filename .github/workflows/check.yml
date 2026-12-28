@@ -481,7 +481,7 @@ jobs:
       - *publish
 
   # Shared model changes cannot have a matching successful-main seed yet.
-  # Only the owner integration branch may consume this run's cold primes.
+  # Owner integration/native parity branches may consume this run's cold primes.
   sqlite-shared-proof:
     needs: [prime-consumer-model, prime-consumer-model-tests]
     if: >-
@@ -490,12 +490,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.user.login == github.repository_owner &&
       github.event.pull_request.user.login == github.repository_owner &&
-      github.head_ref == 'mysql/shared-descriptor' }}
+      (github.head_ref == 'mysql/shared-descriptor' || startsWith(github.head_ref, 'mysql/native-') || startsWith(github.head_ref, 'sqlite/native-')) }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/native-sqlite-package.yml
     with:
-      same_run: true
+      same_run: ${{ needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != '' }}
       model: ${{ needs.prime-consumer-model.outputs.digest }}
       model_tests: ${{ needs.prime-consumer-model-tests.outputs.digest }}
