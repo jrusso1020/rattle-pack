@@ -1,0 +1,63 @@
+name: Portable Date runtime
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/portable-date-runtime.yml'
+      - 'examples/portable-db/src/scalar_values.rs'
+      - 'examples/portable-db/src/main.rs'
+      - 'examples/portable-db/check.py'
+      - 'examples/portable-db/receipts.py'
+      - 'examples/portable-db/test_receipts.py'
+      - 'examples/portable-db/readiness.py'
+      - 'examples/portable-db/test_readiness.py'
+      - 'examples/portable-db/mysql-bootstrap.sql'
+      - 'examples/portable-db/test_bootstrap.py'
+      - 'crates/db/model/src/timestamp/civil.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  date-runtime:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.user.login == github.repository_owner &&
+       github.event.pull_request.user.login == github.repository_owner && startsWith(github.head_ref, 'mysql/native-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Cargo runtime toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          echo RUSTUP_TOOLCHAIN=1.100.1 >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libmariadb-dev libsqlite3-0
+          mysql_include=/usr/include/mariadb
+          mysql_lib="/usr/lib/$(gcc -print-multiarch)"
+          test -r "$mysql_include/mysql.h"
+          test -r "$mysql_lib/libmariadb.so.3"
+          printf "MYSQL_INCLUDE_DIR=%s\nMYSQL_LIB_DIR=%s\n" "$mysql_include" "$mysql_lib" >> "$GITHUB_ENV"
+      - name: Run public three-engine consumer and exact-source receipts
+        env:
+          PORTABLE_REPORT_DIR: ${{ runner.temp }}/portable-date-reports
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 examples/portable-db/test_bootstrap.py
+          python3 examples/portable-db/test_readiness.py
+          python3 examples/portable-db/test_receipts.py
+          python3 examples/portable-db/receipts.py "$PORTABLE_REPORT_DIR"
+          python3 examples/portable-db/check.py
+          python3 examples/portable-db/receipts.py "$PORTABLE_REPORT_DIR" --verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-date-runtime
+          path: ${{ runner.temp }}/portable-date-reports
+          if-no-files-found: error

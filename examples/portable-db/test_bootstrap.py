@@ -1,0 +1,24 @@
+"""Static trigger DDL uses text protocol; failed setup must stop acceptance."""
+import subprocess, unittest
+from check import bootstrap_mysql
+class Bootstrap(unittest.TestCase):
+    def test_static_ddl_uses_cli_text_protocol(self):
+        calls=[]
+        bootstrap_mysql('synthetic',lambda command,**kwargs:calls.append((command,kwargs)))
+        command, options=calls[0]
+        self.assertEqual(command[:4],['docker','exec','-i','synthetic'])
+        self.assertIn('--database=public',command)
+        self.assertIn('CREATE TRIGGER generated_side',options['input'])
+        statements='\n'.join(line for line in options['input'].splitlines() if not line.startswith('--'))
+        self.assertEqual(statements.count(';'),8)
+        self.assertTrue(options['check'])
+        self.assertEqual(options['timeout'],20)
+    def test_sql_failure_and_timeout_are_fatal(self):
+        for timeout in (False,True):
+            with self.subTest(timeout=timeout):
+                def execute(command,**kwargs):
+                    if timeout: raise subprocess.TimeoutExpired(command,20)
+                    raise subprocess.CalledProcessError(1,command,stderr='synthetic DDL failure')
+                with self.assertRaisesRegex(RuntimeError,'MySQL static bootstrap/text protocol'):
+                    bootstrap_mysql('synthetic',execute)
+if __name__=='__main__': unittest.main()

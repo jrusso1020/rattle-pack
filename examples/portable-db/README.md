@@ -33,3 +33,12 @@ Configure official Connector/C files as in experiments/mysql/README.md. See
 [the prioritized parity plan](PARITY.md). This is Cargo public-import runtime
 evidence; the native MySQL linked diagnostic is explicitly unproved and does not
 replace native package/theorem acceptance.
+
+MySQL fixture bootstrap is the static `mysql-bootstrap.sql`, executed by the
+harness through the mysql CLI text protocol before the public Cargo consumer.
+MySQL 8.4's prepared-statement whitelist supports CREATE TABLE but excludes CREATE
+TRIGGER ([official source](https://github.com/mysql/mysql-server/blob/8.4/sql/sql_prepare.cc)).
+Application queries/writes still use bound prepared statements; there is no driver
+fallback or guard relaxation. Setup failures are fatal and phase-labelled. The
+protocol-routing fix needs hosted engine revalidation; local stub tests establish
+dispatch/error handling only.

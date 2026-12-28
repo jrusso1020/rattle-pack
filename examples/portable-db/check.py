@@ -1,4 +1,7 @@
-"""Fresh typed consumer; synthetic disposable PostgreSQL and SQLite only."""
+"""Fresh typed consumer; synthetic disposable PostgreSQL, SQLite and MySQL."""
+import os,json
+import receipts
+from readiness import wait_ready
 import hashlib
 import pathlib
 import shutil
@@ -13,27 +16,37 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 def run(*args):
     return subprocess.run(args, check=True)
 
+def bootstrap_mysql(name, execute=subprocess.run):
+    # Trusted static fixture DDL only; application writes retain prepared bindings.
+    sql=(ROOT / 'examples/portable-db/mysql-bootstrap.sql').read_text()
+    command=['docker','exec','-i',name,'mysql','-h127.0.0.1','--connect-timeout=2','-uroot','--database=public']
+    try:
+        execute(command,input=sql,text=True,capture_output=True,check=True,timeout=20)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError('MySQL static bootstrap/text protocol: '+(error.stderr or 'SQL failed')[-400:]) from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError('MySQL static bootstrap/text protocol timed out') from error
+
 def main():
+    report_dir=pathlib.Path(os.environ['PORTABLE_REPORT_DIR']) if 'PORTABLE_REPORT_DIR' in os.environ else None
+    expected=receipts.identity(ROOT)
+    if report_dir is not None:
+        supplied=json.loads((report_dir/'expected.json').read_text())
+        if supplied != expected: raise ValueError('stale expected source identity')
+    reports={}
+
     name = "pack-portable-" + uuid.uuid4().hex[:12]
     image = subprocess.check_output([str(ROOT / "scripts/postgres-image")], text=True).strip()
     mysql_name = name + "-mysql"
     try:
         run("docker", "run", "-d", "--name", name,
             "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", image)
-        for _ in range(60):
-            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-U", "postgres"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if ready.returncode == 0:
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("disposable PostgreSQL did not become ready")
+        wait_ready(["docker","exec",name,"psql","-h127.0.0.1","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-tAc","SELECT 1"],15)
         port = subprocess.check_output(["docker", "port", name, "5432/tcp"], text=True).strip().rsplit(":", 1)[1]
-        run("docker","exec",name,"psql","-U","postgres","-c","CREATE DATABASE pages")
+        subprocess.run(["docker","exec",name,"psql","-h127.0.0.1","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE pages"],check=True,timeout=10)
         run("docker","run","-d","--name",mysql_name,"-e","MYSQL_ALLOW_EMPTY_PASSWORD=yes","-e","MYSQL_ROOT_HOST=%","-p","127.0.0.1::3306","mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea")
-        for _ in range(120):
-            if subprocess.run(["docker","exec",mysql_name,"mysql","-h127.0.0.1","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0: break
-            time.sleep(.5)
-        else: raise RuntimeError("MySQL not ready")
+        wait_ready(["docker","exec",mysql_name,"mysql","-h127.0.0.1","--connect-timeout=2","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],60)
+        bootstrap_mysql(mysql_name)
         mysql_port=subprocess.check_output(["docker","port",mysql_name,"3306/tcp"],text=True).strip().rsplit(":",1)[1]
         with tempfile.TemporaryDirectory(prefix="pack-portable-") as directory:
             work = pathlib.Path(directory)
@@ -52,9 +65,15 @@ def main():
             for backend, address in [("sqlite",str(work / "pages.db")),("pg",port),("mysql",mysql_port)]:
                 run(binary,backend,address,"pages")
                 run(binary,backend,address,"edit-verify")
+                receipt={'source':expected,'engine':backend,'coverage':receipts.COVERAGE,'status':'passed'}
+                reports[backend]=receipt
+                if report_dir is not None: (report_dir/(backend+'.json')).write_text(json.dumps(receipt,sort_keys=True)+'\n')
+                print(f"PASS {backend}: Date default/NULL/bounds/edit/rollback/reopen",flush=True)
                 print(f"PASS {backend}: typed bool/default/NULL/empty/UTF8/mixed-version update + reopen",flush=True)
                 print(f"PASS {backend}: atomic version/history, stale unchanged, failed append rollback + reopen, concurrent delete/edit classified",flush=True)
                 print(f"PASS {backend}: identical filtered ticket pages [1,2] [3,4]",flush=True)
+            receipts.validate(expected,reports)
+            if receipts.identity(ROOT)!=expected: raise ValueError("source changed during execution")
             for backend, address in [("sqlite", str(work / "synthetic.db")), ("pg", port)]:
                 run(binary, backend, address, "exercise")
                 run(binary, backend, address, "verify")
