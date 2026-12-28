@@ -98,7 +98,14 @@ impl Drop for MysqlSession {
 impl WriteSession for MysqlSession {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
         self.check()?;
-        let Some(plan) = statement.descriptor().and_then(crate::plan::render) else {
+        let Some(descriptor) = statement.descriptor() else {
+            self.poisoned = true;
+            return Err(Error::Unsupported);
+        };
+        let generated = descriptor.kind == WriteKind::Insert
+            && descriptor.generated_id
+            && !descriptor.assignments.iter().any(|(name, _)| *name == "id");
+        let Some(plan) = crate::plan::render(&descriptor) else {
             self.poisoned = true;
             return Err(Error::Unsupported);
         };
@@ -124,7 +131,7 @@ impl WriteSession for MysqlSession {
             }
             let bindings = plan.mutation_bindings(&before)?;
             let parameters = bindings.iter().map(|v| v.as_deref()).collect::<Vec<_>>();
-            let actual_key = if plan.kind == WriteKind::Insert && plan.key.is_empty() {
+            let actual_key = if generated {
                 c.execute_generated(&plan.sql, &parameters)?
             } else {
                 c.execute(&plan.sql, &parameters)?;
