@@ -202,3 +202,21 @@ missing-ID rejection and unsigned identity overflow rollback. Those engine check
 remain unverified; run the ordinary portable consumer entry point on a runner
 with sufficient storage before accepting this increment. Full scripts/check and
 native package proof remain pending. The native metadata extension is separate.
+
+### P5 candidate: calendar Date only
+
+The existing scalar fixture now uses `Option<Date>` for a due date. It exercises
+an omitted leap-day default, explicit NULL, common-range endpoints 1000-01-01 and
+9999-12-31, a 2024 leap-day edit and rollback of a 1970 edit. Invalid calendar dates
+are rejected by the existing Date constructor. Model/app code and queries remain
+the same across engines; bootstrap uses DATE. No timezone or time-of-day semantics
+are involved. The common range deliberately excludes MySQL zero dates and years
+below 1000; the general Date type itself has a wider range.
+
+This candidate changes no core codec or foreign ABI. It reuses the isolated
+scalar consumer; main/generated consumers, nine-premise audit, authenticated cache
+route and aggregate guard remain unchanged. Its proof resource fit is unmeasured.
+Local storage exhaustion prevented Cargo/native builds and real PostgreSQL/MySQL
+execution. Python SQLite checks exercise the actual fixture DDL and date text,
+NULL/default/update/rollback behavior only; they do not verify pack_db integration.
+All three public consumer execution and native proof gates remain required.

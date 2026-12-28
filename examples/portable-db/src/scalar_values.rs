@@ -1,6 +1,6 @@
 use pack_db::{
-    model, BindValue, CastValue, CustomField, Database, FieldCode, Id, Order, PageLimit,
-    WriteSession,
+    model, BindValue, CastValue, CustomField, Database, Date, FieldCode, Id, Order, PageLimit,
+    Session, WriteSession,
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScalarText(Vec<u8>);
@@ -27,7 +27,7 @@ fn text(bytes: &[u8]) -> ScalarText {
 fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
-model! { pub struct Scalar("portable_scalars") { pub id: Id, pub flag: Option<bool>, pub note: Option<ScalarText>, pub label: ScalarText, #[lock_version] pub version: Id } }
+model! { pub struct Scalar("portable_scalars") { pub id: Id, pub due: Option<Date>, pub flag: Option<bool>, pub note: Option<ScalarText>, pub label: ScalarText, #[lock_version] pub version: Id } }
 fn rows<D: Database>(db: &D) -> Result<Vec<Scalar>, String>
 where
     D::Error: std::fmt::Debug,
@@ -63,6 +63,10 @@ where
     D::Error: std::fmt::Debug,
 {
     let r = rows(db)?;
+    assert_eq!(r[0].due, Date::new(2024, 2, 29));
+    assert_eq!(r[1].due, None);
+    assert_eq!(r[2].due, Date::new(1000, 1, 1));
+    assert_eq!(r[3].due, Date::new(9999, 12, 31));
     assert_eq!(r.len(), 4);
     assert_eq!(r[0].id, Id::new(1).unwrap());
     assert_eq!(r[0].flag, Some(false));
@@ -104,6 +108,9 @@ where
         )
         .map_err(error)?
         .ok_or("missing default row")?;
+    assert_eq!(first.due, Date::new(2000, 2, 29));
+    assert!(Date::new(1900, 2, 29).is_none());
+    assert!(Date::new(2024, 2, 30).is_none());
     assert_eq!(first.flag, Some(false));
     assert_eq!(first.note, Some(text(b"fallback-note")));
     assert_eq!(first.label, text(b"fallback-label"));
@@ -111,6 +118,8 @@ where
         Scalar::insert()
             .map_err(error)?
             .set(Scalar::id().map_err(error)?, &Id::new(2).unwrap())
+            .map_err(error)?
+            .set_null(Scalar::due().map_err(error)?)
             .map_err(error)?
             .set_null(Scalar::flag().map_err(error)?)
             .map_err(error)?
@@ -130,6 +139,11 @@ where
                 .map_err(error)?
                 .set(Scalar::note().map_err(error)?, &text(b""))
                 .map_err(error)?
+                .set(
+                    Scalar::due().map_err(error)?,
+                    &Date::new(1000, 1, 1).unwrap(),
+                )
+                .map_err(error)?
                 .set(Scalar::label().map_err(error)?, &text(b"false"))
                 .map_err(error)?,
         )
@@ -142,6 +156,11 @@ where
         Scalar::insert()
             .map_err(error)?
             .set(Scalar::id().map_err(error)?, &Id::new(4).unwrap())
+            .map_err(error)?
+            .set(
+                Scalar::due().map_err(error)?,
+                &Date::new(9999, 12, 31).unwrap(),
+            )
             .map_err(error)?
             .set(Scalar::flag().map_err(error)?, &false)
             .map_err(error)?
@@ -160,6 +179,11 @@ where
                 .map_err(error)?
                 .expect_version(Id::new(1).unwrap())
                 .map_err(error)?
+                .set(
+                    Scalar::due().map_err(error)?,
+                    &Date::new(2024, 2, 29).unwrap(),
+                )
+                .map_err(error)?
                 .set_null(Scalar::note().map_err(error)?)
                 .map_err(error)?
                 .set(Scalar::flag().map_err(error)?, &false)
@@ -168,5 +192,22 @@ where
         .map_err(error)?
         .ok_or("missing mixed update")?;
     assert_eq!(row.version, Id::new(2).unwrap());
+    let mut tx = db.begin().map_err(error)?;
+    let changed = tx
+        .update(
+            Scalar::update(Scalar::id().map_err(error)?, &Id::new(1).unwrap())
+                .map_err(error)?
+                .expect_version(Id::new(2).unwrap())
+                .map_err(error)?
+                .set(
+                    Scalar::due().map_err(error)?,
+                    &Date::new(1970, 1, 1).unwrap(),
+                )
+                .map_err(error)?,
+        )
+        .map_err(error)?
+        .ok_or("missing date rollback row")?;
+    assert_eq!(changed.due, Date::new(1970, 1, 1));
+    tx.rollback().map_err(error)?;
     verify(db)
 }
