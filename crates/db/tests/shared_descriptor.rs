@@ -72,13 +72,39 @@ fn bounded_reads_bind_the_limit_and_reject_unsupported_mysql_scopes_before_io() 
         assert_eq!(rows[0].id, Id::new(7).unwrap());
         assert_eq!(rows[0].value, Id::new(11).unwrap());
     }
-    let mut filtered = select();
-    filtered
+    let mut supported = select();
+    supported
         .eq(&Item::id().unwrap(), &Id::new(7).unwrap())
         .unwrap();
-    let mut ordered = select();
-    ordered.order_by(&Item::id().unwrap(), Order::Asc).unwrap();
-    for query in [filtered, ordered] {
+    supported
+        .order_by(&Item::value().unwrap(), Order::Desc)
+        .unwrap();
+    supported
+        .order_by(&Item::id().unwrap(), Order::Asc)
+        .unwrap();
+    let rows = supported.run(Dialect::Mysql, |sql, params, cap| {
+        assert_eq!(sql, "SELECT `id`, `value` FROM `public`.`items` WHERE `id` = ? ORDER BY `value` DESC, `id` ASC LIMIT ?");
+        assert_eq!(params, [b"7", b"3"]);
+        assert_eq!(cap, 3);
+        Ok::<_, ()>(vec![vec![Some(b"7".to_vec()), Some(b"11".to_vec())]])
+    }).unwrap();
+    assert_eq!(rows[0].id, Id::new(7).unwrap());
+    assert_eq!(rows[0].value, Id::new(11).unwrap());
+
+    let mut nullable_order = select();
+    nullable_order
+        .order_by(&Item::id().unwrap(), Order::AscNullsFirst)
+        .unwrap();
+    let mut membership = select();
+    membership
+        .filter(
+            Item::id()
+                .unwrap()
+                .is_in(&[Id::new(7).unwrap(), Id::new(9).unwrap()])
+                .unwrap(),
+        )
+        .unwrap();
+    for query in [nullable_order, membership] {
         assert!(matches!(
             query.run::<(), _>(Dialect::Mysql, |_, _, _| panic!("unexpected I/O")),
             Err(FetchError::Build(BuildError::UnsupportedDialect))
