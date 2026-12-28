@@ -933,6 +933,16 @@ impl Expression {
                     std::cmp::Ordering::Greater => ">",
                 }
             )),
+            Self::Test {
+                column,
+                op: Operator::IsNull,
+                slots: 0,
+            } => Ok(format!("`{column}` IS NULL")),
+            Self::Test {
+                column,
+                op: Operator::IsNotNull,
+                slots: 0,
+            } => Ok(format!("`{column}` IS NOT NULL")),
             Self::False => Ok(String::from("FALSE")),
             Self::Test {
                 column,

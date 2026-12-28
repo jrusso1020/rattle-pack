@@ -450,11 +450,12 @@ impl Param<'_> {
             Self::Uuid(value) => value.to_bind_bytes(),
             Self::Decimal(value) => value.to_bind_bytes(),
             Self::Binary(value) => value.to_bind_bytes(),
+            // Canonical SQL text derives from the bool type, never raw text contents.
             Self::Boolean(value) => {
                 if value {
-                    b"true".to_vec()
+                    b"1".to_vec()
                 } else {
-                    b"false".to_vec()
+                    b"0".to_vec()
                 }
             }
         }

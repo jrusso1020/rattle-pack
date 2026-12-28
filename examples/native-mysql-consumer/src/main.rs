@@ -1,3 +1,4 @@
+mod scalar_values;
 mod ticket_edits;
 mod ticket_pages;
 use pack_db::{model, Database, Id, PageLimit, Session, TransactionError, WriteSession};
@@ -86,8 +87,9 @@ fn run()->Option<()>{
  ticket_pages::check(&db).ok()?;
  ticket_edits::check(&db).ok()?;
  ticket_edits::race_checks(&db,false).ok()?;
+ scalar_values::check(&db).ok()?;
  let mut tx=db.begin().ok()?;assert!(tx.query("COMMIT",&[],0).is_err());assert_eq!(tx.commit(),Err(Error::Unusable));
  let mut tx=db.begin().ok()?;assert!(tx.insert(Item::insert().ok()?.set(Item::id().ok()?,&Id::new(7)?).ok()?.set(Item::value().ok()?,&Id::new(99)?).ok()?).is_err());assert!(tx.query("SELECT id FROM native_consumer",&[],1).is_err());assert_eq!(tx.commit(),Err(Error::Unusable));
  }else if mode!="verify"{return None;}
- let db=Mysql::open(port).ok()?;ticket_edits::verify(&db).ok()?;let rows=db.all(Item::select(PageLimit::new(8)?).ok()?).ok()?;assert_eq!(rows.len(),1);assert_eq!(rows[0].value,Id::new(11)?);Some(())
+ let db=Mysql::open(port).ok()?;ticket_edits::verify(&db).ok()?;scalar_values::verify(&db).ok()?;let rows=db.all(Item::select(PageLimit::new(8)?).ok()?).ok()?;assert_eq!(rows.len(),1);assert_eq!(rows[0].value,Id::new(11)?);Some(())
 }

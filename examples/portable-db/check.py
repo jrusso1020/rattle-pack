@@ -52,6 +52,7 @@ def main():
             for backend, address in [("sqlite",str(work / "pages.db")),("pg",port),("mysql",mysql_port)]:
                 run(binary,backend,address,"pages")
                 run(binary,backend,address,"edit-verify")
+                print(f"PASS {backend}: typed bool/default/NULL/empty/UTF8/mixed-version update + reopen",flush=True)
                 print(f"PASS {backend}: atomic version/history, stale unchanged, failed append rollback + reopen, concurrent delete/edit classified",flush=True)
                 print(f"PASS {backend}: identical filtered ticket pages [1,2] [3,4]",flush=True)
             for backend, address in [("sqlite", str(work / "synthetic.db")), ("pg", port)]:

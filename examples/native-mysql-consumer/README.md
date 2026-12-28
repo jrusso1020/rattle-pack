@@ -100,3 +100,8 @@ The same generated-source gate now includes ticket_edits.rs: versioned update pl
 exactly one history row, stale/Missing classification, duplicate-append rollback,
 MAX bounds and second-process verification. The eight premises and full conditional
 build requirement are unchanged; matching engine diagnostics are not theorem proof.
+
+The generated-source gate also imports scalar_values.rs unchanged: typed bool,
+omitted defaults, explicit NULL, empty/UTF8 text and mixed NULL/version parameters
+are checked again after process reopen. Raw native NULL binding is not enabled;
+validated typed NULL is rendered structurally as SQL NULL.

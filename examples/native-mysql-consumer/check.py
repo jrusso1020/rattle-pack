@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
    expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows'])
    assert actual==expected,(actual,expected)
    for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
-   (report/'acceptance.txt').write_text('PASS full package conditional build/exact eight premises/CRUD/no-op/rollback/poison/two-process persistence/shared bound ticket pages/version-history stale/append-failure rollback/reopen\n')
+   (report/'acceptance.txt').write_text('PASS full package conditional build/exact eight premises/CRUD/no-op/rollback/poison/two-process persistence/shared bool/NULL/empty/UTF8/defaults/mixed-version/scalar-reopen/bound ticket pages/version-history stale/append-failure rollback/reopen\n')
  finally:
   for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
    if file.is_file() and (file.name.endswith('.axioms') or file.name.endswith('.verdict')):shutil.copy2(file,report/file.name)

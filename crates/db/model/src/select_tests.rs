@@ -104,7 +104,7 @@ fn composed_select_keeps_values_out_of_sql_in_both_dialects() {
         query.bind_values(),
         vec![
             b"Ada's title; $2?3".to_vec(),
-            b"true".to_vec(),
+            b"1".to_vec(),
             b"15".to_vec(),
             b"6".to_vec()
         ]
@@ -187,7 +187,11 @@ fn typed_scalars_keep_null_and_malformed_tokens_distinct() {
     assert!(matches!(row.boolean(9), Err(RowError::Invalid { .. })));
     assert_eq!(row.boolean(10), Err(RowError::Null { column: 10 }));
     assert_eq!(Param::Integer(i64::MIN).to_bytes(), b"-9223372036854775808");
-    assert_eq!(Param::Boolean(false).to_bytes(), b"false");
+    assert_eq!(Param::Boolean(false).to_bytes(), b"0");
+    assert_eq!(Param::Boolean(true).to_bytes(), b"1");
+    assert_eq!(true.to_bind_bytes(), b"1");
+    assert_eq!(false.to_bind_bytes(), b"0");
+    assert_eq!(Param::Text(b"true").to_bytes(), b"true");
 }
 
 #[test]

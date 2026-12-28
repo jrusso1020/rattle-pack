@@ -9,6 +9,7 @@ void *pm_open(unsigned int port) {
  c->db=mysql_init(NULL); if(!c->db){free(c);return NULL;}
  unsigned int timeout=5; mysql_options(c->db,MYSQL_OPT_CONNECT_TIMEOUT,&timeout);
  if(!mysql_real_connect(c->db,"127.0.0.1","root","","public",port,NULL,0)){mysql_close(c->db);free(c);return NULL;}
+ if(mysql_set_character_set(c->db,"utf8mb4")){mysql_close(c->db);free(c);return NULL;}
  return c;
 }
 void pm_close(void *p){Conn *c=p;if(c){mysql_close(c->db);free(c);}}

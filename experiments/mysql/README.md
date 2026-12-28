@@ -54,13 +54,13 @@ placeholders, caller-ID policy and locked result retrieval live in `src/plan.rs`
 No PostgreSQL SQL is rewritten; no RETURNING rows are fabricated from bindings.
 Existing PostgreSQL/SQLite SQL and binding paths remain unchanged.
 
-Unsupported before execution: missing caller ID, auto-ID-only/default inserts,
+Unsupported before execution: missing caller ID, auto-ID-only/DEFAULT VALUES inserts,
 association-source inserts, conflict/upsert, arbitrary guards, versioned deletes, resets,
 updated-at behavior and compound/alternative keys. Typed reads currently support
 scalar eq/gt/lt predicates, AND/OR groups, nonnullable cursors and ordinary
 ASC/DESC ordering in `Select`; other generated forms reject explicitly.
-ID/scalar-integer models are tested; boolean/UUID/time/array normalization is not
-established. There are no savepoints, pools, streaming or common error categories.
+ID/scalar-integer and bounded bool/UTF8/NULL models are tested; UUID/time/array
+normalization and general Unicode/collation semantics are not established. There are no savepoints, pools, streaming or common error categories.
 
 Bootstrap uses trusted administrative SQL outside transactions. No schema renderer
 or `MigrationSession` is exposed. MySQL DDL implicitly commits, so single-DDL
@@ -142,3 +142,19 @@ write probe retains record/range locks until transaction finish; it prevents an 
 snapshot from classifying a committed deletion as Conflict. Native raw locking SQL
 remains disallowed except for that exact bounded framework-probe shape. No public
 hook, global isolation change, C ABI change or new foreign premise is introduced.
+
+## Bounded bool, UTF8 and NULL
+
+Typed SQL bool encoding is now canonical 1/0; arbitrary text and JSON booleans are
+not rewritten. The common scalar fixture verifies nullable booleans, bounded UTF8
+text/empty, omitted defaults and explicit NULL on all three engines. MySQL emits
+literal SQL NULL only for validated assignment None, retaining zero-byte Some
+bindings. The version placeholder remains distinct from user NULL and is populated
+before execution; the final plan rejects leftover None or parameter-count mismatch.
+Native raw None binding remains Unsupported, without an ABI flag/sentinel change.
+
+Connections explicitly set utf8mb4 through official Connector/C before publication,
+closing on failure. The C implementation remains trusted; its signatures and eight
+foreign premises are unchanged. No arbitrary binary/normalization/collation,
+decimal/time or generated-key guarantee is added. See the portable parity guide
+for the shared fixture and native package gate.

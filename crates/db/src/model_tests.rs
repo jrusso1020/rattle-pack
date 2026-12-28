@@ -34,7 +34,7 @@ fn names_types_and_projection_order_agree() -> Result<()> {
     let rows = query
         .fetch(|_, bindings, limit| {
             assert_eq!(limit, 4);
-            assert_eq!(bindings, [b"8".as_slice(), b"-10", b"true", b"a", b"4"]);
+            assert_eq!(bindings, [b"8".as_slice(), b"-10", b"1", b"a", b"4"]);
             Ok::<_, ()>(vec![vec![
                 Some(b"8".to_vec()),
                 Some(b"-2".to_vec()),
