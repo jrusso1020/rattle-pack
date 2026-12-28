@@ -15,7 +15,7 @@ rattle_binary(
     srcs = ["main.rs", "boundary.rt", "driver.rs", "adapter.rs", "plan.rs", "error.rs"],
     cc_deps = [":registry"],
     axioms = ["boundary_consumer::boundary::" + name for name in [
-        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows",
+        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows", "mn_insert_metadata",
     ]],
     foreign_stack = 524288,
     crate_edition = "2021",

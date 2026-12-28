@@ -1,4 +1,5 @@
 unsafe extern "C" {
+ #[total] pub(crate) safe fn mn_insert_metadata(id:u64,out:&mut u64)->u32 requires {out.old ≡ 0} ensures {result ≤ 1} ensures {out.new ≤ 9223372036854775807};
  #[total] pub(crate) safe fn mn_rows(id:u64,out:&mut[u8],copied:&mut usize,max:u32)->u32 ensures {copied.new ≤ length out.new};
  #[total] pub(crate) safe fn mn_open(port:u32,out:&mut u64)->u32 requires {out.old ≡ 0} ensures {result ≤ 1};
  #[total] pub(crate) safe fn mn_close(out:&mut u64)->u32 ensures {out.new ≡ 0};
@@ -11,6 +12,7 @@ unsafe extern "C" {
 pub struct Connection{ pub(crate) id:u64 }
 impl Connection {
  pub fn open(port:u32)->Option<Self>{let mut id=0;if mn_open(port,&mut id)==0 {Some(Self{id})}else{None}}
+ pub fn take_generated_key(&mut self)->Option<u64>{let mut key=0;if mn_insert_metadata(self.id,&mut key)==0&&key>0{Some(key)}else{None}}
  pub fn raw_execute(&mut self,sql:&[u8])->bool{mn_prepare(self.id,sql)==0&&mn_execute(self.id)==0}
  pub fn execute_one(&mut self,sql:&[u8],value:&[u8])->bool{mn_prepare(self.id,sql)==0&&mn_bind(self.id,0,value)==0&&mn_execute(self.id)==0}
  pub fn raw_control(&mut self,action:u32)->bool{mn_control(self.id,action)==0}

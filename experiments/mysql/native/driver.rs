@@ -1,6 +1,6 @@
 use crate::{Connection, Error};
 use crate::boundary::*;
-use pack_db::RawRows;
+use pack_db::{RawRows, Id};
 impl Connection {
  fn prepare_bound(&mut self,sql:&str,params:&[Option<&[u8]>])->Result<(),Error>{
   if params.len()>16||mn_prepare(self.id,sql.as_bytes())!=0{return Err(Error::Statement);}
@@ -8,6 +8,10 @@ impl Connection {
   if mn_execute(self.id)!=0{return Err(Error::Execute);}Ok(())
  }
  pub fn execute(&mut self,sql:&str,params:&[Option<&[u8]>])->Result<(),Error>{self.prepare_bound(sql,params)}
+ pub fn execute_generated(&mut self,sql:&str,params:&[Option<&[u8]>])->Result<Vec<u8>,Error>{
+  self.prepare_bound(sql,params)?;let key=self.take_generated_key().ok_or(Error::Result)?;
+  let bytes=key.to_string().into_bytes();Id::parse(&bytes).ok_or(Error::Result)?;Ok(bytes)
+ }
  pub fn control(&mut self,action:u32)->Result<(),Error>{if self.raw_control(action){Ok(())}else{Err(Error::Execute)}}
  pub fn rows(&mut self,sql:&str,params:&[Option<&[u8]>],max:usize)->Result<RawRows,Error>{
   if max>128{return Err(Error::Result);}self.prepare_bound(sql,params)?;

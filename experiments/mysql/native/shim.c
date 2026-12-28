@@ -6,9 +6,10 @@
 extern void *pm_open(unsigned int);extern void pm_close(void*);
 extern void *pm_prepare(void*,const unsigned char*,unsigned long);extern void pm_finalize(void*);
 extern unsigned int pm_params(void*);extern int pm_bind(void*,unsigned int,const unsigned char*,unsigned long,int);
+extern unsigned long long pm_insert_id(void*);extern unsigned long long pm_affected_rows(void*);
 extern int pm_execute(void*);extern int pm_scalar(void*,unsigned char*,unsigned long,unsigned long*,int*);extern int pm_control(void*,int);
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
-static struct {uint64_t id;void *connection,*statement;unsigned char binds[16][8192];} slots[8];
+static struct {uint64_t id;void *connection,*statement;uint64_t key,affected;int metadata_ready,insert_sql;unsigned char binds[16][8192];} slots[8];
 static uint64_t next=1;
 static int find(uint64_t id){for(int i=0;i<8;i++)if(id&&slots[i].id==id)return i;return -1;}
 uint32_t mn_open(uint32_t port,uint64_t*out){*out=0;pthread_mutex_lock(&lock);uint32_t r=1;
@@ -16,16 +17,24 @@ uint32_t mn_open(uint32_t port,uint64_t*out){*out=0;pthread_mutex_lock(&lock);ui
  pthread_mutex_unlock(&lock);return r;}
 uint32_t mn_close(uint64_t*out){pthread_mutex_lock(&lock);int i=find(*out);uint32_t r=1;if(i>=0){if(slots[i].statement)pm_finalize(slots[i].statement);pm_close(slots[i].connection);memset(&slots[i],0,sizeof slots[i]);r=0;}*out=0;pthread_mutex_unlock(&lock);return r;}
 uint32_t mn_prepare(uint64_t id,const unsigned char*sql,size_t n){pthread_mutex_lock(&lock);int i=find(id);uint32_t r=1;
- if(i>=0&&n<=8192&&!memchr(sql,0,n)){if(slots[i].statement)pm_finalize(slots[i].statement);slots[i].statement=pm_prepare(slots[i].connection,sql,n);if(slots[i].statement){if(pm_params(slots[i].statement)<=16)r=0;else{pm_finalize(slots[i].statement);slots[i].statement=NULL;}}}
+ if(i>=0){slots[i].metadata_ready=0;slots[i].insert_sql=0;}
+ if(i>=0&&n<=8192&&!memchr(sql,0,n)){if(slots[i].statement)pm_finalize(slots[i].statement);slots[i].statement=pm_prepare(slots[i].connection,sql,n);if(slots[i].statement){if(pm_params(slots[i].statement)<=16){slots[i].insert_sql=n>=12&&!memcmp(sql,"INSERT INTO ",12);r=0;}else{pm_finalize(slots[i].statement);slots[i].statement=NULL;}}}
  pthread_mutex_unlock(&lock);return r;}
 uint32_t mn_bind(uint64_t id,uint32_t index,const unsigned char*v,size_t n){pthread_mutex_lock(&lock);int i=find(id);uint32_t r=1;
+ if(i>=0)slots[i].metadata_ready=0;
  if(i>=0&&slots[i].statement&&index<pm_params(slots[i].statement)&&n<=8192){memcpy(slots[i].binds[index],v,n);r=pm_bind(slots[i].statement,index,slots[i].binds[index],n,0)?1:0;}
  pthread_mutex_unlock(&lock);return r;}
-uint32_t mn_execute(uint64_t id){pthread_mutex_lock(&lock);int i=find(id);uint32_t r=i>=0&&slots[i].statement&&!pm_execute(slots[i].statement)?0:1;pthread_mutex_unlock(&lock);return r;}
+uint32_t mn_execute(uint64_t id){pthread_mutex_lock(&lock);int i=find(id);uint32_t r=1;
+ if(i>=0){slots[i].metadata_ready=0;if(slots[i].statement&&!pm_execute(slots[i].statement)){r=0;if(slots[i].insert_sql){slots[i].key=pm_insert_id(slots[i].statement);slots[i].affected=pm_affected_rows(slots[i].statement);slots[i].metadata_ready=1;}}}
+ pthread_mutex_unlock(&lock);return r;}
+/* Consume metadata captured immediately from the successful prepared statement. */
+uint32_t mn_insert_metadata(uint64_t id,uint64_t*out){*out=0;pthread_mutex_lock(&lock);int i=find(id);uint32_t r=1;
+ if(i>=0){if(slots[i].metadata_ready&&slots[i].affected==1&&slots[i].key>0&&slots[i].key<=INT64_MAX){*out=slots[i].key;r=0;}slots[i].metadata_ready=0;}
+ pthread_mutex_unlock(&lock);return r;}
 uint32_t mn_scalar(uint64_t id,unsigned char*out,size_t cap,size_t*copied){*copied=0;pthread_mutex_lock(&lock);int i=find(id);uint32_t r=1;unsigned long n=0;int null=0;
  if(i>=0&&slots[i].statement&&cap<=8192&&!pm_scalar(slots[i].statement,out,cap,&n,&null)&&!null&&n<=cap){*copied=n;r=0;}
  pthread_mutex_unlock(&lock);return r;}
-uint32_t mn_control(uint64_t id,uint32_t action){pthread_mutex_lock(&lock);int i=find(id);uint32_t r=i>=0&&action<=2&&!pm_control(slots[i].connection,action)?0:1;pthread_mutex_unlock(&lock);return r;}
+uint32_t mn_control(uint64_t id,uint32_t action){pthread_mutex_lock(&lock);int i=find(id);if(i>=0)slots[i].metadata_ready=0;uint32_t r=i>=0&&action<=2&&!pm_control(slots[i].connection,action)?0:1;pthread_mutex_unlock(&lock);return r;}
 /* One bounded owned row copy. Wire: rows:u32, columns:u32, then len:u32/data;
  * UINT32_MAX denotes NULL. Failure publishes zero copied bytes. */
 extern void *pm_rows_open(void*);extern void pm_rows_close(void*);extern unsigned int pm_columns(void*);extern int pm_next(void*);extern unsigned long pm_length(void*,unsigned int);extern int pm_null(void*,unsigned int);extern int pm_copy_column(void*,unsigned int,unsigned char*,unsigned long);
