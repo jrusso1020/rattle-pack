@@ -1,6 +1,7 @@
 """Fresh typed consumer; synthetic disposable PostgreSQL, SQLite and MySQL."""
 import os,json
 import receipts
+from readiness import wait_ready
 import hashlib
 import pathlib
 import shutil
@@ -29,20 +30,11 @@ def main():
     try:
         run("docker", "run", "-d", "--name", name,
             "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", image)
-        for _ in range(60):
-            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-U", "postgres"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if ready.returncode == 0:
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("disposable PostgreSQL did not become ready")
+        wait_ready(["docker","exec",name,"psql","-h127.0.0.1","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-tAc","SELECT 1"],15)
         port = subprocess.check_output(["docker", "port", name, "5432/tcp"], text=True).strip().rsplit(":", 1)[1]
-        run("docker","exec",name,"psql","-U","postgres","-c","CREATE DATABASE pages")
+        subprocess.run(["docker","exec",name,"psql","-h127.0.0.1","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE pages"],check=True,timeout=10)
         run("docker","run","-d","--name",mysql_name,"-e","MYSQL_ALLOW_EMPTY_PASSWORD=yes","-e","MYSQL_ROOT_HOST=%","-p","127.0.0.1::3306","mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea")
-        for _ in range(120):
-            if subprocess.run(["docker","exec",mysql_name,"mysql","-h127.0.0.1","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0: break
-            time.sleep(.5)
-        else: raise RuntimeError("MySQL not ready")
+        wait_ready(["docker","exec",mysql_name,"mysql","-h127.0.0.1","--connect-timeout=2","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],60)
         mysql_port=subprocess.check_output(["docker","port",mysql_name,"3306/tcp"],text=True).strip().rsplit(":",1)[1]
         with tempfile.TemporaryDirectory(prefix="pack-portable-") as directory:
             work = pathlib.Path(directory)

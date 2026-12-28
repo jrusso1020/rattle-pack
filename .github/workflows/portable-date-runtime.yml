@@ -9,6 +9,8 @@ on:
       - 'examples/portable-db/check.py'
       - 'examples/portable-db/receipts.py'
       - 'examples/portable-db/test_receipts.py'
+      - 'examples/portable-db/readiness.py'
+      - 'examples/portable-db/test_readiness.py'
       - 'crates/db/model/src/timestamp/civil.rs'
   workflow_dispatch:
 permissions:
@@ -40,6 +42,7 @@ jobs:
           PORTABLE_REPORT_DIR: ${{ runner.temp }}/portable-date-reports
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 examples/portable-db/test_readiness.py
           python3 examples/portable-db/test_receipts.py
           python3 examples/portable-db/receipts.py "$PORTABLE_REPORT_DIR"
           python3 examples/portable-db/check.py
