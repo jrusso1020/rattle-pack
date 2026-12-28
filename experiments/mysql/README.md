@@ -134,3 +134,10 @@ again after process reopen. Bootstrap DDL/MAX seed is separate trusted setup;
 MySQL's nontransactional DDL is not presented as migration atomicity. The native
 proof-enabled package imports this same exported source through generated siblings.
 Runtime/diagnostic success does not establish its conditional native theorem.
+
+MySQL exists uses current locking reads, including checked-write classification.
+Session record/range locks last until finish; factory existence checks use a short
+transaction. This prevents an earlier REPEATABLE-READ snapshot from misclassifying
+a concurrently deleted row. Native raw locking SELECT remains disallowed except
+for the exact generated bounded existence-probe shape. Global isolation, C ABI,
+foreign premises and general locking APIs are unchanged.

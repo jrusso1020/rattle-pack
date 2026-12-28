@@ -25,7 +25,7 @@
   "crates/db/src/postgres/migration.rs": "aefd787dda94f6cd21ad3710de569bbd57ea944d99290da6934baa8481a18522",
   "crates/db/src/postgres/schema.rs": "8d0791443dd9510c689f02597003a7fe45755360fdcde51425eeff85e2a04bc9",
   "crates/db/src/postgres/catalog/drift.rs": "06807ec9285feb1f88e48ae2c84dcc5eaecda9843173172acb99b0169c6f195e",
-  "crates/db/model/src/select.rs": "598e13ead42361fc94cd0a17c88f4f9e6218e478155c1299383585397ddbb39d",
+  "crates/db/model/src/select.rs": "d05bdc7a3a602b446a00f297e4d0c3804946d90ca3c6a8983c3ec122bbb064e7",
   "crates/db/model/src/decimal.rs": "698519ab28db360dabc998f230f38e77f2bde5af583984f0be87dfa87bac2ae7",
   "crates/db/model/src/binary.rs": "f2066a3f24923913a48a3dc92ab6cead52ea1707638e8877f609b7c98a2b7b75",
   "crates/db/model/src/validate.rs": "dac59f7920f36cc60ca44d032700d645dc55a7fe04dce5cbd7f8c462da2bf58b",

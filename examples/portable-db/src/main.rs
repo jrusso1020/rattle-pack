@@ -93,7 +93,8 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             db.migrate(&[Migration::new(1, "parity", BOOTSTRAP)])
                 .map_err(fail)?;
             ticket_pages::check(&db)?;
-            ticket_edits::check(&db)
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         "pg" => {
             let db = pack_db::Postgres::new(address.parse().map_err(fail)?, "pages", "postgres")
@@ -101,15 +102,23 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             db.migrate(&[Migration::new(1, "parity", BOOTSTRAP)])
                 .map_err(fail)?;
             ticket_pages::check(&db)?;
-            ticket_edits::check(&db)
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         "mysql" => {
             let port = address.parse().map_err(fail)?;
             let mut setup = pack_mysql_client::Connection::open(port).map_err(fail)?;
+            assert_eq!(
+                setup
+                    .scalar("SELECT @@transaction_isolation", &[])
+                    .map_err(fail)?,
+                Some(b"REPEATABLE-READ".to_vec())
+            );
             for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)"] { setup.execute(sql,&[]).map_err(fail)?; }
             let db = pack_mysql_client::Mysql::open(port).map_err(fail)?;
             ticket_pages::check(&db)?;
-            ticket_edits::check(&db)
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         _ => Err("unsupported page backend".into()),
     }

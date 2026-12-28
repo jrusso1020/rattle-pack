@@ -89,3 +89,49 @@ PARITY02 updates only the reviewed select.rs and write/descriptor.rs SQLite inpu
 digests; all 106 keys are retained and mutation/scope negatives still reject.
 That accepts source identity only. The eight MySQL and ten SQLite premises,
 resource bounds and full conditional/package proof requirements remain unchanged.
+
+## Transaction snapshot concurrency audit
+
+The resumed PARITY02 fixture holds a transaction open, reads its ticket, lets a
+separate connection commit a delete or versioned edit/history, then attempts the
+stale edit on that original transaction. MySQL's default REPEATABLE-READ was checked
+explicitly. Before repair, the real delete case returned Conflict instead of Missing:
+the locked write saw current absence but the existence probe reused an old snapshot.
+
+All MySQL public exists probes now use a current locking SELECT1 LIMIT1 FORUPDATE.
+Factory calls release locks with their short owned transaction; Session calls retain
+record/range locks until commit/rollback. Other consistent reads retain MySQL's
+normal snapshot semantics; no global isolation setting is changed. This is a
+specific existence-probe policy, not a portable general row-lock API. Native validation
+admits only the exact generated qualified-table/bound-WHERE probe and fixed suffix;
+ordinary SELECT*/FORUPDATE and JOIN/function/subquery lookalikes remain rejected.
+The executed SQL is unchanged; stripping the suffix is only a guard-validation view.
+
+The peer-delete fixture uses an independent unversioned client model on a fresh
+no-history row. It does not add versioned-delete support. The peer edit uses the same
+application edit/history transaction. Missing/Conflict attempts append no history;
+committed peer state and history are checked, then fixture rows are cleaned up.
+SQLite BEGIN IMMEDIATE excludes the peer writer: that busy result is asserted,
+the first transaction is rolled back and the operation retried serially. It is not
+reported as concurrent-writer parity. PostgreSQL/MySQL keep overlapping transactions.
+Backend-default isolation is tested, not a uniform isolation-level guarantee.
+
+## Next slice assessment only: generated IDs, defaults and scalar NULL
+
+No implementation is added by this assessment. MySQL still requires a caller ID.
+A generated-key increment needs authoritative per-statement driver metadata on the
+same owned connection, checked unsigned-to-positive-Id conversion and declared model
+identity/default semantics. MAX(id), guessed IDs, stale session LAST_INSERT_ID state,
+and fabricated returned records are unsuitable. Read actual omitted defaults back
+using that authoritative key; triggers, duplicate/no-insert paths and rollback need
+separate real-engine cases and a reviewed native foreign boundary.
+
+Bound scalar types need deliberate metadata: bool currently uses shared text bytes,
+whereas MySQL numeric boolean columns must not rely on lossy text coercion. Preserve
+omitted assignment versus explicit NULL versus empty bytes. Typed NULL roundtrips
+and IS NULL/IS NOT NULL lowering precede nullable keyset ordering/collation work;
+those guard/rendering capabilities must be reviewed together. MySQL timestamp zone
+and precision, UUID defaults and SQLite rowid reuse are explicit engine differences,
+not normalization assumptions. Existing caller-ID readback does not establish general
+schema/default/type parity. Choose a small scalar/type contract before adding IDs,
+then one real-engine case per distinct guarantee; do not broaden this checkpoint.

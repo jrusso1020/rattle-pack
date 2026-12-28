@@ -78,6 +78,38 @@ fn predicate_groups(sql: &str) -> bool {
     }
     depth==0
 }
+fn after_probe_identifier(input: &str) -> Option<&str> {
+    let value = input.strip_prefix('`')?;
+    let end = value.find('`')?;
+    let name = value[..end].as_bytes();
+    if name.is_empty() || !(name[0].is_ascii_alphabetic() || name[0] == b'_') || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') { return None; }
+    Some(&value[end+1..])
+}
+fn current_probe(sql: &str) -> Option<&str> {
+    let body = sql.strip_prefix("SELECT 1 FROM ")?.strip_suffix(" LIMIT 1 FOR UPDATE")?;
+    let next = after_probe_identifier(body)?.strip_prefix('.')?;
+    let scope = after_probe_identifier(next)?;
+    if !scope.is_empty() {
+        let mut rest = scope.strip_prefix(" WHERE ")?;
+        while !rest.is_empty() {
+            rest = rest.trim_start();
+            if rest.is_empty() { break; }
+            if rest.starts_with('`') { rest = after_probe_identifier(rest)?; continue; }
+            let byte = rest.as_bytes()[0];
+            if matches!(byte, b'?'|b'='|b'>'|b'<'|b'('|b')') { rest = &rest[1..]; continue; }
+            let end = rest.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+            if end == 0 || !matches!(&rest[..end], "AND"|"OR"|"FALSE") { return None; }
+            rest = &rest[end..];
+        }
+    }
+    sql.strip_suffix(" FOR UPDATE")
+}
+fn allowed_select(sql: &str) -> bool {
+    // Validate only the exact generated one-table current-existence probe without
+    // its fixed locking suffix. Execute the original parameterized SQL unchanged.
+    let sql = current_probe(sql).unwrap_or(sql);
+    !(!sql.starts_with("SELECT ") || sql.contains('"') || sql.contains('$') || sql.contains(';') || sql.contains('#') || sql.contains("--") || sql.contains("/*") || !predicate_groups(sql) || sql.contains('\'') || sql.contains('\0') || sql.split_whitespace().any(|word| matches!(word.to_ascii_uppercase().as_str(), "INTO"|"OUTFILE"|"DUMPFILE"|"PROCEDURE"|"LOCK")))
+}
 impl Session for MysqlSession {
     type Error = Error;
     fn dialect(&self) -> Dialect {
@@ -88,7 +120,7 @@ impl Session for MysqlSession {
     }
     fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
         // Reject other dialects/unsupported generated paths; never translate SQL text.
-        if !sql.starts_with("SELECT ") || sql.contains('"') || sql.contains('$') || sql.contains(';') || sql.contains('#') || sql.contains("--") || sql.contains("/*") || !predicate_groups(sql) || sql.contains('\'') || sql.contains('\0') || sql.split_whitespace().any(|word| matches!(word.to_ascii_uppercase().as_str(), "INTO"|"OUTFILE"|"DUMPFILE"|"PROCEDURE"|"LOCK")) {
+        if !allowed_select(sql) {
             self.poisoned = true;
             return Err(Error::Unsupported);
         }
