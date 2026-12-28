@@ -499,3 +499,19 @@ jobs:
       same_run: ${{ needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != '' }}
       model: ${{ needs.prime-consumer-model.outputs.digest }}
       model_tests: ${{ needs.prime-consumer-model-tests.outputs.digest }}
+
+  mysql-shared-proof:
+    needs: [prime-consumer-model, prime-consumer-model-tests]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.user.login == github.repository_owner &&
+      github.event.pull_request.user.login == github.repository_owner && startsWith(github.head_ref, 'mysql/native-') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/native-mysql.yml
+    with:
+      same_run: ${{ needs.prime-consumer-model.outputs.digest != '' && needs.prime-consumer-model-tests.outputs.digest != '' }}
+      model: ${{ needs.prime-consumer-model.outputs.digest }}
+      model_tests: ${{ needs.prime-consumer-model-tests.outputs.digest }}
