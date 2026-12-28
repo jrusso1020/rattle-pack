@@ -1,4 +1,5 @@
-use pack_db::{model, Database, Id, Migration, WriteSession};
+mod ticket_pages;
+use pack_db::{model, Database, Id, Migration, Session, WriteSession};
 model! { pub struct Item("portable_items") { pub id: Id, pub done: bool } }
 fn fail(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -83,10 +84,35 @@ where
     assert!(rows[0].done);
     Ok(())
 }
+fn page_entry(backend: &str, address: &str) -> Result<(), String> {
+    match backend {
+        "sqlite" => {
+            let db = pack_sqlite::Sqlite::open(address).map_err(fail)?;
+            db.transaction(|tx|tx.query("CREATE TABLE public.portable_tickets(id INTEGER PRIMARY KEY,queue INTEGER NOT NULL,priority INTEGER NOT NULL)",&[],0)).map_err(fail)?;
+            ticket_pages::check(&db)
+        }
+        "pg" => {
+            let db = pack_db::Postgres::new(address.parse().map_err(fail)?, "pages", "postgres")
+                .map_err(fail)?;
+            db.migrate(&[Migration::new(1,"tickets","CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL)")]).map_err(fail)?;
+            ticket_pages::check(&db)
+        }
+        "mysql" => {
+            let port = address.parse().map_err(fail)?;
+            let mut bootstrap = pack_mysql_client::Connection::open(port).map_err(fail)?;
+            bootstrap.execute("CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB",&[]).map_err(fail)?;
+            ticket_pages::check(&pack_mysql_client::Mysql::open(port).map_err(fail)?)
+        }
+        _ => Err("unsupported page backend".into()),
+    }
+}
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 3 {
         return Err("usage: portable-db sqlite FILE|pg PORT exercise|verify".into());
+    }
+    if args[2] == "pages" {
+        return page_entry(&args[0], &args[1]);
     }
     match args[0].as_str() {
         "sqlite" => {

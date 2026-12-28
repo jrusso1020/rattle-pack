@@ -54,6 +54,30 @@ impl MysqlSession {
         result
     }
 }
+// Only predicate grouping after WHERE/AND/OR or another opening group.
+// Identifiers cannot introduce a call; all values remain bound parameters.
+fn predicate_groups(sql: &str) -> bool {
+    // Conservative vocabulary rejection, not a general SQL security parser.
+    if sql.contains('@') || sql.contains(":=") { return false; }
+    if sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| matches!(word.to_ascii_uppercase().as_str(),
+        "TABLE"|"VALUES"|"UNION"|"FOR"|"CURRENT_DATE"|"CURRENT_TIME"|"CURRENT_TIMESTAMP"|"CURRENT_USER"|"CURRENT_ROLE"|"CURRENT_SCHEMA"|"LOCALTIME"|"LOCALTIMESTAMP"|"UTC_DATE"|"UTC_TIME"|"UTC_TIMESTAMP"|"SYSDATE")) { return false; }
+
+    // One SELECT only: grouping must not admit scalar/subquery SELECTs.
+    if sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|word| word.eq_ignore_ascii_case("SELECT")).count() != 1 { return false; }
+    let bytes=sql.as_bytes();let mut depth=0usize;
+    for (i,byte) in bytes.iter().enumerate() {
+        if *byte==b'(' {
+            let prefix=sql[..i].trim_end();
+            let word=prefix.rsplit(|c:char| !c.is_ascii_alphanumeric() && c!='_').next().unwrap_or("");
+            if !(prefix.ends_with('(') || matches!(word.to_ascii_uppercase().as_str(),"WHERE"|"AND"|"OR")) {return false;}
+            depth+=1;if depth>16{return false;}
+        } else if *byte==b')' {
+            if depth==0 || sql[..i].trim_end().ends_with('(') {return false;}
+            depth-=1;
+        }
+    }
+    depth==0
+}
 impl Session for MysqlSession {
     type Error = Error;
     fn dialect(&self) -> Dialect {
@@ -64,7 +88,7 @@ impl Session for MysqlSession {
     }
     fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
         // Reject other dialects/unsupported generated paths; never translate SQL text.
-        if !sql.starts_with("SELECT ") || sql.contains('"') || sql.contains('$') || sql.contains(';') || sql.contains('#') || sql.contains("--") || sql.contains("/*") || sql.contains('(') || sql.contains(')') || sql.contains('\0') || sql.split_whitespace().any(|word| matches!(word.to_ascii_uppercase().as_str(), "INTO"|"OUTFILE"|"DUMPFILE"|"PROCEDURE"|"LOCK")) {
+        if !sql.starts_with("SELECT ") || sql.contains('"') || sql.contains('$') || sql.contains(';') || sql.contains('#') || sql.contains("--") || sql.contains("/*") || !predicate_groups(sql) || sql.contains('\'') || sql.contains('\0') || sql.split_whitespace().any(|word| matches!(word.to_ascii_uppercase().as_str(), "INTO"|"OUTFILE"|"DUMPFILE"|"PROCEDURE"|"LOCK")) {
             self.poisoned = true;
             return Err(Error::Unsupported);
         }

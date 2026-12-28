@@ -17,21 +17,6 @@ on:
         description: Exact reviewed commit SHA
         required: true
         type: string
-  pull_request:
-    branches: [main]
-    paths:
-      - 'native/sqlite/BUILD.bazel'
-      - 'native/sqlite/lib.rs'
-      - 'native/sqlite/adapter/**'
-      - 'examples/native-package-consumer/**'
-      - 'scripts/native-sqlite-package'
-      - 'scripts/sqlite-cache-watch.py'
-      - 'scripts/test-sqlite-cache-watch.py'
-      - '.github/workflows/native-sqlite-package.yml'
-      - 'MODULE.bazel'
-      - 'crates/db/**'
-      - 'scripts/stage'
-      - 'scripts/fetch-rattle'
 permissions:
   contents: read
   actions: read
@@ -40,15 +25,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measured-proof:
-    # The extra route is callable only for the owner integration PR.
+    # PRs enter only through Check after its exact-source prime dependencies.
     if: >-
       (github.event_name == 'workflow_dispatch' && !inputs.same_run) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.head.user.login == github.repository_owner &&
-       ((!inputs.same_run && startsWith(github.head_ref, 'sqlite/native-')) ||
-        (inputs.same_run && github.head_ref == 'mysql/shared-descriptor' &&
-         github.event.pull_request.user.login == github.repository_owner)))
+       github.event.pull_request.user.login == github.repository_owner &&
+       (github.head_ref == 'mysql/shared-descriptor' ||
+        startsWith(github.head_ref, 'mysql/native-') || startsWith(github.head_ref, 'sqlite/native-')))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:
@@ -57,15 +42,20 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Require Check and both cold primes before setup
-        if: inputs.same_run
+      - name: Require Check for the PR route
+        if: github.event_name == 'pull_request'
         env:
           CALLER: ${{ github.workflow }}
           MODEL: ${{ inputs.model }}
           TESTS: ${{ inputs.model_tests }}
         run: |
+          set -euo pipefail
           test "$CALLER" = Check
-          test -n "$MODEL" && test -n "$TESTS"
+          if [[ "${{ inputs.same_run }}" == true ]]; then
+            test -n "$MODEL" && test -n "$TESTS"
+          else
+            test -z "$MODEL" && test -z "$TESTS"
+          fi
       - name: Verify immutable lifecycle and proof inputs
         env:
           EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
@@ -74,6 +64,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$EXPECTED" = "${{ github.sha }}"
           python3 native/sqlite/adapter/verify_inputs.py
+          python3 native/sqlite/adapter/test_inputs.py
           mkdir -p "$RUNNER_TEMP/sqlite-proof-report" "$RUNNER_TEMP/sqlite-proof-work"
           git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/sqlite-proof-report/source.txt"
           git ls-files -z | xargs -0 sha256sum > "$RUNNER_TEMP/sqlite-proof-report/source-sha256.txt"

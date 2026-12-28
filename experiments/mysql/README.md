@@ -57,7 +57,8 @@ Existing PostgreSQL/SQLite SQL and binding paths remain unchanged.
 Unsupported before execution: missing caller ID, auto-ID-only/default inserts,
 association-source inserts, conflict/upsert, guards/versioned writes, resets,
 updated-at behavior and compound/alternative keys. Typed reads currently support
-only unfiltered/unordered `Select`; other generated forms are rejected explicitly.
+scalar eq/gt/lt predicates, AND/OR groups, nonnullable cursors and ordinary
+ASC/DESC ordering in `Select`; other generated forms reject explicitly.
 ID/scalar-integer models are tested; boolean/UUID/time/array normalization is not
 established. There are no savepoints, pools, streaming or common error categories.
 

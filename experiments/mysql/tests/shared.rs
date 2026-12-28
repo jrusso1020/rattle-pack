@@ -116,7 +116,7 @@ fn shared_typed_crud_transaction_reopen_and_explicit_limits() {
                 .select(Id::new(7).unwrap())
                 .unwrap()
         )
-        .is_err());
+        .is_ok());
     admin.execute("DROP TABLE adapter_items", &[]).unwrap();
     admin
         .execute(

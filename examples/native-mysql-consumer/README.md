@@ -85,3 +85,13 @@ unrelated host processes. ENOENT/ESRCH is ignored only if that PID has vanished.
 This polling monitor cannot guarantee detection of every short-lived or reparented
 process between samples; it is not a zero-escape security proof. Nonroot dedicated
 cgroup hard limits, batch execution and fixed trusted commands remain essential.
+
+
+The proof-enabled consumer create path also calls the same typed ticket-page
+function as the three-engine Cargo fixture. Bazel exports that source from
+examples/portable-db and copies both main.rs and ticket_pages.rs into generated
+siblings; no query logic is duplicated. The native MySQL workflow bootstraps
+public.portable_tickets outside application transactions. Existing CRUD, no-op
+update, rollback and second-process verification remain in the same acceptance.
+The gate still requires its full conditional build and exact eight foreign
+premises; the unproved linked diagnostic is not a substitute.
