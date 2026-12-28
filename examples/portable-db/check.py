@@ -16,6 +16,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 def run(*args):
     return subprocess.run(args, check=True)
 
+def bootstrap_mysql(name, execute=subprocess.run):
+    # Trusted static fixture DDL only; application writes retain prepared bindings.
+    sql=(ROOT / 'examples/portable-db/mysql-bootstrap.sql').read_text()
+    command=['docker','exec','-i',name,'mysql','-h127.0.0.1','--connect-timeout=2','-uroot','--database=public']
+    try:
+        execute(command,input=sql,text=True,capture_output=True,check=True,timeout=20)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError('MySQL static bootstrap/text protocol: '+(error.stderr or 'SQL failed')[-400:]) from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError('MySQL static bootstrap/text protocol timed out') from error
+
 def main():
     report_dir=pathlib.Path(os.environ['PORTABLE_REPORT_DIR']) if 'PORTABLE_REPORT_DIR' in os.environ else None
     expected=receipts.identity(ROOT)
@@ -35,6 +46,7 @@ def main():
         subprocess.run(["docker","exec",name,"psql","-h127.0.0.1","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE pages"],check=True,timeout=10)
         run("docker","run","-d","--name",mysql_name,"-e","MYSQL_ALLOW_EMPTY_PASSWORD=yes","-e","MYSQL_ROOT_HOST=%","-p","127.0.0.1::3306","mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea")
         wait_ready(["docker","exec",mysql_name,"mysql","-h127.0.0.1","--connect-timeout=2","-uroot","-e","CREATE DATABASE IF NOT EXISTS public"],60)
+        bootstrap_mysql(mysql_name)
         mysql_port=subprocess.check_output(["docker","port",mysql_name,"3306/tcp"],text=True).strip().rsplit(":",1)[1]
         with tempfile.TemporaryDirectory(prefix="pack-portable-") as directory:
             work = pathlib.Path(directory)

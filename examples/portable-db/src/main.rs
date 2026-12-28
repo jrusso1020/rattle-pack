@@ -194,17 +194,17 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
                     .map_err(fail)?,
                 Some(b"REPEATABLE-READ".to_vec())
             );
-            for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)", "CREATE TABLE portable_scalars(id BIGINT PRIMARY KEY,due DATE DEFAULT '2000-02-29',flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB"] { setup.execute(sql,&[]).map_err(fail)?; }
-            setup.execute("CREATE TABLE portable_generated(id BIGINT AUTO_INCREMENT PRIMARY KEY,payload BIGINT NOT NULL UNIQUE,stamp BIGINT NOT NULL DEFAULT 19) ENGINE=InnoDB",&[]).map_err(fail)?;
-            setup.execute("CREATE TABLE portable_generated_side(id BIGINT AUTO_INCREMENT PRIMARY KEY,parent BIGINT NOT NULL) ENGINE=InnoDB AUTO_INCREMENT=9000", &[]).map_err(fail)?;
-            setup.execute("CREATE TRIGGER generated_side AFTER INSERT ON portable_generated FOR EACH ROW INSERT INTO portable_generated_side(parent) VALUES(NEW.id)", &[]).map_err(fail)?;
+            // Static MySQL DDL is installed by check.py over CLI text protocol.
             let db = pack_mysql_client::Mysql::open(port).map_err(fail)?;
-            ticket_pages::check(&db)?;
-            ticket_edits::check(&db)?;
-            ticket_edits::race_checks(&db, backend == "sqlite")?;
-            scalar_values::check(&db)?;
-            generated_values::check(&db)?;
+            ticket_pages::check(&db).map_err(|e| format!("MySQL pages/ticket pages: {e}"))?;
+            ticket_edits::check(&db).map_err(|e| format!("MySQL pages/version/history: {e}"))?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
+                .map_err(|e| format!("MySQL pages/concurrent classification: {e}"))?;
+            scalar_values::check(&db).map_err(|e| format!("MySQL pages/scalars/Date: {e}"))?;
+            generated_values::check(&db)
+                .map_err(|e| format!("MySQL pages/generated/defaults: {e}"))?;
             mysql_generated_checks(&db, &mut setup)
+                .map_err(|e| format!("MySQL pages/generated negative cases: {e}"))
         }
         _ => Err("unsupported page backend".into()),
     }
