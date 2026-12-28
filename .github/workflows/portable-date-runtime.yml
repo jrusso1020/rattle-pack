@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/portable-date-runtime.yml'
       - 'examples/portable-db/src/scalar_values.rs'
+      - 'examples/portable-db/src/decimal_values.rs'
       - 'examples/portable-db/src/main.rs'
       - 'examples/portable-db/check.py'
       - 'examples/portable-db/receipts.py'

@@ -10,7 +10,7 @@ class Bootstrap(unittest.TestCase):
         self.assertIn('--database=public',command)
         self.assertIn('CREATE TRIGGER generated_side',options['input'])
         statements='\n'.join(line for line in options['input'].splitlines() if not line.startswith('--'))
-        self.assertEqual(statements.count(';'),8)
+        self.assertEqual(statements.count(';'),9)
         self.assertTrue(options['check'])
         self.assertEqual(options['timeout'],20)
     def test_sql_failure_and_timeout_are_fatal(self):

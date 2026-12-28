@@ -234,3 +234,28 @@ this establishes API/type compatibility, not fresh Cargo linking or engine proof
 The runtime job uses standard hosted storage, temporary consumer targets, disabled
 incremental compilation and zero debug-info output to limit disk use. This is a
 static resource choice, not evidence that the job has run or fits its deadline.
+
+### P6 candidate: exact Invoice Decimal(18,4) values
+
+One shared Invoice model uses existing Decimal fields with
+`#[validate(validate::decimal(18,4))]`. Ordinary typed insert/update/query APIs
+reject excessive integer precision or significant fractional scale before I/O,
+rather than rounding. Decimal equality accepts equivalent scales; preservation of
+display scale is not portable.
+
+Bootstrap uses PostgreSQL NUMERIC(18,4), MySQL DECIMAL(18,4), and SQLite TEXT with
+quoted defaults. SQLite NUMERIC affinity can round strings through binary64;
+TEXT intentionally preserves exact input. IDs 2/3 carry 900719925474.0992 and
+900719925474.0993 (which collide as binary64); the fixture checks each by ID after
+reopen, negative fractional values, default versus explicit NULL, edit and rollback.
+SQLite SQL numeric equality, ordering, range predicates and arithmetic are not
+portable guarantees of this storage choice. Queries order/filter only by caller ID.
+
+The isolated native scalar consumer imports the identical fixture. Core sources,
+ABI, manifests, nine-premise audit, cache authentication and guards are unchanged.
+The larger scalar proof's resource fit is unmeasured. Local evidence is a
+metadata-only typecheck against source-equivalent cached P4 crates, static/lint
+checks and Python SQLite TEXT/default/NULL/rollback/reopen checks. This is not a
+fresh Cargo engine or native proof result. All three public Cargo engine checks
+and MySQL conditional native proof remain required. The existing SQLite native
+Notes gate does not establish this Invoice Decimal fixture's coverage.

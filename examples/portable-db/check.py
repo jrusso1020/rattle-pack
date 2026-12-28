@@ -68,7 +68,7 @@ def main():
                 receipt={'source':expected,'engine':backend,'coverage':receipts.COVERAGE,'status':'passed'}
                 reports[backend]=receipt
                 if report_dir is not None: (report_dir/(backend+'.json')).write_text(json.dumps(receipt,sort_keys=True)+'\n')
-                print(f"PASS {backend}: Date default/NULL/bounds/edit/rollback/reopen",flush=True)
+                print(f"PASS {backend}: Date and exact Decimal default/NULL/bounds/edit/rollback/ID-reopen",flush=True)
                 print(f"PASS {backend}: typed bool/default/NULL/empty/UTF8/mixed-version update + reopen",flush=True)
                 print(f"PASS {backend}: atomic version/history, stale unchanged, failed append rollback + reopen, concurrent delete/edit classified",flush=True)
                 print(f"PASS {backend}: identical filtered ticket pages [1,2] [3,4]",flush=True)
