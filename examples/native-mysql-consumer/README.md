@@ -10,7 +10,7 @@ unverified package candidate, not a published/fully proved native adapter.
 python3 examples/native-mysql-consumer/check.py` exports committed source into a
 clean vendor directory, creates an external main module, analyzes first, then
 requires complete dependency theorem/typing and consumer conditional verdict.
-It audits exactly eight premises before separate-process create/verify. No
+It audits exactly nine premises before separate-process create/verify. No
 unproved mode or bypass is available. The source must be committed before export.
 
 Precondition: disposable loopback MySQL8.4, fresh public database, and a fresh
@@ -24,7 +24,7 @@ models, not registry calls or hand-copied modules.
 
 Local exact application-body smoke with import/module wiring adapted to staging
 passed pinned bodies compilation; this does NOT validate separate package imports,
-Bazel generated labels, library typing, full theorem or eight-premise verdict.
+Bazel generated labels, library typing, full theorem or nine-premise verdict.
 Those remain pending. Existing runtime adapter evidence is preserved, not promoted.
 The row decoder now independently rejects >8192-byte fields as well as malformed
 length/count/trailing data. Any parser/copy error flows through Session.run and
@@ -37,7 +37,7 @@ source SHA256 inventory/HEAD/tree plus pinned compiler/Bazel/Connector versions.
 Verify baseline/common source equivalence and authenticated successful-main cache
 provenance before reuse; no private/branch cache assumptions. Use the reviewed hard
 12GiB RAM/16GiB swap/65-minute cgroup guard, one attempt, preserving OOM/logs/axioms.
-Require library theorem+typing, dependent consumer verdict, exact eight-premise
+Require library theorem+typing, dependent consumer verdict, exact nine-premise
 list, and real persistence acceptance. No workflow or hosted run is added/executed
 here, and no shared proof manifests/default gates are changed. Missing dependencies
 must stop before an expensive repeat, not be axiomatized away.
@@ -51,7 +51,7 @@ MySQL8.4.13 image. Actual SELECT VERSION() is recorded separately. Connector/C i
 a trusted Ubuntu system dependency, not a claimed independently pinned artifact.
 No proof cache is restored or uploaded; changed model source makes old seeds
 ineligible. One fresh external build must establish all dependency theorem/typing
-and consumer verdict obligations. Exactly eight assumptions are audited before
+and consumer verdict obligations. Exactly nine assumptions are audited before
 typed CRUD, no-op update, rollback, unsupported/duplicate poisoning and reopen.
 
 The isolated MySQL systemd guard verifies actual12GiB RAM/16GiB swap limits,
@@ -93,12 +93,12 @@ examples/portable-db and copies both main.rs and ticket_pages.rs into generated
 siblings; no query logic is duplicated. The native MySQL workflow bootstraps
 public.portable_tickets outside application transactions. Existing CRUD, no-op
 update, rollback and second-process verification remain in the same acceptance.
-The gate still requires its full conditional build and exact eight foreign
+The gate still requires its full conditional build and exact nine foreign
 premises; the unproved linked diagnostic is not a substitute.
 
 The same generated-source gate now includes ticket_edits.rs: versioned update plus
 exactly one history row, stale/Missing classification, duplicate-append rollback,
-MAX bounds and second-process verification. The eight premises and full conditional
+MAX bounds and second-process verification. The nine premises and full conditional
 build requirement are unchanged; matching engine diagnostics are not theorem proof.
 
 The generated-source gate also imports scalar_values.rs unchanged: typed bool,
@@ -109,19 +109,38 @@ validated typed NULL is rendered structurally as SQL NULL.
 ### P3 acceptance consumer partition
 
 The combined consumer exhausted the existing hard budget in hosted run52315919897.
-Acceptance now proves/runs two smaller independent applications sequentially:
+The P3 repair partitioned acceptance into two smaller applications:
 main retains CRUD, pages and version/history/rollback/poison; scalars alone imports
 the exact shared scalar_values fixture for bool/default/NULL/empty/UTF8/predicates/
 mixed-version and create/reopen. Each uses public pack_db/pack_mysql_native,
-unchanged eight premises and target //:consumer in its own external workspace and
+unchanged nine premises and target //:consumer in its own external workspace and
 fresh output base. Each repeats configured-root closure validation, exact ordinary
 model identity/disk-hit preflight, complete proof/verdict/axiom audit and runtime.
-Reports are separated under main/ and scalars/; overall acceptance requires both.
+The P4 partition below extends this layout with a third generated application.
 
 The SAME single systemd service's3900-second total deadline and12GiB/16GiB caps
-cover both phases together. Per-command monitors cannot extend that outer budget;
+cover every phase together. Per-command monitors cannot extend that outer budget;
 no second65-minute service or higher limit is introduced. Fresh typing/linking and
 new application proof obligations remain required. No scalar checks are dropped.
 This is source-only repair: local static/guard checks pass, but neither split
 consumer theorem nor engine execution has run here. Fit within the original
 aggregate budget remains unmeasured; OOM/timeout is still failure, never bypassed.
+
+### P4 generated application partition
+
+Generated identity/default readback is a third independent external application,
+using the unchanged shared generated_values fixture. It preserves no-op/duplicate,
+rollback and reopen checks plus the side-table trigger distinct identity, explicit
+caller identity, missing identity rejection and unsigned-overflow rollback checks.
+All three consumers audit nine named foreign premises: generic shared write code
+can reach mn_insert_metadata even when an application does not request generation.
+This new C metadata contract is trusted, not proved C or SQL semantics. Earlier
+eight-premise results do not establish this changed adapter.
+
+Reports main/, scalars/ and generated/ each require complete configured closure,
+authenticated model-cache preflight, library typing/theorem and application verdict,
+then two-process engine acceptance. The same single3900-second service and12GiB
+RAM/16GiB swap limits cover ALL three phases together; monitors cannot extend it.
+Aggregate fit is unmeasured. No new hosted job, resource increase or proof bypass
+is introduced. Local source/guard/C-mock checks do not establish native compilation,
+new conditional verdicts or real-engine behavior; those remain pending the gate.

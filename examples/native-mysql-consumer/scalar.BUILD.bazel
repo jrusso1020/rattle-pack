@@ -14,7 +14,7 @@ rattle_binary(
     foreign_stack = 524288,
     crate_edition = "2021",
     axioms = ["pack_mysql_native::boundary::" + op for op in [
-        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows",
+        "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows", "mn_insert_metadata",
     ]],
     deps = ["@rattle_pack//crates/db:pack_db", "@rattle_pack//experiments/mysql/native:pack_mysql_native", "@rattle//library/std"],
     tags = ["manual"],

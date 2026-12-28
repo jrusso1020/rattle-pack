@@ -14,12 +14,13 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
  cache=pathlib.Path(os.environ['BAZEL_DISK_CACHE'])
  if not cache.is_dir():raise RuntimeError('verified consumer seed missing; refusing cold package proof')
  flags+=['--disk_cache='+str(cache),'--nocache_test_results','--modify_execution_info=^(?!Rattle(Theorem|Contracts)$).*=+no-cache']
- for phase in ['main','scalars']:
+ for phase in ['main','scalars','generated']:
   report=pathlib.Path(os.environ['TMPDIR']).parent/'mysql-proof-report'/phase;report.mkdir(exist_ok=True)
   client=root/('consumer-'+phase);shutil.copytree(vendor/'examples/native-mysql-consumer',client)
-  if phase=='scalars':
-   shutil.copy2(client/'src/scalar_main.rs',client/'src/main.rs')
-   shutil.copy2(client/'scalar.BUILD.bazel',client/'BUILD.bazel')
+  if phase!='main':
+   template='scalar' if phase=='scalars' else 'generated'
+   shutil.copy2(client/('src/'+template+'_main.rs'),client/'src/main.rs')
+   shutil.copy2(client/(template+'.BUILD.bazel'),client/'BUILD.bazel')
   bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(root/('bazel-output-'+phase))]
   try:
    with (report/'package-build.log').open('w') as log:
@@ -46,12 +47,12 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     watch.monitored([bazel,*startup,'build',*flags,'//:consumer'],client,log,pathlib.Path(os.environ['RATTLE'])/'build/rattle',report,3900)
     binary=client/'bazel-bin/consumer';text=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
     actual=sorted(s.split()[1].rstrip(',') for s in text.splitlines() if s.startswith('axiom '))
-    expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows'])
+    expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
     assert actual==expected,(actual,expected)
     for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
-    coverage='CRUD/no-op/pages/version-history/stale/missing/append-failure/rollback/reopen' if phase=='main' else 'bool/default/NULL/empty/UTF8/null-predicates/mixed-version/reopen'
-    (report/'acceptance.txt').write_text('PASS '+phase+' full conditional proof/exact eight premises/'+coverage+'\n')
+    coverage='CRUD/no-op/pages/version-history/stale/missing/append-failure/rollback/reopen' if phase=='main' else ('bool/default/NULL/empty/UTF8/null-predicates/mixed-version/reopen' if phase=='scalars' else 'generated-key/default/no-op/duplicate/rollback/trigger/explicit-ID/missing-ID/unsigned-overflow/reopen')
+    (report/'acceptance.txt').write_text('PASS '+phase+' full conditional proof/exact nine premises/'+coverage+'\n')
   finally:
    for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
     if file.is_file() and (file.name.endswith('.axioms') or file.name.endswith('.verdict')):shutil.copy2(file,report/file.name)
- (report.parent/'acceptance.txt').write_text('PASS main and scalars independently proved and run sequentially\n')
+ (report.parent/'acceptance.txt').write_text('PASS main, scalars and generated independently proved and run sequentially\n')
