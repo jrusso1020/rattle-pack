@@ -20,6 +20,25 @@ where
     assert!(first.id.get() > 0);
     assert_eq!(first.payload, Id::new(7).unwrap());
     assert_eq!(first.stamp, Id::new(19).unwrap());
+    let unchanged = db
+        .update(
+            Generated::update(Generated::id().map_err(error)?, &first.id)
+                .map_err(error)?
+                .set(Generated::payload().map_err(error)?, &first.payload)
+                .map_err(error)?,
+        )
+        .map_err(error)?
+        .ok_or("missing no-op row")?;
+    assert_eq!(unchanged.id, first.id);
+    assert_eq!(unchanged.stamp, first.stamp);
+    assert!(db
+        .insert(
+            Generated::insert()
+                .map_err(error)?
+                .set(Generated::payload().map_err(error)?, &first.payload)
+                .map_err(error)?
+        )
+        .is_err());
     let mut tx = db.begin().map_err(error)?;
     let rolled = tx
         .insert(

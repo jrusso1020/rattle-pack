@@ -190,7 +190,14 @@ operation; it rejects generated-key plans before execution. No native proof clai
 is added. The portable result guarantee excludes triggers: AFTER-trigger changes
 can differ between RETURNING and MySQL's subsequent readback.
 
-Validation status for this candidate: the fresh Cargo consumer compiles with
-strict Clippy and its SQLite file-backed create/default/rollback/reopen path runs.
-Fresh PostgreSQL/MySQL execution, trigger and duplicate-error metadata checks,
-and native package proof remain acceptance gates, not established results.
+Validation status: the fresh Cargo consumer passes strict Clippy. SQLite passes
+create/default/no-op/duplicate rejection/rollback/reopen; this fixture's INTEGER
+PRIMARY KEY reused rolled-back ID 2, which is an observed SQLite-specific result,
+not a portable allocation promise. The full pack_db unit, integration and doctest
+suite passes. Fresh PostgreSQL/MySQL execution remains blocked by local Docker
+storage exhaustion before server startup. The compiled MySQL fixture includes a
+side-table trigger with a distinct generated ID, explicit caller-ID readback,
+missing-ID rejection and unsigned identity overflow rollback. Those engine checks
+remain unverified; run the ordinary portable consumer entry point on a runner
+with sufficient storage before accepting this increment. Full scripts/check and
+native package proof remain pending. The native metadata extension is separate.
