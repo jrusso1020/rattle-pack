@@ -95,3 +95,8 @@ public.portable_tickets outside application transactions. Existing CRUD, no-op
 update, rollback and second-process verification remain in the same acceptance.
 The gate still requires its full conditional build and exact eight foreign
 premises; the unproved linked diagnostic is not a substitute.
+
+The same generated-source gate now includes ticket_edits.rs: versioned update plus
+exactly one history row, stale/Missing classification, duplicate-append rollback,
+MAX bounds and second-process verification. The eight premises and full conditional
+build requirement are unchanged; matching engine diagnostics are not theorem proof.

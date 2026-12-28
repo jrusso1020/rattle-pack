@@ -1,17 +1,45 @@
-//! MySQL-only renderer/result plan. Shared metadata contains no MySQL SQL.
-use pack_db::{WriteDescriptor, WriteKind};
+//! MySQL-only structural renderer; source also used by the native package.
+use crate::Error;
+use pack_db::{Id, RawRows, WriteDescriptor, WriteKind};
 pub(super) struct Plan {
     pub kind: WriteKind,
     pub sql: String,
     pub bindings: Vec<Option<Vec<u8>>>,
     pub read: String,
+    pub matched_read: String,
+    pub predicates: Vec<Option<Vec<u8>>>,
     pub key: Vec<u8>,
+    pub version: Option<(usize, Id, usize)>,
+}
+impl Plan {
+    pub fn mutation_bindings(&self, before: &RawRows) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut bindings = self.bindings.clone();
+        if let Some((column, expected, slot)) = self.version {
+            let actual = before
+                .first()
+                .and_then(|r| r.get(column))
+                .and_then(|v| v.as_deref())
+                .and_then(Id::parse)
+                .ok_or(Error::Result)?;
+            if actual != expected {
+                return Err(Error::Result);
+            }
+            let next = actual
+                .get()
+                .checked_add(1)
+                .and_then(Id::new)
+                .ok_or(Error::Result)?;
+            *bindings.get_mut(slot).ok_or(Error::Result)? = Some(next.get().to_string().into_bytes());
+        }
+        Ok(bindings)
+    }
 }
 pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
     let target = format!("`{}`.`{}`", d.schema, d.table);
+    let mut version = None;
     let (key, sql, mut bindings) = match d.kind {
         WriteKind::Insert => {
-            if !d.equalities.is_empty() {
+            if !d.equalities.is_empty() || d.increment.is_some() {
                 return None;
             }
             let key = d
@@ -37,26 +65,48 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
             )
         }
         WriteKind::Update | WriteKind::Delete => {
-            if d.equalities.len() != 1
+            if d.equalities.len() != if d.increment.is_some() { 2 } else { 1 }
                 || d.equalities[0].0 != "id"
-                || d.assignments.iter().any(|(name, _)| *name == "id")
+                || d.assignments
+                    .iter()
+                    .any(|(name, _)| *name == "id" || Some(*name) == d.increment)
             {
                 return None;
             }
-            let key = d.equalities[0].1.clone();
+            if let Some(column) = d.increment {
+                if d.kind != WriteKind::Update || column == "id" || d.equalities[1].0 != column {
+                    return None;
+                }
+                version = Some((
+                    d.columns.iter().position(|n| *n == column)?,
+                    Id::parse(&d.equalities[1].1)?,
+                    d.assignments.len(),
+                ));
+            }
+            let predicate = d
+                .equalities
+                .iter()
+                .map(|(name, _)| format!("`{name}` = ?"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
             let sql = if d.kind == WriteKind::Delete {
-                format!("DELETE FROM {target} WHERE `id` = ?")
+                format!("DELETE FROM {target} WHERE {predicate}")
             } else {
-                let assignments = d
+                let mut fields = d
                     .assignments
                     .iter()
                     .map(|(name, _)| format!("`{name}` = ?"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("UPDATE {target} SET {assignments} WHERE `id` = ?")
+                    .collect::<Vec<_>>();
+                if let Some(column) = d.increment {
+                    fields.push(format!("`{column}` = ?"));
+                }
+                format!(
+                    "UPDATE {target} SET {} WHERE {predicate}",
+                    fields.join(", ")
+                )
             };
             (
-                key,
+                d.equalities[0].1.clone(),
                 sql,
                 d.assignments
                     .iter()
@@ -66,7 +116,10 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
         }
     };
     if d.kind != WriteKind::Insert {
-        bindings.push(Some(key.clone()))
+        if version.is_some() {
+            bindings.push(None);
+        }
+        bindings.extend(d.equalities.iter().map(|(_, v)| Some(v.clone())));
     }
     let columns = d
         .columns
@@ -74,11 +127,22 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
+    let predicate = d
+        .equalities
+        .iter()
+        .map(|(name, _)| format!("`{name}` = ?"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
     Some(Plan {
         kind: d.kind,
         sql,
         bindings,
         read: format!("SELECT {columns} FROM {target} WHERE `id` = ? LIMIT 2 FOR UPDATE"),
+        matched_read: format!(
+            "SELECT {columns} FROM {target} WHERE {predicate} LIMIT 2 FOR UPDATE"
+        ),
+        predicates: d.equalities.iter().map(|(_, v)| Some(v.clone())).collect(),
         key,
+        version,
     })
 }

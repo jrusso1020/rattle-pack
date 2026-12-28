@@ -105,7 +105,15 @@ impl WriteSession for MysqlSession {
         self.run(|c| {
             let key = [Some(plan.key.as_slice())];
             let before = if plan.kind != WriteKind::Insert {
-                c.rows(&plan.read, &key, 2)?
+                c.rows(
+                    &plan.matched_read,
+                    &plan
+                        .predicates
+                        .iter()
+                        .map(|v| v.as_deref())
+                        .collect::<Vec<_>>(),
+                    2,
+                )?
             } else {
                 Vec::new()
             };
@@ -115,13 +123,10 @@ impl WriteSession for MysqlSession {
             if plan.kind != WriteKind::Insert && before.is_empty() {
                 return Ok(Vec::new());
             }
+            let bindings = plan.mutation_bindings(&before)?;
             c.execute(
                 &plan.sql,
-                &plan
-                    .bindings
-                    .iter()
-                    .map(|v| v.as_deref())
-                    .collect::<Vec<_>>(),
+                &bindings.iter().map(|v| v.as_deref()).collect::<Vec<_>>(),
             )?;
             if plan.kind == WriteKind::Delete {
                 return Ok(before);

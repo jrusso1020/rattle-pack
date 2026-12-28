@@ -70,8 +70,14 @@ pub(super) fn outcome<M: Model, S: WriteSession>(
     if let Some(row) = row {
         return Ok(WriteOutcome::Applied(row));
     }
-    if let Some(query) = scope {
-        if tx.exists(query).map_err(WriteError::Lookup)? {
+    if let Some(mut query) = scope {
+        // Classification must observe the guarded mutation's current view. Ordinary
+        // public exists remains a nonlocking consistent read on MySQL.
+        query.with_dialect(tx.dialect());
+        if query
+            .fetch_exists_for_write(|sql, params, max| tx.select(sql, params, max))
+            .map_err(WriteError::Lookup)?
+        {
             return Ok(WriteOutcome::Conflict);
         }
     }

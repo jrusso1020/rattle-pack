@@ -4,7 +4,9 @@ repo=pathlib.Path(__file__).resolve().parents[3];shared=pathlib.Path(os.environ.
 for p in (repo/'experiments/mysql/native').iterdir():
  if p.suffix in ('.rs','.rt'):shutil.copy2(p,src/p.name)
 shutil.copy2(shared/'examples/portable-db/src/ticket_pages.rs',src/'ticket_pages.rs')
-(src/'main.rs').write_text('mod boundary;mod driver;mod adapter;mod plan;mod error;mod ticket_pages;\nuse boundary::Connection;use error::Error;\nfn main()->u8 {let port:u16=std::env::args().nth(1).unwrap().parse().unwrap();let mut c=Connection::open(port.into()).unwrap();c.execute("CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB",&[]).unwrap();ticket_pages::check(&adapter::Mysql::open(port).unwrap()).unwrap();0}\n')
+shutil.copy2(shared/'examples/portable-db/src/ticket_edits.rs',src/'ticket_edits.rs')
+shutil.copy2(repo/'experiments/mysql/src/plan.rs',src/'plan.rs')
+(src/'main.rs').write_text('mod boundary;mod driver;mod adapter;mod plan;mod error;mod ticket_pages;mod ticket_edits;\nuse boundary::Connection;use error::Error;\nfn main()->u8 {\n let port:u16=std::env::args().nth(1).unwrap().parse().unwrap();\n let db=adapter::Mysql::open(port).unwrap();\n if std::env::args().nth(2).as_deref()==Some("verify") {ticket_edits::verify(&db).unwrap();return 0;}\n let mut c=Connection::open(port.into()).unwrap();\n for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)"] {c.execute(sql,&[]).unwrap();}\n ticket_pages::check(&db).unwrap();ticket_edits::check(&db).unwrap();ticket_edits::race_checks(&db,false).unwrap();0\n}\n')
 stage=w/'native_pages';subprocess.run([str(shared/'scripts/stage'),str(stage),str(src/'main.rs'),'db'],check=True)
 h=pathlib.Path(os.environ['RATTLE_HOME']);root=h/'toolchain/root';stem=str(w/'consumer');name='native_pages'
 a=(h/'toolchain/steps/bodies.args').read_text().splitlines();a=[s.replace('@NAME@',name).replace('@OUT@',stem).replace('@ROOT@',str(stage/'src/main.rs')) for s in a if s!='@EXTRA@']
@@ -15,4 +17,6 @@ run(['link',stem+'.o']+[str(root/f'bazel-out/k8-fastbuild/bin/library/{n}/{n}.rt
 print('BINARY',stem+'.bin')
 
 subprocess.run([stem+'.bin',os.environ['MYSQL_TEST_PORT']],check=True)
+subprocess.run([stem+'.bin',os.environ['MYSQL_TEST_PORT'],'verify'],check=True)
+print('PASS native version/history stale/append rollback/overflow/reopen; UNPROVED diagnostic only')
 print('PASS native bound queue/two keyset pages [1,2],[3,4]; UNPROVED diagnostic only')

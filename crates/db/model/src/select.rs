@@ -791,6 +791,49 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.fetch_exists_mode(false, execute)
+    }
+
+    pub(super) fn fetch_exists_for_write<E, F>(&self, execute: F) -> Result<bool, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.fetch_exists_mode(true, execute)
+    }
+
+    fn fetch_exists_mode<E, F>(
+        &self,
+        current_write_view: bool,
+        execute: F,
+    ) -> Result<bool, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        if self.dialect == Dialect::Mysql {
+            let mut sql = format!(
+                "SELECT 1 FROM `{}`.`{}`",
+                self.table.schema, self.table.name
+            );
+            for (index, filter) in self.filters.iter().enumerate() {
+                sql.push_str(if index == 0 { " WHERE " } else { " AND " });
+                sql.push_str(&filter.mysql_sql()?);
+            }
+            sql.push_str(if current_write_view {
+                " LIMIT 1 FOR UPDATE"
+            } else {
+                " LIMIT 1"
+            });
+            let values = self.filter_values();
+            let params = values.iter().map(|v| v.as_slice()).collect::<Vec<_>>();
+            let rows = execute(&sql, &params, 1).map_err(FetchError::Adapter)?;
+            if rows.len() > 1 {
+                return Err(FetchError::TooManyRows {
+                    limit: 1,
+                    actual: rows.len(),
+                });
+            }
+            return Ok(!rows.is_empty());
+        }
         let mut sql = b"SELECT EXISTS (SELECT 1".to_vec();
         self.render_source(&mut sql);
         sql.push(b')');

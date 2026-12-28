@@ -7,7 +7,7 @@ or SQL semantics. Cargo engine checks and native theorem acceptance are distinct
 | Priority/capability | PostgreSQL | SQLite | MySQL | Acceptance before promotion |
 | --- | --- | --- | --- | --- |
 | 0: filters/order/keyset | Existing predicates/page_by | Common scalar path | This slice adds scalar comparisons/boolean groups/order | Same scoped two-page tickets, duplicate priorities, unique final ID |
-| 1: versioned edit/history | Notes/Dispatch established | Notes common subset | Descriptor excludes guarded/version writes | Same atomic edit/history and stale unchanged; next, not this slice |
+| 1: versioned edit/history | Notes/Dispatch established | Common versioned path | Explicit id+version guarded update subset | PARITY02 same update/history, Conflict/Missing, forced append rollback and reopen; native proof pending |
 | 2: scalars/NULL | Rich typed values | Text/NULL mapping, engine constraints differ | ID/integer subset established | Per-type roundtrip, invalid conversion and size boundaries |
 | 3: generated keys/defaults | RETURNING/defaults | RETURNING/SQLite identity differences | Explicit caller ID plus actual readback | Actual returned defaults/identity, precision/UUID differences explicit |
 | 4: associations/joins | Typed joins/preloads | Some reads; per-parent limits differ | Explicitly unsupported | Same scoped parent/child cardinality and missing rows |
@@ -70,3 +70,72 @@ fixture modules. The workflow provisions its synthetic ticket table; existing
 CRUD/no-op/rollback/reopen acceptance is retained. No query logic is copied into
 a second fixture, and an unproved diagnostic cannot satisfy this gate. That full
 native package run has not been executed by this acceptance-hardening change.
+
+
+## PARITY02 version/history fixture
+
+The ordinary consumer also imports one ticket_edits source unchanged for all three
+engines. Successful edit returns actual version2/payload20 and exactly one matching
+history row. Stale edits (including expected MAX) and a missing ID produce distinct
+checked outcomes without history. Duplicate history ID forces failure after the
+parent update and rolls both back. A matching MAX version fails without overflow
+or history. A second process checks payload, version, history count/content and MAX
+seed unchanged. Existing no-op plain-update acceptance remains separate and intact.
+DDL/bootstrap runs outside application edit transactions, with explicit InnoDB
+setup on MySQL. No savepoint, versioned delete or new error-normalization guarantee
+is added. Full native package/proof gates remain required after runtime checks.
+
+PARITY02 updates only the reviewed select.rs and write/descriptor.rs SQLite input
+digests; all 106 keys are retained and mutation/scope negatives still reject.
+That accepts source identity only. The eight MySQL and ten SQLite premises,
+resource bounds and full conditional/package proof requirements remain unchanged.
+
+## Transaction snapshot concurrency audit
+
+The resumed PARITY02 fixture holds a transaction open, reads its ticket, lets a
+separate connection commit a delete or versioned edit/history, then attempts the
+stale edit on that original transaction. MySQL's default REPEATABLE-READ was checked
+explicitly. Before repair, the real delete case returned Conflict instead of Missing:
+the locked write saw current absence but the existence probe reused an old snapshot.
+
+Only guarded checked-write miss classification now uses a current locking
+SELECT1 LIMIT1 FORUPDATE, through a private fetch mode called from write/lookup.rs.
+Ordinary public exists is restored to a nonlocking consistent read: in one held
+REPEATABLE-READ transaction it can correctly retain its earlier snapshot after a
+peer deletion. The focused MySQL regression sets a one-second peer lock timeout,
+proves that deletion proceeds, verifies the held exists snapshot stays true, then
+checks a fresh factory exists returns false. This is not a new public hook/facade.
+
+The guarded-miss probe retains record/range locks until commit/rollback, without
+changing global isolation. Native validation still admits only its exact qualified
+table/bound-WHERE/fixed-suffix shape; general locking SQL remains rejected. The
+original parameterized SQL executes unchanged; suffix stripping is validation only.
+
+The peer-delete fixture uses an independent unversioned client model on a fresh
+no-history row. It does not add versioned-delete support. The peer edit uses the same
+application edit/history transaction. Missing/Conflict attempts append no history;
+committed peer state and history are checked, then fixture rows are cleaned up.
+SQLite BEGIN IMMEDIATE excludes the peer writer: that busy result is asserted,
+the first transaction is rolled back and the operation retried serially. It is not
+reported as concurrent-writer parity. PostgreSQL/MySQL keep overlapping transactions.
+Backend-default isolation is tested, not a uniform isolation-level guarantee.
+
+## Next slice assessment only: generated IDs, defaults and scalar NULL
+
+No implementation is added by this assessment. MySQL still requires a caller ID.
+A generated-key increment needs authoritative per-statement driver metadata on the
+same owned connection, checked unsigned-to-positive-Id conversion and declared model
+identity/default semantics. MAX(id), guessed IDs, stale session LAST_INSERT_ID state,
+and fabricated returned records are unsuitable. Read actual omitted defaults back
+using that authoritative key; triggers, duplicate/no-insert paths and rollback need
+separate real-engine cases and a reviewed native foreign boundary.
+
+Bound scalar types need deliberate metadata: bool currently uses shared text bytes,
+whereas MySQL numeric boolean columns must not rely on lossy text coercion. Preserve
+omitted assignment versus explicit NULL versus empty bytes. Typed NULL roundtrips
+and IS NULL/IS NOT NULL lowering precede nullable keyset ordering/collation work;
+those guard/rendering capabilities must be reviewed together. MySQL timestamp zone
+and precision, UUID defaults and SQLite rowid reuse are explicit engine differences,
+not normalization assumptions. Existing caller-ID readback does not establish general
+schema/default/type parity. Choose a small scalar/type contract before adding IDs,
+then one real-engine case per distinct guarantee; do not broaden this checkpoint.

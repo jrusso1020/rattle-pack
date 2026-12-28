@@ -1,5 +1,6 @@
+mod ticket_edits;
 mod ticket_pages;
-use pack_db::{model, Database, Id, Migration, Session, WriteSession};
+use pack_db::{model, Database, Id, Migration, WriteSession};
 model! { pub struct Item("portable_items") { pub id: Id, pub done: bool } }
 fn fail(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -85,23 +86,39 @@ where
     Ok(())
 }
 fn page_entry(backend: &str, address: &str) -> Result<(), String> {
+    const BOOTSTRAP: &str = "CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807)";
     match backend {
         "sqlite" => {
             let db = pack_sqlite::Sqlite::open(address).map_err(fail)?;
-            db.transaction(|tx|tx.query("CREATE TABLE public.portable_tickets(id INTEGER PRIMARY KEY,queue INTEGER NOT NULL,priority INTEGER NOT NULL)",&[],0)).map_err(fail)?;
-            ticket_pages::check(&db)
+            db.migrate(&[Migration::new(1, "parity", BOOTSTRAP)])
+                .map_err(fail)?;
+            ticket_pages::check(&db)?;
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         "pg" => {
             let db = pack_db::Postgres::new(address.parse().map_err(fail)?, "pages", "postgres")
                 .map_err(fail)?;
-            db.migrate(&[Migration::new(1,"tickets","CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL)")]).map_err(fail)?;
-            ticket_pages::check(&db)
+            db.migrate(&[Migration::new(1, "parity", BOOTSTRAP)])
+                .map_err(fail)?;
+            ticket_pages::check(&db)?;
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         "mysql" => {
             let port = address.parse().map_err(fail)?;
-            let mut bootstrap = pack_mysql_client::Connection::open(port).map_err(fail)?;
-            bootstrap.execute("CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB",&[]).map_err(fail)?;
-            ticket_pages::check(&pack_mysql_client::Mysql::open(port).map_err(fail)?)
+            let mut setup = pack_mysql_client::Connection::open(port).map_err(fail)?;
+            assert_eq!(
+                setup
+                    .scalar("SELECT @@transaction_isolation", &[])
+                    .map_err(fail)?,
+                Some(b"REPEATABLE-READ".to_vec())
+            );
+            for sql in ["CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB", "CREATE TABLE portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1) ENGINE=InnoDB", "CREATE TABLE portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES portable_edits(id)) ENGINE=InnoDB", "INSERT INTO portable_edits VALUES(42,10,9223372036854775807)"] { setup.execute(sql,&[]).map_err(fail)?; }
+            let db = pack_mysql_client::Mysql::open(port).map_err(fail)?;
+            ticket_pages::check(&db)?;
+            ticket_edits::check(&db)?;
+            ticket_edits::race_checks(&db, backend == "sqlite")
         }
         _ => Err("unsupported page backend".into()),
     }
@@ -110,6 +127,19 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 3 {
         return Err("usage: portable-db sqlite FILE|pg PORT exercise|verify".into());
+    }
+    if args[2] == "edit-verify" {
+        return match args[0].as_str() {
+            "pg" => ticket_edits::verify(
+                &pack_db::Postgres::new(args[1].parse().map_err(fail)?, "pages", "postgres")
+                    .map_err(fail)?,
+            ),
+            "sqlite" => ticket_edits::verify(&pack_sqlite::Sqlite::open(&args[1]).map_err(fail)?),
+            "mysql" => ticket_edits::verify(
+                &pack_mysql_client::Mysql::open(args[1].parse().map_err(fail)?).map_err(fail)?,
+            ),
+            _ => Err("unsupported backend".into()),
+        };
     }
     if args[2] == "pages" {
         return page_entry(&args[0], &args[1]);

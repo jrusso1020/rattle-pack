@@ -1,2 +1,2 @@
 # One application query source used by Cargo and independent native consumers.
-exports_files(["src/ticket_pages.rs"], visibility = ["//visibility:public"])
+exports_files(["src/ticket_pages.rs", "src/ticket_edits.rs"], visibility = ["//visibility:public"])

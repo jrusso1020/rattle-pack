@@ -15,6 +15,8 @@ pub struct WriteDescriptor {
     pub table: &'static str,
     pub columns: &'static [&'static str],
     pub assignments: Vec<(&'static str, Option<Vec<u8>>)>,
+    /// Validated compare-and-increment column for a guarded update.
+    pub increment: Option<&'static str>,
     pub equalities: Vec<(&'static str, Vec<u8>)>,
 }
 fn base<M: Model, A: WriteAction>(
@@ -28,6 +30,7 @@ fn base<M: Model, A: WriteAction>(
         table: w.table.name,
         columns: w.table.columns,
         assignments: w.fields.clone(),
+        increment: None,
         equalities,
     }
 }
@@ -42,12 +45,14 @@ pub(super) fn insert<M: Model>(w: &Insert<M>) -> Option<WriteDescriptor> {
     Some(base(w, WriteKind::Insert, Vec::new()))
 }
 pub(super) fn existing<M: Model>(w: &Update<M>, kind: WriteKind) -> Option<WriteDescriptor> {
-    if w.action.lock.is_some()
+    if (w.action.lock.is_some() && kind != WriteKind::Update)
         || !w.action.guards.is_empty()
         || !w.action.resets.is_empty()
         || w.table.updated_at.is_some()
     {
         return None;
     }
-    Some(base(w, kind, w.action.conditions.clone()))
+    let mut descriptor = base(w, kind, w.action.conditions.clone());
+    descriptor.increment = w.action.lock;
+    Some(descriptor)
 }

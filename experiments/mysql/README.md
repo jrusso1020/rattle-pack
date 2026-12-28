@@ -55,7 +55,7 @@ No PostgreSQL SQL is rewritten; no RETURNING rows are fabricated from bindings.
 Existing PostgreSQL/SQLite SQL and binding paths remain unchanged.
 
 Unsupported before execution: missing caller ID, auto-ID-only/default inserts,
-association-source inserts, conflict/upsert, guards/versioned writes, resets,
+association-source inserts, conflict/upsert, arbitrary guards, versioned deletes, resets,
 updated-at behavior and compound/alternative keys. Typed reads currently support
 scalar eq/gt/lt predicates, AND/OR groups, nonnullable cursors and ordinary
 ASC/DESC ordering in `Select`; other generated forms reject explicitly.
@@ -110,3 +110,35 @@ analysis for model/db/Notes/native SQLite and the actual package consumer, then
 coordinate existing model/db proofs, Notes/live PostgreSQL and SQLite package
 acceptance. Preserve resource/cache guards and record exact compiler/source
 identity. Native MySQL acceptance is a subsequent distinct milestone.
+
+
+## Version-checked updates and atomic history
+
+The neutral descriptor now carries an optional validated increment column. MySQL
+accepts only id plus that expected-version equality for this extension; extra
+scope/guards remain unsupported rather than being dropped. It locks a real row
+matching every mutation predicate. A miss performs no mutation; the existing
+shared checked-write lookup uses a scoped SELECT1 LIMIT1 probe to distinguish
+Conflict from Missing without admitting EXISTS/subqueries into the native guard.
+A matched version is parsed as canonical Id, checked for overflow, and its bound
+successor is assigned. No changed-row count is used and no row is fabricated.
+Stale expected MAX remains Conflict; a matching MAX fails/poisons before mutation.
+Versioned delete, arbitrary guards, automatic timestamps and compound scopes are
+not enabled by this increment.
+
+The same portable ticket_edits function performs one versioned update and one
+history insert in a single application DML transaction. A stale edit leaves both
+unchanged; a forced duplicate-history failure rolls back payload/version and
+history together. The fresh public Cargo consumer verifies all three real engines
+again after process reopen. Bootstrap DDL/MAX seed is separate trusted setup;
+MySQL's nontransactional DDL is not presented as migration atomicity. The native
+proof-enabled package imports this same exported source through generated siblings.
+Runtime/diagnostic success does not establish its conditional native theorem.
+
+Only guarded-miss classification in the shared write lookup uses the current
+locking existence probe. Ordinary Database.exists/Session.exists remain nonlocking
+consistent reads, including normal REPEATABLE-READ snapshot behavior. The internal
+write probe retains record/range locks until transaction finish; it prevents an old
+snapshot from classifying a committed deletion as Conflict. Native raw locking SQL
+remains disallowed except for that exact bounded framework-probe shape. No public
+hook, global isolation change, C ABI change or new foreign premise is introduced.
