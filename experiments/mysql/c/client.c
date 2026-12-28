@@ -28,6 +28,8 @@ int pm_bind(void *p,unsigned int i,const unsigned char *v,unsigned long n,int nu
  s->params[i].buffer_type=MYSQL_TYPE_STRING;s->params[i].buffer=(void*)v;s->params[i].buffer_length=n;s->params[i].length=&s->lens[i];s->params[i].is_null=&s->nulls[i];return 0;
 }
 int pm_execute(void*p){Stmt*s=p;if(s->count&&mysql_stmt_bind_param(s->stmt,s->params))return 1;return mysql_stmt_execute(s->stmt);}
+unsigned long long pm_insert_id(void*p){return mysql_stmt_insert_id(((Stmt*)p)->stmt);}
+unsigned long long pm_affected_rows(void*p){return mysql_stmt_affected_rows(((Stmt*)p)->stmt);}
 /* Bounded scalar text result. Failures after execution require caller rollback. */
 int pm_scalar(void*p,unsigned char*out,unsigned long cap,unsigned long*len,int*null){
  Stmt*s=p;MYSQL_BIND b;my_bool isnull=0,error=0;memset(&b,0,sizeof(b));

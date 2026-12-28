@@ -171,3 +171,26 @@ Unicode/SQL semantics. Full native conditional/package proofs remain required.
 Defaults in this fixture mean omitted non-key fields with an explicit caller ID.
 Auto-ID-only and INSERT DEFAULT VALUES remain unsupported by MySQL. The UTF8
 fixture establishes byte roundtrips, not collation or normalization parity.
+
+### Generated identity/default readback (PARITY04)
+
+The Cargo common consumer uses the same `#[generated] id: Id` model and insert
+builder with backend-specific identity DDL. PostgreSQL and SQLite use RETURNING;
+MySQL captures the successful prepared statement's insert ID and affected-row
+count before finalization or another statement. It requires exactly one inserted
+row and checks the unsigned ID fits positive `Id` before readback on that session.
+A MySQL generated-ID model requires a matching AUTO_INCREMENT primary-key schema.
+Omitting a writable caller ID remains unsupported. No MAX query, connection-wide
+LAST_INSERT_ID query, contiguous-ID or rollback-reuse guarantee is used.
+
+This slice covers plain single-row inserts with supplied payload and omitted
+non-key defaults. All-column DEFAULT VALUES, upsert and generated native MySQL
+inserts remain unsupported. The native eight-premise ABI has no insert-metadata
+operation; it rejects generated-key plans before execution. No native proof claim
+is added. The portable result guarantee excludes triggers: AFTER-trigger changes
+can differ between RETURNING and MySQL's subsequent readback.
+
+Validation status for this candidate: the fresh Cargo consumer compiles with
+strict Clippy and its SQLite file-backed create/default/rollback/reopen path runs.
+Fresh PostgreSQL/MySQL execution, trigger and duplicate-error metadata checks,
+and native package proof remain acceptance gates, not established results.

@@ -158,6 +158,10 @@ impl WriteSession for MysqlSession {
             self.poisoned = true;
             return Err(Error::Unsupported);
         };
+        if plan.key.is_empty() {
+            self.poisoned = true;
+            return Err(Error::Unsupported);
+        }
         self.run(|c| {
             let key = [Some(plan.key.as_slice())];
             let before = if plan.kind != WriteKind::Insert {

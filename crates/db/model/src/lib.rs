@@ -341,6 +341,10 @@ pub enum FieldWrite {
 
 /// An application type that can check and decode its raw selected fields.
 pub trait Model: Sized {
+    /// Explicit generated Id identity column, if declared by the model.
+    fn generated_id() -> Option<&'static str> {
+        None
+    }
     /// A declared optimistic lock uses the same column reader as tracked edits.
     fn lock_column() -> Result<Option<Column<Self, Id>>, BuildError> {
         Ok(None)

@@ -11,6 +11,7 @@ pub enum WriteKind {
 /// Absence means a statement uses options not described by this plain subset.
 pub struct WriteDescriptor {
     pub kind: WriteKind,
+    pub generated_id: bool,
     pub schema: &'static str,
     pub table: &'static str,
     pub columns: &'static [&'static str],
@@ -26,6 +27,8 @@ fn base<M: Model, A: WriteAction>(
 ) -> WriteDescriptor {
     WriteDescriptor {
         kind,
+        generated_id: M::generated_id() == Some("id")
+            && matches!(M::lock_column(), Ok(column) if column.map(|c|c.name) != Some("id")),
         schema: w.table.schema,
         table: w.table.name,
         columns: w.table.columns,
