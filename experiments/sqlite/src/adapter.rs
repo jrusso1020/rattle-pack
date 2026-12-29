@@ -36,9 +36,38 @@ impl Sqlite {
         Ok(c)
     }
 }
+fn validate_typed(legacy: &[Option<&[u8]>], typed: &[TransportValue]) -> Result<(), String> {
+    if legacy.len() != typed.len() {
+        return Err("typed binding count".into());
+    }
+    for (old, value) in legacy.iter().zip(typed) {
+        let encoded = value
+            .clone()
+            .into_text(TextEncoding::PostgresBinaryHex)
+            .map_err(|_| "invalid typed binding")?;
+        if encoded.as_deref() != *old {
+            return Err("typed binding mismatch".into());
+        }
+    }
+    Ok(())
+}
 impl Database for Sqlite {
     type Error = String;
     type Tx = SqliteSession;
+    fn supports_binary_transport(&self) -> bool {
+        true
+    }
+    fn select_typed(
+        &self,
+        sql: &str,
+        legacy: &[&[u8]],
+        typed: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
+        self.connect()?.typed_query(sql, typed, formats, max)
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -72,6 +101,20 @@ impl SqliteSession {
 }
 impl Session for SqliteSession {
     type Error = String;
+    fn supports_binary_transport(&self) -> bool {
+        true
+    }
+    fn select_typed(
+        &mut self,
+        sql: &str,
+        legacy: &[&[u8]],
+        typed: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
+        self.run(|connection| connection.guarded_typed_query(sql, typed, formats, max))
+    }
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -110,18 +153,18 @@ impl Drop for SqliteSession {
 }
 impl WriteSession for SqliteSession {
     fn execute_write(&mut self, s: &WriteStatement) -> Result<RawRows, String> {
-        if !s.supports_dialect(pack_db::Dialect::Sqlite) {
+        if !s.supports_transport(pack_db::Dialect::Sqlite, true) {
             return Err(String::from("unsupported Binary transport"));
         }
+        validate_typed(
+            &s.bindings()
+                .iter()
+                .map(|v| v.as_deref())
+                .collect::<Vec<_>>(),
+            s.transport_inputs(),
+        )?;
         self.run(|connection| {
-            connection.query(
-                s.sql(),
-                &s.bindings()
-                    .iter()
-                    .map(|v| v.as_deref())
-                    .collect::<Vec<_>>(),
-                1,
-            )
+            connection.typed_query(s.sql(), s.transport_inputs(), s.result_formats(), 1)
         })
     }
 }

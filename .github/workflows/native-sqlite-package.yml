@@ -75,7 +75,7 @@ jobs:
           for node in ast.walk(t):
               if isinstance(node,ast.For) and isinstance(node.target,ast.Name) and node.target.id=='operation':
                   names=ast.literal_eval(node.iter)
-          expected=['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction']
+          expected=['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction','ps_bind_blob','ps_copy_blob']
           assert names==expected, names
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'sqlite-proof-report/allowed-foreign-contracts.json').write_text(json.dumps(names,indent=2))
           PY

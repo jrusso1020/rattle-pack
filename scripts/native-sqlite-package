@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    binary=client/'bazel-bin/consumer'
    axioms=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
    actual=sorted(line.split()[1].rstrip(',') for line in axioms.splitlines() if line.startswith('axiom '))
-   expected=sorted('pack_sqlite::boundary::'+n for n in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction'])
+   expected=sorted('pack_sqlite::boundary::'+n for n in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction','ps_bind_blob','ps_copy_blob'])
    assert actual==expected,(actual,expected)
    for mode in ['create','verify']:subprocess.run([str(binary),str(work/'persistent.db'),mode],check=True)
  finally:

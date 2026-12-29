@@ -36,3 +36,6 @@ rattle_library(
         "@rattle//library/std",
     ],
 )
+
+# Shared assertion fixture; public consumers copy it as an ordinary sibling.
+exports_files(["adapter/blob.rs"], visibility=["//visibility:public"])

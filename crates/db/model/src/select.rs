@@ -24,6 +24,33 @@ mod sealed {
 pub trait ReadQuery: sealed::Sealed {
     type Output;
 
+    /// Typed transport hook. Existing query forms retain their legacy checks.
+    fn run_typed<E, F>(
+        self,
+        dialect: Dialect,
+        binary: bool,
+        mut execute: F,
+    ) -> Result<Vec<Self::Output>, FetchError<E>>
+    where
+        Self: Sized,
+        F: FnMut(
+            &str,
+            &[&[u8]],
+            &[super::TransportValue],
+            &[super::TransportKind],
+            usize,
+        ) -> Result<RawRows, E>,
+    {
+        let _ = binary;
+        self.run(dialect, |sql, params, max| {
+            let values = params
+                .iter()
+                .map(|p| super::TransportValue::Text(Some(p.to_vec())))
+                .collect::<Vec<_>>();
+            execute(sql, params, &values, &[], max)
+        })
+    }
+
     /// Execute one statement per populated level with separate parameters and row bounds.
     fn run<E, F>(self, dialect: Dialect, execute: F) -> Result<Vec<Self::Output>, FetchError<E>>
     where
@@ -80,6 +107,46 @@ impl<P, S> SingleQuery for PathFields<P, S> where Self: ReadQuery {}
 impl<M: Model> sealed::Sealed for Select<M> {}
 impl<M: Model> ReadQuery for Select<M> {
     type Output = M;
+    fn run_typed<E, F>(
+        mut self,
+        dialect: Dialect,
+        binary: bool,
+        mut execute: F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnMut(
+            &str,
+            &[&[u8]],
+            &[super::TransportValue],
+            &[super::TransportKind],
+            usize,
+        ) -> Result<RawRows, E>,
+    {
+        if !binary || dialect != Dialect::Sqlite {
+            return self.run(dialect, |sql, params, max| {
+                let values = params
+                    .iter()
+                    .map(|p| super::TransportValue::Text(Some(p.to_vec())))
+                    .collect::<Vec<_>>();
+                execute(sql, params, &values, &[], max)
+            });
+        }
+        self.with_dialect(dialect);
+        self.validate_transport_for(Dialect::Postgres, true)?;
+        let values = self.transport_values();
+        let formats = self
+            .table
+            .columns
+            .iter()
+            .map(|name| M::field_transport_kind(name))
+            .collect::<Vec<_>>();
+        fetch_rows(
+            &self.sql(),
+            self.bind_values(),
+            self.max_rows(),
+            |sql, params, max| execute(sql, params, &values, &formats, max),
+        )
+    }
     fn run<E, F>(mut self, dialect: Dialect, execute: F) -> Result<Vec<M>, FetchError<E>>
     where
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,

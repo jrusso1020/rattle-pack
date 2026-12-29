@@ -71,7 +71,7 @@ macro_rules! read_methods {
     ($($access:ident)?) => {
         /// Read records in the requested order and page.
         fn all<Q: ReadQuery>(&$($access)? self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
-            query.run(self.dialect(), |sql, params, max| self.select(sql, params, max))
+            query.run_typed(self.dialect(), self.supports_binary_transport(), |sql, params, typed, formats, max| self.select_typed(sql, params, typed, formats, max))
         }
 
         /// Read zero or one record, checking for a second match even on a one-row page.
@@ -180,6 +180,20 @@ macro_rules! read_methods {
 /// One open transaction. Statement text is supplied by trusted application code.
 pub trait Session: Sized {
     type Error;
+    /// Explicit adapter capability; legacy adapters keep Binary rejection.
+    fn supports_binary_transport(&self) -> bool {
+        false
+    }
+    fn select_typed(
+        &mut self,
+        sql: &str,
+        legacy: &[&[u8]],
+        _typed: &[super::TransportValue],
+        _formats: &[super::TransportKind],
+        max: usize,
+    ) -> Result<RawRows, Self::Error> {
+        self.select(sql, legacy, max)
+    }
     fn query(
         &mut self,
         sql: &'static str,
@@ -332,6 +346,20 @@ pub enum TransactionError<E, D> {
 /// in projection order, preserve SQL NULL, and reject oversized results.
 pub trait Database {
     type Error;
+    /// Explicit adapter capability; legacy adapters keep Binary rejection.
+    fn supports_binary_transport(&self) -> bool {
+        false
+    }
+    fn select_typed(
+        &self,
+        sql: &str,
+        legacy: &[&[u8]],
+        _typed: &[super::TransportValue],
+        _formats: &[super::TransportKind],
+        max: usize,
+    ) -> Result<RawRows, Self::Error> {
+        self.select(sql, legacy, max)
+    }
     type Tx: Session<Error = Self::Error>;
     fn dialect(&self) -> Dialect;
     fn select(&self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Self::Error>;

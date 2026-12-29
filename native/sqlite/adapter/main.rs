@@ -1,3 +1,4 @@
+mod blob;
 mod boundary;
 mod adapter;
 mod driver;
@@ -22,4 +23,4 @@ fn exercise()->Option<()> {
  let mut tx=db.begin().ok()?;if tx.query("SELECT * FROM public.partial",&[],1).is_ok(){return None;}tx.rollback().ok()?;
  Some(())
 }
-fn main()->u8 {if exercise().is_some() && lifecycle::run().is_some(){0}else{1}}
+fn main()->u8 {if exercise().is_some() && lifecycle::run().is_some() && {blob::check();true}{0}else{1}}

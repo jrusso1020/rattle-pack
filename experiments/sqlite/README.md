@@ -1,6 +1,6 @@
 # Experimental SQLite runtime adapter
 
-Linux Rust-compatibility implementation of the existing `pack_db` Database,
+Linux/macOS Rust-compatibility implementation of the existing `pack_db` Database,
 Session, WriteSession, SavepointSession and MigrationSession traits. Opt-in only;
 not a supported or proof-enabled native Rattle API. The native prototype and proof
 reproducers are intentionally absent from this increment. No existing proof or
@@ -91,3 +91,29 @@ The experimental Notes generic storage implementation lives under
 `examples/notes/src/sqlite_runtime/`, loaded only by the SQLite feature. The
 default/native Notes model and concrete PostgreSQL handlers retain their original
 implementation; native flat staging excludes this Rust-only subdirectory.
+
+
+Typed Binary scope: ordinary `Database::all` / `Session::all` on `Select` and
+single-record insert/update/delete now use explicit parameter provenance and
+expected result formats. SQLite binds Binary as BLOB (including empty BLOB),
+retains SQL NULL separately, and checks actual SQLite BLOB column storage before
+normalizing bytes for the existing Binary decoder. Text is never classified by
+its contents; a Text value beginning with `\x` remains Text. macOS links the
+system sqlite3 library; Linux retains its existing libsqlite3.so.0 link.
+
+Other query families (raw typed Query fetch, optional, projections, joins,
+preloads, aggregates, streaming and bulk writes) retain their previous Binary
+rejection unless separately implemented. MySQL remains fail-closed for Binary.
+Static unbound Binary expressions remain unsupported. This is not blanket BLOB
+support for every public query family. Native BLOB operations add two narrow
+trusted foreign contracts to the original ten; runtime checks and native bodies
+compilation do not establish the new twelve-premise conditional theorem. Normal
+native proof gates remain required.
+
+The native fresh-package consumer imports the same checked-in BLOB assertion
+source used by the Cargo test. Its original consumer file still persists across
+create/verify processes; the BLOB fixture uses a separate temporary file and
+reopens it inside each check. These establish distinct persistence checks, not a
+cross-process BLOB persistence theorem. The generated main/blob sibling layout
+has not yet passed local Bazel package analysis. Pinned native bodies/link and
+explicitly unproved runtime diagnostics are separate from conditional verification.
