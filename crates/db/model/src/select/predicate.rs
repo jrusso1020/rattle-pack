@@ -537,20 +537,21 @@ impl<M: Model> Predicate<M> {
         {
             return Err(BuildError::UnsupportedDialect);
         }
-        let lowered: Result<Vec<_>, _> = self
-            .transport_bindings
-            .iter()
-            .cloned()
-            .map(|v| v.into_text(super::super::TextEncoding::PostgresBinaryHex))
-            .collect();
-        let lowered = lowered.map_err(|_| BuildError::InvalidBinding)?;
-        if lowered.len() != self.bindings.len()
-            || lowered
-                .iter()
-                .zip(&self.bindings)
-                .any(|(v, old)| v.as_ref() != Some(old))
-        {
+        if self.transport_bindings.len() != self.bindings.len() {
             return Err(BuildError::InvalidBinding);
+        }
+        for (value, legacy) in self.transport_bindings.iter().zip(&self.bindings) {
+            match value {
+                super::super::TransportValue::Text(Some(bytes)) if bytes == legacy => {}
+                super::super::TransportValue::Binary(Some(raw)) => {
+                    let binary =
+                        super::super::Binary::new(raw).map_err(|_| BuildError::InvalidBinding)?;
+                    if binary.to_bind_bytes() != *legacy {
+                        return Err(BuildError::InvalidBinding);
+                    }
+                }
+                _ => return Err(BuildError::InvalidBinding),
+            }
         }
         Ok(())
     }

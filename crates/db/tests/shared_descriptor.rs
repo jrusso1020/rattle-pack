@@ -599,3 +599,75 @@ fn direct_association_preload_preflights_target_before_link_io() -> Result<(), B
     assert_eq!(calls, 0);
     Ok(())
 }
+
+#[test]
+fn borrowed_transport_validation_matches_legacy_checks() -> Result<(), BuildError> {
+    use pack_db::{BindValue, Column, TransportValue};
+    struct Encoded {
+        legacy: Vec<u8>,
+        typed: TransportValue,
+    }
+    impl BindValue for Encoded {
+        fn to_bind_bytes(&self) -> Vec<u8> {
+            self.legacy.clone()
+        }
+        fn to_transport_value(&self) -> TransportValue {
+            self.typed.clone()
+        }
+    }
+    let cases = [
+        (
+            b"text".to_vec(),
+            TransportValue::Text(Some(b"text".to_vec())),
+            true,
+        ),
+        (vec![], TransportValue::Text(Some(vec![])), true),
+        (
+            br"\x00ff".to_vec(),
+            TransportValue::Text(Some(br"\x00ff".to_vec())),
+            true,
+        ),
+        (
+            br"\x00ff".to_vec(),
+            TransportValue::Binary(Some(vec![0, 255])),
+            true,
+        ),
+        (br"\x".to_vec(), TransportValue::Binary(Some(vec![])), true),
+        (vec![], TransportValue::Text(None), false),
+        (vec![], TransportValue::Binary(None), false),
+        (
+            b"original".to_vec(),
+            TransportValue::Text(Some(b"different".to_vec())),
+            false,
+        ),
+        (
+            br"\x00fe".to_vec(),
+            TransportValue::Binary(Some(vec![0, 255])),
+            false,
+        ),
+        (vec![], TransportValue::Binary(Some(vec![0; 4096])), false),
+    ];
+    for (legacy, typed, valid) in cases {
+        let expected = legacy.clone();
+        let value = Encoded { legacy, typed };
+        let mut query = Item::select(PageLimit::new(1).unwrap())?;
+        query.filter(Column::<Item, Encoded>::new("value")?.eq(&value))?;
+        let mut calls = 0;
+        let result = query.run(Dialect::Postgres, |_, params, _| {
+            calls += 1;
+            assert_eq!(params[0], expected);
+            Ok::<_, ()>(vec![])
+        });
+        if valid {
+            assert!(result.is_ok());
+            assert_eq!(calls, 1);
+        } else {
+            assert!(matches!(
+                result,
+                Err(FetchError::Build(BuildError::InvalidBinding))
+            ));
+            assert_eq!(calls, 0);
+        }
+    }
+    Ok(())
+}
