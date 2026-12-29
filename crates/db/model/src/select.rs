@@ -646,7 +646,24 @@ impl<M: Model> Select<M> {
         dialect: Dialect,
         include_result: bool,
     ) -> Result<(), BuildError> {
-        self.validate_transport_capability(dialect, include_result, false)
+        if dialect != Dialect::Postgres
+            && ((include_result
+                && self
+                    .table
+                    .columns
+                    .iter()
+                    .any(|name| M::field_transport_kind(name) == super::TransportKind::Binary))
+                || self
+                    .orderings
+                    .iter()
+                    .any(|(name, _)| M::field_transport_kind(name) == super::TransportKind::Binary))
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        for filter in &self.filters {
+            filter.validate_transport(dialect)?;
+        }
+        Ok(())
     }
     fn validate_transport_capability(
         &self,

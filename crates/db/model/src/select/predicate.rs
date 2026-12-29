@@ -550,7 +550,31 @@ impl<M: Model> Predicate<M> {
         &self.transport_bindings
     }
     pub(super) fn validate_transport(&self, dialect: super::Dialect) -> Result<(), BuildError> {
-        self.validate_transport_capability(dialect, false)
+        if dialect != super::Dialect::Postgres
+            && (self.binary_columns
+                || self
+                    .transport_bindings
+                    .iter()
+                    .any(|v| v.kind() == super::super::TransportKind::Binary))
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        let lowered: Result<Vec<_>, _> = self
+            .transport_bindings
+            .iter()
+            .cloned()
+            .map(|v| v.into_text(super::super::TextEncoding::PostgresBinaryHex))
+            .collect();
+        let lowered = lowered.map_err(|_| BuildError::InvalidBinding)?;
+        if lowered.len() != self.bindings.len()
+            || lowered
+                .iter()
+                .zip(&self.bindings)
+                .any(|(v, old)| v.as_ref() != Some(old))
+        {
+            return Err(BuildError::InvalidBinding);
+        }
+        Ok(())
     }
     pub(super) fn validate_transport_capability(
         &self,
