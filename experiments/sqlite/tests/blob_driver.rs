@@ -2,6 +2,7 @@ use pack_db::{model, Database, Id, PageLimit, Text};
 model! {pub struct RejectedBlob("blobs") {pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8)}}
 use pack_db::{Binary, BindValue, TransportKind, TransportValue};
 use pack_sqlite::Connection;
+model! {pub struct WrongBlob("wrong_blobs") {pub id:Id,pub payload:Option<Binary>(8)}}
 #[test]
 fn explicit_driver_blob_storage_and_reopen() {
     let path = std::env::temp_dir().join(format!("p9a-driver-{}.db", std::process::id()));
@@ -106,6 +107,70 @@ fn explicit_driver_blob_storage_and_reopen() {
         ))
     ));
     assert_eq!(c.query("SELECT id FROM blobs", &[], 3).unwrap().len(), 3);
+    for (id, raw) in [
+        (5, Some(vec![0, 255, 128, 0])),
+        (6, Some(vec![])),
+        (7, None),
+    ] {
+        let change = RejectedBlob::insert()
+            .unwrap()
+            .set(RejectedBlob::id().unwrap(), &Id::new(id).unwrap())
+            .unwrap()
+            .set(
+                RejectedBlob::label().unwrap(),
+                &Text::parse(br"\x00ff", 8).unwrap(),
+            )
+            .unwrap();
+        let change = match raw {
+            Some(ref v) => change
+                .set(RejectedBlob::payload().unwrap(), &Binary::new(v).unwrap())
+                .unwrap(),
+            None => change.set_null(RejectedBlob::payload().unwrap()).unwrap(),
+        };
+        let model = db.typed().insert(change).unwrap();
+        assert_eq!(model.id, Id::new(id).unwrap());
+        assert_eq!(model.payload, raw.map(|v| Binary::new(&v).unwrap()));
+    }
+    c.execute("CREATE TABLE wrong_blobs(id INTEGER PRIMARY KEY,payload BLOB DEFAULT 'wrong')")
+        .unwrap();
+    let wrong = WrongBlob::insert()
+        .unwrap()
+        .set(WrongBlob::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap();
+    assert!(db.typed().insert(wrong).is_err());
+    assert!(c
+        .query("SELECT id FROM wrong_blobs", &[], 1)
+        .unwrap()
+        .is_empty());
+    assert!(Binary::new(&vec![0; 4096]).is_err());
+    // Duplicate failure cannot return a previous model or commit partial work.
+    let duplicate = RejectedBlob::insert()
+        .unwrap()
+        .set(RejectedBlob::id().unwrap(), &Id::new(5).unwrap())
+        .unwrap()
+        .set(
+            RejectedBlob::label().unwrap(),
+            &Text::parse(b"dup", 8).unwrap(),
+        )
+        .unwrap();
+    assert!(db.typed().insert(duplicate).is_err());
+    drop(c);
+    let c = Connection::open(path.to_str().unwrap()).unwrap();
+    let storage=c.query("SELECT typeof(payload),length(payload),hex(payload),label FROM blobs WHERE id>=5 ORDER BY id",&[],3).unwrap();
+    assert_eq!(storage.len(), 3);
+    assert_eq!(
+        storage[0],
+        vec![
+            Some(b"blob".to_vec()),
+            Some(b"4".to_vec()),
+            Some(b"00FF8000".to_vec()),
+            Some(br"\x00ff".to_vec())
+        ]
+    );
+    assert_eq!(storage[1][0], Some(b"blob".to_vec()));
+    assert_eq!(storage[1][1], Some(b"0".to_vec()));
+    assert_eq!(storage[2][0], Some(b"null".to_vec()));
+    assert_eq!(storage[2][1], None);
     drop(c);
     std::fs::remove_file(path).unwrap();
 }

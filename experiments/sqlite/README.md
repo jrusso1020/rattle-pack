@@ -125,3 +125,20 @@ but changes the generic `D: Database` application contract. Integrating that
 capability must first preserve the legacy proof surface and pass measured native
 gates. No erased registry, implicit fallback, or hidden Binary enablement is
 introduced here.
+
+### Explicit model insert experiment
+
+`db.typed().insert(Model::insert()?.set(Model::payload()?, &binary)?)`
+uses the ordinary model change builder through a separate SQLite-owned wrapper.
+It accepts plain nonempty inserts in `public`, including omitted defaults and
+explicit NULL. Validated structural names and typed assignment values render
+SQLite INSERT RETURNING directly; PostgreSQL SQL is never parsed or rewritten.
+Returned model decoding succeeds before commit; result storage/size/decode failures
+roll back. The raw Binary bound remains 4095 bytes. SQLite RETURNING retains its
+ordinary trigger semantics and does not promise post-AFTER-trigger final values.
+
+This wrapper does not shadow `Database::all`, implement generic Binary reads,
+or enable Binary predicates, joins or preloads. The legacy API still rejects
+Binary on SQLite/MySQL. Shared model/query/write sources are unchanged. Native
+support is a separate opt-in target with its own conditional foreign-contract
+boundary; its status must be assessed independently from Cargo runtime tests.
