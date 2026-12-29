@@ -58,4 +58,4 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
     shutil.copy2(artifact,report/('package-'+artifact.name))
  report=pathlib.Path(os.environ['TMPDIR']).parent/'sqlite-proof-report';report.mkdir(exist_ok=True)
  (report/'package-axioms.txt').write_text(axioms)
- (report/'package-acceptance.txt').write_text('PASS analysis/full conditional build/exact10 premises/two-process persistence\nsource archive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')
+ (report/'package-acceptance.txt').write_text('PASS analysis/full conditional build/exact12 premises/original consumer two-process persistence/BLOB separate-file same-process reopen\nsource archive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')
