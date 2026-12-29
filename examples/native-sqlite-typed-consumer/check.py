@@ -1,0 +1,19 @@
+"""Opt-in typed INSERT fresh package acceptance. No unproved fallback."""
+import os,pathlib,subprocess,tempfile,tarfile,shutil,sqlite3,json,hashlib
+repo=pathlib.Path(__file__).resolve().parents[2]
+def run(args,cwd=None):subprocess.run(args,cwd=cwd,check=True,timeout=3900)
+with tempfile.TemporaryDirectory(prefix='sqlite-typed-consumer-') as directory:
+ root=pathlib.Path(directory);vendor=root/'vendor';vendor.mkdir();archive=root/'source.tar'
+ with archive.open('wb') as out:subprocess.run(['git','archive','HEAD'],cwd=repo,stdout=out,check=True)
+ with tarfile.open(archive) as t:t.extractall(vendor,filter='data')
+ client=root/'consumer';shutil.copytree(vendor/'examples/native-sqlite-typed-consumer',client)
+ bazel=os.environ['BAZEL'];flags=['--override_module=rattle='+os.environ['RATTLE'],'--override_module=rattle_pack='+str(vendor),'--define=checked=take','--jobs=1']
+ run([bazel,'--batch','build',*flags,'--nobuild','//:consumer'],client)
+ run([bazel,'--batch','build',*flags,'//:consumer'],client)
+ binary=client/'bazel-bin/consumer';text=pathlib.Path(str(binary)+'.verdict.axioms').read_text();actual=sorted(l.split()[1].rstrip(',') for l in text.splitlines() if l.startswith('axiom '));expected=sorted(['pack_sqlite_typed::boundary::'+n for n in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape']]+['pack_sqlite_typed::blob_boundary::'+n for n in ['ps_bind_blob','ps_copy_blob']]);assert actual==expected,(actual,expected)
+ database=root/'actual.db'
+ with sqlite3.connect(database) as c:c.executescript("CREATE TABLE blobs(id INTEGER PRIMARY KEY,payload BLOB,label TEXT);CREATE TABLE wrong_blobs(id INTEGER PRIMARY KEY,payload BLOB DEFAULT 'wrong');")
+ run([str(binary),str(database)])
+ with sqlite3.connect(database) as c:
+  rows=c.execute('SELECT typeof(payload),length(payload),hex(payload),label FROM blobs ORDER BY id').fetchall();assert rows==[('blob',4,'00FF8000',r'\x00ff'),('blob',0,'',r'\x00ff'),('null',None,'',r'\x00ff')],rows;assert c.execute('SELECT count(*) FROM wrong_blobs').fetchone()==(0,)
+ print('PASS fresh package conditional verdict/typed INSERT/default failure rollback/physical storage reopen; no typed SELECT support')

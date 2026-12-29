@@ -1,0 +1,148 @@
+//! Explicit plain typed inserts. Legacy query and database dispatch is unchanged.
+mod blob_boundary;
+mod blob_driver;
+mod boundary;
+use blob_driver::{Format, Value};
+use boundary::{ps_step, Connection};
+use pack_db::*;
+pub struct TypedSqlite {
+    path: String,
+}
+fn control(c: &mut Connection, sql: &str) -> Result<(), String> {
+    let s = c
+        .prepare_mode(sql.as_bytes(), false)
+        .ok_or("control prepare")?;
+    if ps_step(s.id) == 3 {
+        Ok(())
+    } else {
+        Err("control failed".into())
+    }
+}
+impl TypedSqlite {
+    pub fn open(path: impl Into<String>) -> Result<Self, String> {
+        let path = path.into();
+        if path.is_empty() || path == ":memory:" || path.starts_with("file:") || path.contains('\0')
+        {
+            return Err("plain persistent file path required".into());
+        }
+        drop(Connection::open(path.as_bytes()).ok_or("open")?);
+        Ok(Self { path })
+    }
+    pub fn insert<M: Model>(&self, change: Insert<M>) -> Result<M, String> {
+        let statement = change.statement().map_err(|_| "invalid insert")?;
+        let d = statement.descriptor().ok_or("unsupported insert options")?;
+        if d.kind != WriteKind::Insert
+            || d.schema != "public"
+            || d.increment.is_some()
+            || !d.equalities.is_empty()
+            || !d.transport_equalities.is_empty()
+            || d.transport_assignments.is_empty()
+            || d.transport_assignments.len() != d.assignments.len()
+            || d.columns.len() != d.result_formats.len()
+        {
+            return Err("unsupported insert shape".into());
+        }
+        let mut names = Vec::new();
+        let mut slots = Vec::new();
+        let mut args = Vec::new();
+        for ((name, value), (old_name, old)) in d.transport_assignments.iter().zip(&d.assignments) {
+            if matches!(value,TransportValue::Binary(Some(b)) if b.len()>4095) {
+                return Err("binary limit".into());
+            }
+            if name != old_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid transport")?
+                    != *old
+            {
+                return Err("invalid transport".into());
+            }
+            names.push(format!("\"{name}\""));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".into())
+                }
+                TransportValue::Text(Some(b)) => {
+                    args.push(Value::Text(Some(b)));
+                    slots.push(format!("?{}", args.len()));
+                }
+                TransportValue::Binary(Some(b)) => {
+                    if b.len() > 4095 {
+                        return Err("binary limit".into());
+                    }
+                    args.push(Value::Blob(Some(b)));
+                    slots.push(format!("?{}", args.len()));
+                }
+            }
+        }
+        let returning = d
+            .columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "INSERT INTO main.\"{}\" ({}) VALUES ({}) RETURNING {returning}",
+            d.table,
+            names.join(","),
+            slots.join(",")
+        );
+        let fs = d
+            .result_formats
+            .iter()
+            .map(|f| {
+                if *f == TransportKind::Binary {
+                    Format::Blob
+                } else {
+                    Format::Text
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
+        control(&mut c, "BEGIN IMMEDIATE")?;
+        let result = (|| {
+            let mut rows = c.blob_query(&sql, &args, &fs, 1)?;
+            if rows.len() != 1 {
+                return Err("cardinality".into());
+            }
+            let mut row = rows.pop().ok_or("cardinality")?;
+            if row.len() != fs.len() {
+                return Err("result shape".into());
+            }
+            let mut total = 0usize;
+            for (v, f) in row.iter().zip(&fs) {
+                if let Some(b) = v {
+                    let n = match f {
+                        Format::Blob => b
+                            .len()
+                            .checked_mul(2)
+                            .and_then(|n| n.checked_add(2))
+                            .ok_or("result size")?,
+                        Format::Text => b.len(),
+                    };
+                    total = total.checked_add(n).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+            }
+            for (v, f) in row.iter_mut().zip(fs) {
+                if let (Some(b), Format::Blob) = (v, f) {
+                    *b = Binary::new(b).map_err(|_| "binary result")?.to_bind_bytes();
+                }
+            }
+            M::from_row(&row).map_err(|_| String::from("decode"))
+        })();
+        match result {
+            Ok(model) => {
+                control(&mut c, "COMMIT")?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = control(&mut c, "ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+}

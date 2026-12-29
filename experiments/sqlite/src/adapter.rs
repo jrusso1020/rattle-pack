@@ -247,15 +247,24 @@ impl MigrationSession for SqliteSession {
 }
 
 /// Explicit plain typed inserts; legacy Database dispatch stays unchanged.
-pub struct TypedSqlite<'a> {
-    database: &'a Sqlite,
+pub struct TypedSqlite {
+    database: Sqlite,
 }
 impl Sqlite {
-    pub fn typed(&self) -> TypedSqlite<'_> {
-        TypedSqlite { database: self }
+    pub fn typed(&self) -> TypedSqlite {
+        TypedSqlite {
+            database: Sqlite {
+                path: self.path.clone(),
+            },
+        }
     }
 }
-impl TypedSqlite<'_> {
+impl TypedSqlite {
+    pub fn open(path: impl Into<String>) -> Result<Self, String> {
+        Ok(Self {
+            database: Sqlite::open(path)?,
+        })
+    }
     pub fn insert<M: Model>(&self, change: Insert<M>) -> Result<M, String> {
         let statement = change.statement().map_err(|e| format!("{e:?}"))?;
         let d = statement
@@ -268,6 +277,7 @@ impl TypedSqlite<'_> {
             || d.kind != WriteKind::Insert
             || d.transport_assignments.is_empty()
             || d.transport_assignments.len() != d.assignments.len()
+            || d.columns.len() != d.result_formats.len()
         {
             return Err("unsupported typed insert structure".into());
         }

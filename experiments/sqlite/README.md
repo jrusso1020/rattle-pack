@@ -128,8 +128,9 @@ introduced here.
 
 ### Explicit model insert experiment
 
-`db.typed().insert(Model::insert()?.set(Model::payload()?, &binary)?)`
+`TypedSqlite::open(path)?.insert(Model::insert()?.set(Model::payload()?, &binary)?)`
 uses the ordinary model change builder through a separate SQLite-owned wrapper.
+`db.typed()` is a Cargo convenience for the same explicit wrapper.
 It accepts plain nonempty inserts in `public`, including omitted defaults and
 explicit NULL. Validated structural names and typed assignment values render
 SQLite INSERT RETURNING directly; PostgreSQL SQL is never parsed or rewritten.

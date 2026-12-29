@@ -1,0 +1,3 @@
+module(name="sqlite_typed_consumer")
+bazel_dep(name="rattle")
+bazel_dep(name="rattle_pack")

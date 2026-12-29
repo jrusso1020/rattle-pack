@@ -36,3 +36,16 @@ rattle_library(
         "@rattle//library/std",
     ],
 )
+
+# Opt-in typed INSERT; legacy pack_sqlite is unchanged.
+cc_library(name="sqlite_blob_c", srcs=["blob-driver/blob_shim.c"], textual_hdrs=["adapter/shim.c"], copts=["-std=c11","-Wall","-Wextra","-Werror","-pthread"], linkopts=["-pthread","-lsqlite3"], tags=["manual"])
+genrule(
+ name="typed_sources",
+ srcs=["typed/lib.rs","adapter/boundary.rt","blob-driver/blob_boundary.rt","blob-driver/blob_driver.rs"],
+ outs=["typed_generated/lib.rs","typed_generated/boundary.rt","typed_generated/blob_boundary.rt","typed_generated/blob_driver.rs"],
+ cmd="cp $(location typed/lib.rs) $(location typed_generated/lib.rs); " +
+     "cp $(location adapter/boundary.rt) $(location typed_generated/boundary.rt); " +
+     "cp $(location blob-driver/blob_boundary.rt) $(location typed_generated/blob_boundary.rt); " +
+     "cp $(location blob-driver/blob_driver.rs) $(location typed_generated/blob_driver.rs)",
+)
+rattle_library(name="pack_sqlite_typed",visibility=["//visibility:public"],root="typed_generated/lib.rs",srcs=[":typed_sources"],cc_deps=[":sqlite_blob_c"],crate_edition="2021",large=True,tags=["manual"],deps=["//crates/db:pack_db","@rattle//library/std"])

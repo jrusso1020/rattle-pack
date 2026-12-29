@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl","rattle_binary")
+rattle_binary(
+ name="consumer",crate_edition="2021",foreign_stack=524288,
+ axioms=["pack_sqlite_typed::boundary::"+n for n in ["ps_open","ps_close","ps_prepare","ps_bind","ps_step","ps_copy","ps_finalize","ps_shape"]]+["pack_sqlite_typed::blob_boundary::"+n for n in ["ps_bind_blob","ps_copy_blob"]],
+ deps=["@rattle_pack//crates/db:pack_db","@rattle_pack//native/sqlite:pack_sqlite_typed","@rattle//library/std"],
+ tags=["manual"],
+)

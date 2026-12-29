@@ -127,7 +127,10 @@ fn explicit_driver_blob_storage_and_reopen() {
                 .unwrap(),
             None => change.set_null(RejectedBlob::payload().unwrap()).unwrap(),
         };
-        let model = db.typed().insert(change).unwrap();
+        let model = pack_sqlite::TypedSqlite::open(path.to_str().unwrap())
+            .unwrap()
+            .insert(change)
+            .unwrap();
         assert_eq!(model.id, Id::new(id).unwrap());
         assert_eq!(model.payload, raw.map(|v| Binary::new(&v).unwrap()));
     }
