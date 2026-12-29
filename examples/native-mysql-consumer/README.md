@@ -7,7 +7,7 @@ No driver implementation is copied into the external application. This is an
 unverified package candidate, not a published/fully proved native adapter.
 
 `BAZEL=/absolute/pinned/bazel RATTLE=/absolute/upstream/rattle MYSQL_TEST_PORT=PORT
-python3 examples/native-mysql-consumer/check.py` exports committed source into a
+MYSQL_PROOF_PHASE=main python3 examples/native-mysql-consumer/check.py` exports committed source into a
 clean vendor directory, creates an external main module, analyzes first, then
 requires complete dependency theorem/typing and consumer conditional verdict.
 It audits exactly nine premises before separate-process create/verify. No
