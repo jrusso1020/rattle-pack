@@ -29,6 +29,7 @@ def check_headroom(group, root=CGROOT, info=None):
                 raise RuntimeError('insufficient effective ancestor headroom: '+str(parent/limit))
 
 def command(unit, report, repo, rattle, work):
+    if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
     if os.getuid() == 0: raise RuntimeError('compiler must run as nonroot runner user')
     return ['sudo','-n','systemd-run','--no-ask-password','--wait','--pipe','--unit='+unit,
             '--uid='+pwd.getpwuid(os.getuid()).pw_name,'--gid='+str(os.getgid()),
@@ -36,6 +37,7 @@ def command(unit, report, repo, rattle, work):
             '--property=MemoryMax=12G','--property=MemorySwapMax=16G',
             '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
+            '--setenv=MYSQL_PROOF_PHASE='+os.environ['MYSQL_PROOF_PHASE'],
             '--setenv=MYSQL_TEST_PORT='+os.environ['MYSQL_TEST_PORT'],
             '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''),
             '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),

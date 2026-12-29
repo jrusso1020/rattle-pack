@@ -730,6 +730,12 @@ impl<P: Model, J: Model, T: Model, A: AssociationKey, B: AssociationKey> Through
     where
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        links
+            .validate_transport(true)
+            .map_err(PreloadError::Build)?;
+        targets
+            .validate_transport(true)
+            .map_err(PreloadError::Build)?;
         let grouped = self.links.preload_many(parents, links, &mut execute)?;
         let mut junctions = Vec::new();
         let mut spans = Vec::with_capacity(grouped.len());

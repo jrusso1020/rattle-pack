@@ -120,6 +120,9 @@ struct Rule {
 pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
+    transport_fields: Vec<(Name, super::TransportValue)>,
+    binary_expression: bool,
+    transport_conditions: Vec<(Name, super::TransportValue)>,
     action: Action,
     protected_keys: Vec<Name>,
     rules: Vec<Rule>,
@@ -285,6 +288,9 @@ impl<'a, M: Model> Edit<'a, M> {
             return Err(BuildError::ProtectedColumn);
         }
         self.update.fields.retain(|(field, _)| *field != name);
+        self.update
+            .transport_fields
+            .retain(|(field, _)| *field != name);
         self.update.action.resets.retain(|field| *field != name);
         Ok(())
     }
@@ -319,12 +325,31 @@ pub use descriptor::{WriteDescriptor, WriteKind};
 /// A validated statement passed to a driver. No public raw SQL constructor.
 pub struct WriteStatement {
     descriptor: Option<WriteDescriptor>,
+    transport_inputs: Vec<super::TransportValue>,
+    binary_expression: bool,
+    result_formats: Vec<super::TransportKind>,
     sql: String,
     bindings: Vec<Binding>,
     rules: Vec<Rule>,
 }
 
 impl WriteStatement {
+    pub fn transport_inputs(&self) -> &[super::TransportValue] {
+        &self.transport_inputs
+    }
+    pub fn result_formats(&self) -> &[super::TransportKind] {
+        &self.result_formats
+    }
+    pub fn supports_dialect(&self, dialect: super::Dialect) -> bool {
+        dialect == super::Dialect::Postgres
+            || (!self.binary_expression
+                && !self
+                    .transport_inputs
+                    .iter()
+                    .any(|v| v.kind() == super::TransportKind::Binary)
+                && !self.result_formats.contains(&super::TransportKind::Binary))
+    }
+
     /// Plain validated structure, when all options fit that subset. No SQL dialect is implied.
     pub fn descriptor(&self) -> Option<&WriteDescriptor> {
         self.descriptor.as_ref()
@@ -470,7 +495,13 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
                 code,
             })?;
         }
-        self.fields.push((column.name, Some(value.to_bind_bytes())));
+        let transport = value.to_transport_value();
+        let legacy = transport
+            .clone()
+            .into_text(super::TextEncoding::PostgresBinaryHex)
+            .map_err(|_| BuildError::InvalidBinding)?;
+        self.fields.push((column.name, legacy));
+        self.transport_fields.push((column.name, transport));
         Ok(self)
     }
 
@@ -481,6 +512,11 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
             return Err(BuildError::NotNullable);
         }
         self.fields.push((column.name, None));
+        let value = match column.transport_kind {
+            super::TransportKind::Text => super::TransportValue::Text(None),
+            super::TransportKind::Binary => super::TransportValue::Binary(None),
+        };
+        self.transport_fields.push((column.name, value));
         Ok(self)
     }
 
@@ -496,6 +532,18 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         if self.fields.len() + conditions.len() > MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
+        let transport_inputs = self
+            .transport_fields
+            .into_iter()
+            .chain(self.transport_conditions)
+            .map(|(_, value)| value)
+            .collect();
+        let result_formats = self
+            .table
+            .columns
+            .iter()
+            .map(|name| M::field_transport_kind(name))
+            .collect();
         let mut bindings: Vec<Binding> = self.fields.into_iter().map(|(_, value)| value).collect();
         for (index, (name, value)) in conditions.into_iter().enumerate() {
             sql.push_str(if index == 0 { " WHERE " } else { " AND " });
@@ -505,6 +553,9 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         bindings.iter().try_for_each(check_binding)?;
         Ok(BulkStatement(WriteStatement {
             descriptor: None,
+            binary_expression: self.binary_expression,
+            transport_inputs,
+            result_formats,
             sql,
             bindings,
             rules: self.rules,
@@ -517,6 +568,9 @@ impl<M: Model> Insert<M> {
         Self {
             table,
             fields: Vec::new(),
+            transport_fields: Vec::new(),
+            binary_expression: false,
+            transport_conditions: Vec::new(),
             rules: Vec::new(),
             protected_keys: Vec::new(),
             action: New {
@@ -629,6 +683,9 @@ impl<M: Model> Update<M> {
         Self {
             table,
             fields: Vec::new(),
+            transport_fields: Vec::new(),
+            binary_expression: false,
+            transport_conditions: Vec::new(),
             rules: Vec::new(),
             protected_keys: Vec::new(),
             action: Existing {
@@ -671,9 +728,14 @@ impl<M: Model> Update<M> {
         if self.action.conditions.len() >= MAX_BINDINGS {
             return Err(BuildError::TooManyBindings);
         }
-        self.action
-            .conditions
-            .push((column.name, value.to_bind_bytes()));
+        let transport = value.to_transport_value();
+        let legacy = transport
+            .clone()
+            .into_text(super::TextEncoding::PostgresBinaryHex)
+            .map_err(|_| BuildError::InvalidBinding)?
+            .ok_or(BuildError::InvalidBinding)?;
+        self.action.conditions.push((column.name, legacy));
+        self.transport_conditions.push((column.name, transport));
         Ok(self)
     }
 
@@ -773,7 +835,12 @@ impl<M: Model> Update<M> {
             }
         }
         if clear {
+            self.binary_expression |= self
+                .transport_fields
+                .iter()
+                .any(|(_, value)| value.kind() == super::TransportKind::Binary);
             self.fields.clear();
+            self.transport_fields.clear();
         }
         let sql = format!("UPDATE {} SET {}", self.target(), assignments.join(", "));
         let conditions = std::mem::take(&mut self.action.conditions);
@@ -866,6 +933,9 @@ fn run<M: Model, S: WriteSession>(
     statement: Result<WriteStatement, BuildError>,
 ) -> Result<Option<M>, WriteError<S::Error>> {
     let statement = statement.map_err(WriteError::Build)?;
+    if !statement.supports_dialect(tx.dialect()) {
+        return Err(WriteError::Build(BuildError::UnsupportedDialect));
+    }
     let rows = tx
         .execute_write(&statement)
         .map_err(|error| classify::<S>(&statement.rules, error))?;

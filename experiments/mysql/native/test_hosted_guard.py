@@ -4,6 +4,11 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('hosted_guard',pathlib.Path(__file__).with_name('hosted_guard.py'))
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 class Guard(unittest.TestCase):
+    def setUp(self):
+        phase=patch.dict(h.os.environ,{'MYSQL_PROOF_PHASE':'main'})
+        phase.start()
+        self.addCleanup(phase.stop)
+
     def test_nonroot_hard_invocation(self):
         with patch.dict(h.os.environ,{'MYSQL_TEST_PORT':'3306'}),patch.object(h.os,'getuid',return_value=1000),patch.object(h.os,'getgid',return_value=1000),patch.object(h.pwd,'getpwuid') as user:
             user.return_value.pw_name='runner'

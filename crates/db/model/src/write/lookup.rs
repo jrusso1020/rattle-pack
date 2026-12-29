@@ -33,8 +33,11 @@ pub(crate) struct Lookup<M: Model> {
 
 // Reuse the bytes encoded by the write builder. No caller-supplied SQL or
 // independently constructed search conditions can widen a lookup.
-struct Key<'a>(&'a [u8]);
+struct Key<'a>(&'a [u8], super::super::TransportValue);
 impl BindValue for Key<'_> {
+    fn to_transport_value(&self) -> super::super::TransportValue {
+        self.1.clone()
+    }
     fn to_bind_bytes(&self) -> Vec<u8> {
         self.0.to_vec()
     }
@@ -53,9 +56,19 @@ impl<M: Model> Update<M> {
             Table::new(table.schema, table.name, table.columns)?,
             PageLimit::new(1).unwrap(),
         );
-        for (name, bytes) in &action.conditions {
+        for (index, (name, bytes)) in action.conditions.iter().enumerate() {
             if Some(*name) != action.lock && !action.guards.contains(name) {
-                query.eq(&Column::new(name)?, &Key(bytes))?;
+                query.eq(
+                    &Column::new(name)?,
+                    &Key(
+                        bytes,
+                        self.transport_conditions
+                            .get(index)
+                            .ok_or(BuildError::InvalidBinding)?
+                            .1
+                            .clone(),
+                    ),
+                )?;
             }
         }
         Ok(Some(query))
@@ -112,7 +125,19 @@ impl<M: Model> Lookup<M> {
             let bytes = assignment(column)?.ok_or(BuildError::NullKey)?;
             match key {
                 IndexKey::Column(_) => {
-                    query.eq(&Column::new(column)?, &Key(bytes))?;
+                    query.eq(
+                        &Column::new(column)?,
+                        &Key(
+                            bytes,
+                            insert
+                                .transport_fields
+                                .iter()
+                                .find(|(name, _)| *name == column)
+                                .ok_or(BuildError::InvalidBinding)?
+                                .1
+                                .clone(),
+                        ),
+                    )?;
                 }
                 IndexKey::Lower(_) => {
                     let text = super::conflict::key_text(column, bytes)?;
@@ -126,7 +151,8 @@ impl<M: Model> Lookup<M> {
             if is_null != matches!(predicate, IndexPredicate::IsNull(_)) {
                 return Err(BuildError::OutsidePredicate { column });
             }
-            let field = Column::<M, ()>::new(column)?;
+            let field =
+                Column::<M, ()>::mapped_kind(column, column, M::field_transport_kind(column))?;
             if is_null {
                 query.is_null(&field)?;
             } else {

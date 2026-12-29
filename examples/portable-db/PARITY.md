@@ -288,3 +288,41 @@ native proof results. Disk exhaustion prevented engine/build attempts. All three
 public Cargo engines and MySQL conditional native scalar proof remain required;
 SQLite Notes native acceptance does not cover this wall-clock fixture. Scalar
 proof resource fit remains unmeasured.
+
+### P8 integrated Binary provenance; no BLOB driver enabled
+
+Existing/custom BindValue implementations default to Text. Binary and Param::Binary
+retain raw bytes; PostgreSQL explicitly lowers to its unchanged legacy hex bytes.
+Prefix-like Text remains Text. Columns retain declared format for nullable values;
+model! generates result metadata. Hand-written Model implementations must declare
+Binary through field_transport_kind and has_binary_fields. Public unbounded
+Column constructors retain compatibility and use declared model metadata.
+
+Writes retain owned typed assignments/equalities through descriptors/statements.
+Predicates preserve provenance through composition, IN, cursors and cross-model
+subqueries/correlations. Joins check projections/conditions; preloads check their
+entire tree before parent I/O. SQLite/MySQL Binary inputs/results, including NULL
+and empty, reject before I/O. Supported-only join projections remain usable.
+Association keys remain sealed Id/Uuid. Builtin Binary is not a Copy cursor key;
+the generic cursor test uses an explicit Binary-marked prefix and final Id.
+
+Session::fetch now validates raw Param queries against its dialect. Query::fetch
+retains its PostgreSQL legacy callback convention; other callback backends must
+use fetch_with_dialect. Untyped byte APIs cannot recover already erased types.
+Direct generated-write adapter entry points also check capability. No raw BLOB
+operations, driver ABI, foreign premises or proof-policy changes are introduced.
+
+Actual isolated Cargo compatibility tests cover provenance, NULL/empty/prefix Text,
+PostgreSQL bytes, nested non-Binary outer queries, associations/joins/preloads and
+cursor rejection. These are not real-engine BLOB or native theorem results. The
+exact source manifest is audited; hash updates establish identity, not proof.
+All normal native/package/CI gates remain required before publication.
+
+Review corrections preserve compatibility and parameter accuracy: declaration
+metadata follows ReadField (Text by default, Binary explicitly, CustomField via
+BindValue), so decode-only field implementations need no new binding trait.
+Edit replacement/restoration and oversized static NULL clears keep typed inputs
+aligned with actual bindings; static Binary expressions retain a separate
+capability flag. Direct two-stage association loads validate both queries before
+link I/O. Internal path/preload preflight defaults conservatively allow only the
+legacy PostgreSQL path when an implementation has no explicit capability check.

@@ -204,7 +204,9 @@ pub trait Session: Sized {
     fn rollback(self) -> Result<(), Self::Error>;
 
     fn fetch<M: Model>(&mut self, query: Query<'_, M>) -> Result<Vec<M>, FetchError<Self::Error>> {
-        query.fetch(|sql, params, max| self.query(sql, params, max))
+        query.fetch_with_dialect(self.dialect(), |sql, params, max| {
+            self.query(sql, params, max)
+        })
     }
 }
 

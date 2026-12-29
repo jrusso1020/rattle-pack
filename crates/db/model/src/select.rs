@@ -85,6 +85,7 @@ impl<M: Model> ReadQuery for Select<M> {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         self.with_dialect(dialect);
+        self.validate_transport(true)?;
         if dialect == Dialect::Mysql {
             let columns = self
                 .table
@@ -294,6 +295,7 @@ pub struct Column<M: Model, T> {
     pub(super) field: &'static str,
     pub(super) name: &'static str,
     pub(super) nullable: bool,
+    pub(super) transport_kind: super::TransportKind,
     pub(super) validate: Option<Validator<T>>,
     pub(super) reader: Option<Reader<M, T>>,
     model: PhantomData<M>,
@@ -340,6 +342,13 @@ impl<M: Model, T> Column<M, T> {
 
     /// Associate an application field label with a database column.
     pub fn mapped(field: &'static str, name: &'static str) -> Result<Self, BuildError> {
+        Self::mapped_kind(field, name, M::field_transport_kind(name))
+    }
+    pub(super) fn mapped_kind(
+        field: &'static str,
+        name: &'static str,
+        kind: super::TransportKind,
+    ) -> Result<Self, BuildError> {
         if !verified::valid_identifier(name.as_bytes()) {
             return Err(BuildError::InvalidIdentifier);
         }
@@ -347,6 +356,7 @@ impl<M: Model, T> Column<M, T> {
             name,
             field,
             nullable: false,
+            transport_kind: kind,
             validate: None,
             reader: None,
             model: PhantomData,
@@ -357,7 +367,18 @@ impl<M: Model, T> Column<M, T> {
 
 /// Encode an application value as a separate text binding.
 pub trait BindValue {
+    fn transport_kind() -> super::TransportKind
+    where
+        Self: Sized,
+    {
+        super::TransportKind::Text
+    }
     fn to_bind_bytes(&self) -> Vec<u8>;
+    /// Additive provenance seam; existing implementations remain text by default.
+    /// Builders retain this owned value before explicit legacy lowering.
+    fn to_transport_value(&self) -> super::TransportValue {
+        super::TransportValue::Text(Some(self.to_bind_bytes()))
+    }
 }
 
 impl BindValue for Id {
@@ -547,6 +568,45 @@ fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
 }
 
 impl<M: Model> Select<M> {
+    /// Owned typed parameters in bind_values order, including LIMIT.
+    pub fn transport_values(&self) -> Vec<super::TransportValue> {
+        self.filters
+            .iter()
+            .flat_map(|p| p.transport_bindings.clone())
+            .chain(std::iter::once(
+                Param::Limit(self.limit).to_transport_value(),
+            ))
+            .collect()
+    }
+
+    pub(super) fn validate_transport(&self, include_result: bool) -> Result<(), BuildError> {
+        self.validate_transport_for(self.dialect, include_result)
+    }
+    pub(super) fn validate_transport_for(
+        &self,
+        dialect: Dialect,
+        include_result: bool,
+    ) -> Result<(), BuildError> {
+        if dialect != Dialect::Postgres
+            && ((include_result
+                && self
+                    .table
+                    .columns
+                    .iter()
+                    .any(|name| M::field_transport_kind(name) == super::TransportKind::Binary))
+                || self
+                    .orderings
+                    .iter()
+                    .any(|(name, _)| M::field_transport_kind(name) == super::TransportKind::Binary))
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        for filter in &self.filters {
+            filter.validate_transport(dialect)?;
+        }
+        Ok(())
+    }
+
     pub fn new(table: Table<M>, limit: PageLimit) -> Self {
         Self {
             table,
@@ -770,6 +830,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(false)?;
         let mut sql = b"SELECT COUNT(*)".to_vec();
         if page {
             sql.extend_from_slice(b" FROM (SELECT 1");
@@ -809,6 +870,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(false)?;
         if self.dialect == Dialect::Mysql {
             let mut sql = format!(
                 "SELECT 1 FROM `{}`.`{}`",
@@ -845,6 +907,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(true)?;
         let sql = self.sql();
         fetch_rows(&sql, self.bind_values(), self.max_rows(), execute)
     }
