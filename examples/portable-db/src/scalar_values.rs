@@ -1,6 +1,6 @@
 use pack_db::{
     model, BindValue, CastValue, CustomField, Database, Date, FieldCode, Id, Order, PageLimit,
-    Session, WriteSession,
+    Session, Time, WriteSession,
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScalarText(Vec<u8>);
@@ -27,7 +27,14 @@ fn text(bytes: &[u8]) -> ScalarText {
 fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
-model! { pub struct Scalar("portable_scalars") { pub id: Id, pub due: Option<Date>, pub flag: Option<bool>, pub note: Option<ScalarText>, pub label: ScalarText, #[lock_version] pub version: Id } }
+fn wall_clock(value: &Time) -> Result<(), FieldCode> {
+    if value.hour() < 24 {
+        Ok(())
+    } else {
+        Err(FieldCode::InvalidValue)
+    }
+}
+model! { pub struct Scalar("portable_scalars") { pub id: Id, pub due: Option<Date>, #[validate(wall_clock)] pub clock_time: Option<Time>, pub flag: Option<bool>, pub note: Option<ScalarText>, pub label: ScalarText, #[lock_version] pub version: Id } }
 fn rows<D: Database>(db: &D) -> Result<Vec<Scalar>, String>
 where
     D::Error: std::fmt::Debug,
@@ -64,6 +71,10 @@ where
 {
     let r = rows(db)?;
     assert_eq!(r.len(), 4);
+    assert_eq!(r[0].clock_time, Time::new(0, 0, 0, 1));
+    assert_eq!(r[1].clock_time, None);
+    assert_eq!(r[2].clock_time, Time::new(0, 0, 0, 0));
+    assert_eq!(r[3].clock_time, Time::new(23, 59, 59, 999999));
     assert_eq!(r[0].due, Date::new(2024, 2, 29));
     assert_eq!(r[1].due, None);
     assert_eq!(r[2].due, Date::new(1000, 1, 1));
@@ -108,6 +119,20 @@ where
         )
         .map_err(error)?
         .ok_or("missing default row")?;
+    assert_eq!(first.clock_time, Time::new(12, 34, 56, 123456));
+    assert!(Scalar::clock_time()
+        .map_err(error)?
+        .cast(b"24:00:00")
+        .is_err());
+    assert!(Scalar::insert()
+        .map_err(error)?
+        .set(
+            Scalar::clock_time().map_err(error)?,
+            &Time::new(24, 0, 0, 0).unwrap()
+        )
+        .is_err());
+    assert!(Time::parse(b"-01:00:00").is_none());
+    assert!(Time::parse(b"23:59:59.1234567").is_none());
     assert_eq!(first.due, Date::new(2000, 2, 29));
     assert!(Date::new(1900, 2, 29).is_none());
     assert!(Date::new(2024, 2, 30).is_none());
@@ -118,6 +143,8 @@ where
         Scalar::insert()
             .map_err(error)?
             .set(Scalar::id().map_err(error)?, &Id::new(2).unwrap())
+            .map_err(error)?
+            .set_null(Scalar::clock_time().map_err(error)?)
             .map_err(error)?
             .set_null(Scalar::due().map_err(error)?)
             .map_err(error)?
@@ -134,6 +161,11 @@ where
             Scalar::insert()
                 .map_err(error)?
                 .set(Scalar::id().map_err(error)?, &Id::new(3).unwrap())
+                .map_err(error)?
+                .set(
+                    Scalar::clock_time().map_err(error)?,
+                    &Time::new(0, 0, 0, 0).unwrap(),
+                )
                 .map_err(error)?
                 .set(Scalar::flag().map_err(error)?, &true)
                 .map_err(error)?
@@ -162,6 +194,11 @@ where
                 &Date::new(9999, 12, 31).unwrap(),
             )
             .map_err(error)?
+            .set(
+                Scalar::clock_time().map_err(error)?,
+                &Time::new(23, 59, 59, 999999).unwrap(),
+            )
+            .map_err(error)?
             .set(Scalar::flag().map_err(error)?, &false)
             .map_err(error)?
             .set(Scalar::note().map_err(error)?, &text("café".as_bytes()))
@@ -176,6 +213,11 @@ where
     let row = db
         .update(
             Scalar::update(Scalar::id().map_err(error)?, &Id::new(1).unwrap())
+                .map_err(error)?
+                .set(
+                    Scalar::clock_time().map_err(error)?,
+                    &Time::new(0, 0, 0, 1).unwrap(),
+                )
                 .map_err(error)?
                 .expect_version(Id::new(1).unwrap())
                 .map_err(error)?
@@ -197,6 +239,11 @@ where
         .update(
             Scalar::update(Scalar::id().map_err(error)?, &Id::new(1).unwrap())
                 .map_err(error)?
+                .set(
+                    Scalar::clock_time().map_err(error)?,
+                    &Time::new(1, 2, 3, 456789).unwrap(),
+                )
+                .map_err(error)?
                 .expect_version(Id::new(2).unwrap())
                 .map_err(error)?
                 .set(
@@ -207,6 +254,7 @@ where
         )
         .map_err(error)?
         .ok_or("missing date rollback row")?;
+    assert_eq!(changed.clock_time, Time::new(1, 2, 3, 456789));
     assert_eq!(changed.due, Date::new(1970, 1, 1));
     tx.rollback().map_err(error)?;
     verify(db)

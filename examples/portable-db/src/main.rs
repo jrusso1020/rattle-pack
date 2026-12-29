@@ -164,11 +164,13 @@ fn mysql_generated_checks(
     Ok(())
 }
 fn page_entry(backend: &str, address: &str) -> Result<(), String> {
-    const BOOTSTRAP: &str = "CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807);CREATE TABLE public.portable_scalars(id BIGINT PRIMARY KEY,due DATE DEFAULT '2000-02-29',flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1)";
+    macro_rules! bootstrap { ($clock:literal) => { concat!("CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807);CREATE TABLE public.portable_scalars(id BIGINT PRIMARY KEY,due DATE DEFAULT '2000-02-29',clock_time ", $clock, " DEFAULT '12:34:56.123456',flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1)") }; }
+    const BOOTSTRAP: &str = bootstrap!("TIME(6)");
+    const SQLITE_BOOTSTRAP: &str = bootstrap!("TEXT");
     match backend {
         "sqlite" => {
             let db = pack_sqlite::Sqlite::open(address).map_err(fail)?;
-            db.migrate(&[Migration::new(1, "parity", BOOTSTRAP), Migration::new(2, "generated", "CREATE TABLE public.portable_generated(id INTEGER PRIMARY KEY,payload BIGINT NOT NULL UNIQUE,stamp BIGINT NOT NULL DEFAULT 19);CREATE TABLE public.portable_invoices(id BIGINT PRIMARY KEY,amount TEXT NOT NULL DEFAULT '12.3400',rebate TEXT DEFAULT '1.2500')")])
+            db.migrate(&[Migration::new(1, "parity", SQLITE_BOOTSTRAP), Migration::new(2, "generated", "CREATE TABLE public.portable_generated(id INTEGER PRIMARY KEY,payload BIGINT NOT NULL UNIQUE,stamp BIGINT NOT NULL DEFAULT 19);CREATE TABLE public.portable_invoices(id BIGINT PRIMARY KEY,amount TEXT NOT NULL DEFAULT '12.3400',rebate TEXT DEFAULT '1.2500')")])
                 .map_err(fail)?;
             ticket_pages::check(&db)?;
             ticket_edits::check(&db)?;

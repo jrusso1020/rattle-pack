@@ -259,3 +259,32 @@ checks and Python SQLite TEXT/default/NULL/rollback/reopen checks. This is not a
 fresh Cargo engine or native proof result. All three public Cargo engine checks
 and MySQL conditional native proof remain required. The existing SQLite native
 Notes gate does not establish this Invoice Decimal fixture's coverage.
+
+### P7 candidate: wall-clock Time only; true binary deferred
+
+Binary is not currently portable raw BLOB support: Binary bindings encode the
+PostgreSQL `\x` hex representation and reads expect that representation. The
+shared byte bindings/assignment descriptor lose Binary versus Text provenance;
+SQLite binds text and Connector/C uses MYSQL_TYPE_STRING. Prefix sniffing would
+corrupt legitimate Text values. True BLOB support therefore needs explicit typed
+bind/result metadata plus backend BLOB operations or typed projections and a
+reviewed native contract. A hex TEXT fixture would not establish BLOB parity.
+
+This increment instead adds a nullable wall-clock Time to the existing scalar
+model. An application validator narrows the existing Time codec to midnight
+through 23:59:59.999999, rejecting the codec's otherwise-valid 24:00:00 before I/O.
+Negative durations and excess fractional digits are excluded. Constant default,
+explicit NULL, midnight/max, one-microsecond edit, rollback and reopen use identical
+typed application code. PostgreSQL/MySQL use TIME(6); the SQLite bootstrap explicitly declares TEXT
+with the same quoted constant default, as checked separately.
+There is no timezone, duration or general SQLite SQL time-arithmetic claim.
+
+The same isolated scalar native consumer and truthful three-engine receipt scope
+are reused. Core/ABI/manifests/nine premises/cache guards are unchanged. Local
+metadata-only typechecking of the actual scalar fixture against unchanged cached
+P4 sources passed, as did Python SQLite fixture DDL/text/default/NULL/microsecond/
+rollback/reopen checks and static lint/stub checks. These are not fresh Cargo or
+native proof results. Disk exhaustion prevented engine/build attempts. All three
+public Cargo engines and MySQL conditional native scalar proof remain required;
+SQLite Notes native acceptance does not cover this wall-clock fixture. Scalar
+proof resource fit remains unmeasured.
