@@ -11,8 +11,8 @@ assert '#[path' not in root
 assert 'pub use adapter::{Sqlite, SqliteSession};' in root
 for dependency in ['pack_db','pack_model']:assert 'use '+dependency+';' in root
 build=(consumer/'BUILD.bazel').read_text()
-expected=['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction']
+expected=['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction','ps_bind_blob','ps_copy_blob']
 assert re.findall(r'"(ps_\w+)"',build)==expected
 assert 'proved = False' not in build
 subprocess.run(['python3',str(package/'adapter/verify_inputs.py')],cwd=repo,check=True)
-print('PASS provisional source wiring and exact ten contracts; NO Bazel/proof verdict')
+print('PASS provisional source wiring and exact twelve contracts; NO Bazel/proof verdict')

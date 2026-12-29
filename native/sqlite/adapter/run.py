@@ -21,7 +21,7 @@ if settings.runtime_inputs_only:
  print('RUNTIME INPUTS ONLY: no theorem or verdict produced');print('OUTPUT',w);raise SystemExit(0)
 run(configured('theorem'))
 args=configured('verdict')+['--image',stem+'.image']
-for operation in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction']:args+=['--axiom',name+'::boundary::'+operation]
+for operation in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape','ps_script','ps_in_transaction','ps_bind_blob','ps_copy_blob']:args+=['--axiom',name+'::boundary::'+operation]
 run(args)
 subprocess.run([stem+'.verdict',str(w/'consumer.db')],check=True)
 print('PASS native shared Database/Session consumer; conditional verdict with named foreign contracts')

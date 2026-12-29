@@ -1,3 +1,6 @@
+extern crate pack_db;
+mod adapter {pub use pack_sqlite::Sqlite;}
+mod blob;
 use pack_db::{Database, Migration, Session};
 use pack_sqlite::Sqlite;
 fn main() -> u8 {
@@ -12,5 +15,7 @@ fn run() -> Option<()> {
         db.transaction(|tx| tx.query("INSERT INTO public.consumer VALUES(?1)", &[b"17".as_slice()], 0)).ok()?;
     } else if mode != "verify" { return None; }
     let rows = db.select("SELECT id FROM public.consumer", &[], 1).ok()?;
-    if rows == vec![vec![Some(b"17".to_vec())]] { Some(()) } else { None }
+    if rows != vec![vec![Some(b"17".to_vec())]] { return None; }
+    blob::check();
+    Some(())
 }

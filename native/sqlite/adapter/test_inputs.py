@@ -36,5 +36,14 @@ with tempfile.TemporaryDirectory(prefix="proof-input-negative-") as directory:
     else:
         raise AssertionError("new unreviewed source accepted")
     added.unlink()
+    blob=work/"native/sqlite/adapter/blob.rs"
+    old=blob.read_bytes();blob.write_bytes(old+b"\n")
+    try:
+        module.verify(work)
+    except RuntimeError as error:
+        assert "digest mismatch" in str(error)
+    else:
+        raise AssertionError("unreviewed BLOB fixture mutation accepted")
+    blob.write_bytes(old)
     module.verify(work)
 print("PASS exact manifest; unreviewed digest and scope mutations rejected")

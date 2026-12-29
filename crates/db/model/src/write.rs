@@ -340,6 +340,10 @@ impl WriteStatement {
     pub fn result_formats(&self) -> &[super::TransportKind] {
         &self.result_formats
     }
+    pub fn supports_transport(&self, dialect: super::Dialect, binary: bool) -> bool {
+        self.supports_dialect(dialect)
+            || (dialect == super::Dialect::Sqlite && binary && !self.binary_expression)
+    }
     pub fn supports_dialect(&self, dialect: super::Dialect) -> bool {
         dialect == super::Dialect::Postgres
             || (!self.binary_expression
@@ -933,7 +937,7 @@ fn run<M: Model, S: WriteSession>(
     statement: Result<WriteStatement, BuildError>,
 ) -> Result<Option<M>, WriteError<S::Error>> {
     let statement = statement.map_err(WriteError::Build)?;
-    if !statement.supports_dialect(tx.dialect()) {
+    if !statement.supports_transport(tx.dialect(), tx.supports_binary_transport()) {
         return Err(WriteError::Build(BuildError::UnsupportedDialect));
     }
     let rows = tx

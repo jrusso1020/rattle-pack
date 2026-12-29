@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 NATIVE = Path('native/sqlite/adapter')
-NAMES = ('adapter.rs', 'driver.rs', 'boundary.rt', 'main.rs', 'lifecycle.rs',
+NAMES = ('adapter.rs', 'driver.rs', 'boundary.rt', 'main.rs', 'lifecycle.rs', 'blob.rs',
          'shim.c', 'test.c', 'run.py')
 
 def verify(repo):

@@ -1,4 +1,4 @@
-//! Experimental Linux SQLite FFI and existing pack_db trait adapter.
+//! Experimental Linux/macOS SQLite FFI and existing pack_db trait adapter.
 //! No native Rattle proof support is claimed. Connections are neither Send nor
 //! Sync: their private raw pointer cannot be shared across Rust threads.
 use pack_db::*;
@@ -34,6 +34,14 @@ unsafe extern "C" {
         t: *mut *mut c_void,
         tail: *mut *const c_char,
     ) -> c_int;
+    fn sqlite3_bind_blob(
+        t: *mut c_void,
+        i: c_int,
+        v: *const c_void,
+        n: c_int,
+        d: Option<unsafe extern "C" fn(*mut c_void)>,
+    ) -> c_int;
+    fn sqlite3_column_blob(t: *mut c_void, i: c_int) -> *const u8;
     fn sqlite3_bind_text(
         t: *mut c_void,
         i: c_int,
@@ -67,6 +75,38 @@ impl Connection {
         params: &[Option<&[u8]>],
         max: usize,
     ) -> Result<RawRows, String> {
+        self.query_transport(sql, params, max, &[], &[])
+    }
+    pub fn typed_query(
+        &self,
+        sql: &str,
+        params: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        if params
+            .iter()
+            .any(|v| matches!(v,TransportValue::Binary(Some(raw)) if raw.len()>4095))
+        {
+            return Err("Binary input bound".into());
+        }
+        let bytes = params
+            .iter()
+            .map(|v| match v {
+                TransportValue::Text(v) | TransportValue::Binary(v) => v.as_deref(),
+            })
+            .collect::<Vec<_>>();
+        let kinds = params.iter().map(TransportValue::kind).collect::<Vec<_>>();
+        self.query_transport(sql, &bytes, max, &kinds, formats)
+    }
+    fn query_transport(
+        &self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+        max: usize,
+        kinds: &[TransportKind],
+        formats: &[TransportKind],
+    ) -> Result<RawRows, String> {
         // SAFETY: self owns a live connection; the prepared statement guard
         // finalizes before SQL/parameter borrows end. SQLITE_STATIC bindings
         // borrow caller bytes only for this synchronous call. Column bytes are
@@ -80,11 +120,10 @@ impl Connection {
             }
             let s = CString::new(sql).map_err(|_| "SQL contains NUL")?;
             let mut t = ptr::null_mut();
-            if params
-                .iter()
-                .flatten()
-                .any(|b| std::str::from_utf8(b).is_err())
-            {
+            if params.iter().enumerate().any(|(i, b)| {
+                kinds.get(i) != Some(&TransportKind::Binary)
+                    && b.is_some_and(|b| std::str::from_utf8(b).is_err())
+            }) {
                 return Err("invalid UTF-8 binding".into());
             }
             let mut tail = ptr::null();
@@ -126,10 +165,16 @@ impl Connection {
                 }
                 slots.push(index - 1);
             }
+            if !formats.is_empty() && formats.len() != sqlite3_column_count(t) as usize {
+                return Err("result format width".into());
+            }
             let result = (|| {
                 for (i, slot) in slots.iter().enumerate() {
                     let v = &params[*slot];
                     let rc = match v {
+                        Some(b) if kinds.get(*slot) == Some(&TransportKind::Binary) => {
+                            sqlite3_bind_blob(t, (i + 1) as _, b.as_ptr() as _, b.len() as _, None)
+                        }
                         Some(b) => {
                             sqlite3_bind_text(t, (i + 1) as _, b.as_ptr() as _, b.len() as _, None)
                         }
@@ -152,23 +197,48 @@ impl Connection {
                                 row.push(if sqlite3_column_type(t, i) == 5 {
                                     None
                                 } else {
-                                    let b = sqlite3_column_text(t, i);
+                                    let binary =
+                                        formats.get(i as usize) == Some(&TransportKind::Binary);
+                                    if binary && sqlite3_column_type(t, i) != 4 {
+                                        return Err("expected SQLite BLOB storage".into());
+                                    }
+                                    let b = if binary {
+                                        sqlite3_column_blob(t, i)
+                                    } else {
+                                        sqlite3_column_text(t, i)
+                                    };
                                     let length = sqlite3_column_bytes(t, i) as usize;
-                                    bytes =
-                                        bytes.checked_add(length).ok_or("result size overflow")?;
+                                    bytes = bytes
+                                        .checked_add(if binary {
+                                            if length > 4095 {
+                                                return Err("BLOB exceeds Binary bound".into());
+                                            }
+                                            length
+                                                .checked_mul(2)
+                                                .and_then(|n| n.checked_add(2))
+                                                .ok_or("result size overflow")?
+                                        } else {
+                                            length
+                                        })
+                                        .ok_or("result size overflow")?;
                                     if bytes > 1048576 {
                                         return Err("result byte cap".into());
                                     }
-                                    if b.is_null() {
+                                    if b.is_null() && (!binary || length != 0) {
                                         return Err("SQLite conversion allocation failed".into());
                                     }
-                                    Some(
-                                        std::slice::from_raw_parts(
-                                            b,
-                                            sqlite3_column_bytes(t, i) as usize,
-                                        )
-                                        .to_vec(),
-                                    )
+                                    let raw = if length == 0 {
+                                        Vec::new()
+                                    } else {
+                                        std::slice::from_raw_parts(b, length).to_vec()
+                                    };
+                                    Some(if binary {
+                                        Binary::new(&raw)
+                                            .map_err(|_| "BLOB exceeds Binary bound")?
+                                            .to_bind_bytes()
+                                    } else {
+                                        raw
+                                    })
                                 });
                             }
                             rows.push(row)
@@ -180,6 +250,21 @@ impl Connection {
             })();
             result
         }
+    }
+    fn guarded_typed_query(
+        &self,
+        sql: &str,
+        params: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        if unsafe { sqlite3_set_authorizer(self.0, Some(migration_authorizer), ptr::null_mut()) }
+            != 0
+        {
+            return Err("SQL authorizer unavailable".into());
+        }
+        let _authorization = MigrationAuthorization(self.0);
+        self.typed_query(sql, params, formats, max)
     }
     fn guarded_query(
         &self,
@@ -218,7 +303,7 @@ impl Connection {
         // Rejecting the result must also make the enclosing transaction abort.
         if matches!(&result, Err(error) if matches!(error.as_str(),
             "row cap" | "result byte cap" | "result size overflow" |
-            "SQLite conversion allocation failed"))
+            "SQLite conversion allocation failed" | "expected SQLite BLOB storage" | "BLOB exceeds Binary bound" | "result format width"))
         {
             poisoned.set(true);
         }

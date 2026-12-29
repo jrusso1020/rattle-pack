@@ -36,11 +36,53 @@ impl Sqlite {
         Ok(c)
     }
 }
+fn legacy_read_request(
+    legacy: &[&[u8]],
+    typed: &[TransportValue],
+    formats: &[TransportKind],
+) -> Result<bool, String> {
+    if !formats.is_empty() {
+        return Ok(false);
+    }
+    if typed.is_empty() {
+        return Ok(true);
+    }
+    if typed.len()!=legacy.len() || !typed.iter().zip(legacy).all(|(value,bytes)| matches!(value,TransportValue::Text(Some(raw)) if raw.as_slice()==*bytes)){return Err("invalid legacy read metadata".into());}
+    Ok(true)
+}
 impl Database for Sqlite {
     type Error = String;
     type Tx = SqliteSession;
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
+    }
+    fn all<Q: ReadQuery>(&self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
+    }
+    fn supports_binary_transport(&self) -> bool {
+        true
+    }
+    fn select_typed(
+        &self,
+        sql: &str,
+        legacy: &[&[u8]],
+        typed: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        if legacy_read_request(legacy, typed, formats)? {
+            return self.select(sql, legacy, max);
+        }
+        self.connect()?.query_typed(
+            sql,
+            &legacy.iter().map(|b| Some(*b)).collect::<Vec<_>>(),
+            typed,
+            formats,
+            max,
+            false,
+        )
     }
     fn select(&self, s: &str, p: &[&[u8]], m: usize) -> Result<RawRows, String> {
         self.connect()?
@@ -74,6 +116,36 @@ impl Session for SqliteSession {
     type Error = String;
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
+    }
+    fn all<Q: ReadQuery>(&mut self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
+    }
+    fn supports_binary_transport(&self) -> bool {
+        true
+    }
+    fn select_typed(
+        &mut self,
+        sql: &str,
+        legacy: &[&[u8]],
+        typed: &[TransportValue],
+        formats: &[TransportKind],
+        max: usize,
+    ) -> Result<RawRows, String> {
+        if legacy_read_request(legacy, typed, formats)? {
+            return self.select(sql, legacy, max);
+        }
+        self.run(|c| {
+            c.query_typed(
+                sql,
+                &legacy.iter().map(|b| Some(*b)).collect::<Vec<_>>(),
+                typed,
+                formats,
+                max,
+                true,
+            )
+        })
     }
     fn query(&mut self, s: &'static str, p: &[&[u8]], m: usize) -> Result<RawRows, String> {
         self.select(s, p, m)
@@ -110,15 +182,20 @@ impl Drop for SqliteSession {
 }
 impl WriteSession for SqliteSession {
     fn execute_write(&mut self, s: &WriteStatement) -> Result<RawRows, String> {
-        if !s.supports_dialect(crate::pack_db::Dialect::Sqlite) { return Err(String::from("unsupported Binary transport")); }
+        if !s.supports_transport(crate::pack_db::Dialect::Sqlite, true) {
+            return Err(String::from("unsupported Binary transport"));
+        }
         self.run(|connection| {
-            connection.query(
+            connection.query_typed(
                 s.sql(),
                 &s.bindings()
                     .iter()
                     .map(|v| v.as_deref())
                     .collect::<Vec<_>>(),
+                s.transport_inputs(),
+                s.result_formats(),
                 1,
+                false,
             )
         })
     }
