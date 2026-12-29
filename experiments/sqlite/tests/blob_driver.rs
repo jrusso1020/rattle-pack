@@ -99,7 +99,12 @@ fn explicit_driver_blob_storage_and_reopen() {
             &Text::parse(b"blocked", 8).unwrap(),
         )
         .unwrap();
-    assert!(db.insert(change).is_err());
+    assert!(matches!(
+        db.insert(change),
+        Err(pack_db::TransactionError::Operation(
+            pack_db::WriteError::Build(pack_db::BuildError::UnsupportedDialect)
+        ))
+    ));
     assert_eq!(c.query("SELECT id FROM blobs", &[], 3).unwrap().len(), 3);
     drop(c);
     std::fs::remove_file(path).unwrap();

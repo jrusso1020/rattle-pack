@@ -4,6 +4,40 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('hosted_proof',pathlib.Path(__file__).with_name('hosted_proof.py'))
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 class Guard(unittest.TestCase):
+    def test_private_driver_receipt_rejects_stale_or_incomplete(self):
+        source=['head','tree'];inputs={'source':'digest'}
+        good={'schema':1,'status':'passed','source':source,'inputs':inputs,'premises':h.DRIVER_PREMISES,'checks':{'theorem':True,'typing':True,'conditional_verdict':True,'runtime':True},'scope':h.DRIVER_SCOPE}
+        h.validate_driver_receipt(good,source,inputs)
+        for key,bad in [('source',['old','tree']),('inputs',{}),('premises',[]),('checks',{'runtime':True}),('status','diagnostic')]:
+            value=dict(good);value[key]=bad
+            with self.assertRaises(RuntimeError):h.validate_driver_receipt(value,source,inputs)
+
+    def test_private_driver_missing_receipt_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report=pathlib.Path(directory)
+            with patch.object(h,'driver_inputs',return_value={'source':'digest'}),patch.object(h,'source_revision',return_value=['head','tree']),patch.object(h.subprocess,'run') as run:
+                run.return_value.returncode=0
+                with self.assertRaises(FileNotFoundError):h.run_driver_acceptance(report)
+                self.assertIn('--full-proof',run.call_args.args[0])
+                self.assertEqual(run.call_args.kwargs['env']['SQLITE_BLOB_DRIVER_REPORT'],str(report/'blob-driver'))
+            (report/'blob-driver').mkdir()
+            with patch.object(h.subprocess,'run') as run:
+                with self.assertRaises(RuntimeError):h.run_driver_acceptance(report)
+                run.assert_not_called()
+
+    def test_standalone_driver_follows_old_success_only(self):
+        for package,old,driver,expected in [('',0,0,0),('',1,0,1),('',0,2,2),('1',0,2,0)]:
+            with tempfile.TemporaryDirectory() as directory:
+                report=pathlib.Path(directory);(report/'permit').touch()
+                with patch.dict(h.os.environ,{'SQLITE_PACKAGE_ACCEPTANCE':package}),patch.object(h.subprocess,'run') as run,patch.object(h,'run_driver_acceptance',return_value=driver) as extra:
+                    run.return_value.returncode=old
+                    with self.assertRaises(SystemExit) as exit:h.inside(report)
+                    self.assertEqual(exit.exception.code,expected)
+                    command=run.call_args.args[0]
+                    self.assertEqual(command[1],'scripts/native-sqlite-package' if package=='1' else 'native/sqlite/adapter/run.py')
+                    self.assertEqual(extra.call_count,int(package!='1' and old==0))
+                    self.assertEqual(json.loads((report/'compiler-result.json').read_text())['returncode'],expected)
+
     def test_fixed_package_policy(self):
         self.assertEqual(h.swap_allowance('1'),16*h.GIB)
         for mode in ('','0','999G'):

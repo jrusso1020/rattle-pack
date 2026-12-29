@@ -92,7 +92,7 @@ The experimental Notes generic storage implementation lives under
 default/native Notes model and concrete PostgreSQL handlers retain their original
 implementation; native flat staging excludes this Rust-only subdirectory.
 
-### Explicit driver BLOB experiment (P9a)
+### Explicit driver BLOB experiment
 
 `Connection::typed_query` accepts explicit `TransportValue` parameters and expected
 `TransportKind` result columns. Binary parameters use SQLite BLOB binding, not
@@ -112,7 +112,13 @@ Native driver-only validation lives outside the ordinary adapter staging peer
 directory. Its explicit local transport types and two extra foreign operations
 are experimental trusted C contracts; runtime diagnostics do not prove them or
 constitute a native adapter theorem. The old supported acceptance path and its
-actual premise inventory remain separate. All normal proof gates still apply.
+actual premise inventory remain separate. The private driver harness has passed
+its full theorem, typing, exact ten-used-premise conditional verdict and real
+SQLite execution. Those premises cover eight existing foreign operations and
+two BLOB operations; they trust C behavior and do not prove SQL semantics. The
+standalone hosted guard runs it after the original acceptance succeeds, within
+the same aggregate budget; package acceptance remains unchanged. The combined
+hosted path still requires normal CI validation.
 
 A future adapter-specific typed trait could offer concise explicit Binary calls,
 but changes the generic `D: Database` application contract. Integrating that
