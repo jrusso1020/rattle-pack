@@ -7,7 +7,7 @@ mod array;
 pub use array::{ArrayElement, PgArray};
 mod association;
 mod transport;
-pub use transport::{TextEncoding, TransportError, TransportValue};
+pub use transport::{TextEncoding, TransportError, TransportKind, TransportValue};
 mod binary;
 pub use binary::Binary;
 mod changeset;
@@ -343,6 +343,13 @@ pub enum FieldWrite {
 
 /// An application type that can check and decode its raw selected fields.
 pub trait Model: Sized {
+    fn has_binary_fields() -> bool {
+        false
+    }
+    /// Declared result-column representation; hand-written models must override for Binary.
+    fn field_transport_kind(_column: &str) -> TransportKind {
+        TransportKind::Text
+    }
     /// Explicit generated Id identity column, if declared by the model.
     fn generated_id() -> Option<&'static str> {
         None
@@ -513,6 +520,9 @@ impl<'a, M: Model> Query<'a, M> {
         self.limit.get()
     }
 
+    pub fn transport_values(&self) -> Vec<TransportValue> {
+        self.params.iter().map(|p| p.to_transport_value()).collect()
+    }
     pub fn bind_values(&self) -> Vec<Vec<u8>> {
         let mut values = Vec::with_capacity(self.params.len());
         for &param in self.params {
@@ -532,7 +542,31 @@ impl<'a, M: Model> Query<'a, M> {
     where
         F: FnOnce(&'static str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
-        fetch_rows(self.sql(), self.bind_values(), self.max_rows(), execute)
+        self.fetch_with_dialect(Dialect::Postgres, execute)
+    }
+    pub fn fetch_with_dialect<E, F>(
+        &self,
+        dialect: Dialect,
+        execute: F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnOnce(&'static str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        let values = self.transport_values();
+        if dialect != Dialect::Postgres
+            && (M::has_binary_fields() || values.iter().any(|v| v.kind() == TransportKind::Binary))
+        {
+            return Err(FetchError::Build(BuildError::UnsupportedDialect));
+        }
+        let values = values
+            .into_iter()
+            .map(|v| {
+                v.into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| FetchError::Build(BuildError::InvalidBinding))
+                    .and_then(|v| v.ok_or(FetchError::Build(BuildError::InvalidBinding)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        fetch_rows(self.sql(), values, self.max_rows(), execute)
     }
 }
 

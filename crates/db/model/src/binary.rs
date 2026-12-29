@@ -53,6 +53,9 @@ impl CastValue for Binary {
 }
 
 impl BindValue for Binary {
+    fn transport_kind() -> crate::TransportKind {
+        crate::TransportKind::Binary
+    }
     fn to_transport_value(&self) -> crate::TransportValue {
         crate::TransportValue::Binary(Some(self.0.clone()))
     }

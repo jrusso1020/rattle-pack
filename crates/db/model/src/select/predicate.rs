@@ -90,6 +90,8 @@ pub struct Predicate<M: Model> {
     expr: Expression,
     pub(super) terms: usize,
     pub(super) bindings: Vec<Vec<u8>>,
+    pub(super) transport_bindings: Vec<crate::TransportValue>,
+    pub(super) binary_columns: bool,
     model: PhantomData<M>,
 }
 
@@ -100,6 +102,8 @@ impl<M: Model> Clone for Predicate<M> {
             expr: self.expr.clone(),
             terms: self.terms,
             bindings: self.bindings.clone(),
+            transport_bindings: self.transport_bindings.clone(),
+            binary_columns: self.binary_columns,
             model: PhantomData,
         }
     }
@@ -114,6 +118,11 @@ impl<M: Model, T> Column<M, T> {
                 slots: bindings.len(),
             },
             terms: 1,
+            transport_bindings: bindings
+                .iter()
+                .map(|v| crate::TransportValue::Text(Some(v.clone())))
+                .collect(),
+            binary_columns: self.transport_kind == crate::TransportKind::Binary,
             bindings,
             model: PhantomData,
         }
@@ -181,6 +190,9 @@ impl<I: Entity, T: BindValue> Column<I, T> {
             },
             terms: 1,
             bindings: Vec::new(),
+            transport_bindings: Vec::new(),
+            binary_columns: self.transport_kind == crate::TransportKind::Binary
+                || outer.transport_kind == crate::TransportKind::Binary,
             model: PhantomData,
         }
         .into()
@@ -231,6 +243,12 @@ impl<I: Entity> Select<I> {
 }
 
 impl<M: Model, T: BindValue> Column<M, T> {
+    fn typed_test(&self, op: Operator, values: &[T]) -> Predicate<M> {
+        let mut predicate = self.test(op, values.iter().map(BindValue::to_bind_bytes).collect());
+        predicate.transport_bindings = values.iter().map(BindValue::to_transport_value).collect();
+        predicate
+    }
+
     /// Test membership in a one-column page. SQL NULL semantics apply.
     pub fn in_query<I: Model>(
         &self,
@@ -279,6 +297,24 @@ impl<M: Model, T: BindValue> Column<M, T> {
         }
         // The inner LIMIT uses a slot in the outer filter budget.
         page.check_filter_room(1, 1)?;
+        let mut nested_transport = page
+            .filters
+            .iter()
+            .flat_map(|p| p.transport_bindings.clone())
+            .collect::<Vec<_>>();
+        nested_transport.push(crate::Param::Limit(page.limit).to_transport_value());
+        let nested_binary = self.transport_kind == crate::TransportKind::Binary
+            || field.transport_kind == crate::TransportKind::Binary
+            || page.filters.iter().any(|p| {
+                p.binary_columns
+                    || p.transport_bindings
+                        .iter()
+                        .any(|v| v.kind() == crate::TransportKind::Binary)
+            })
+            || page
+                .orderings
+                .iter()
+                .any(|(name, _)| I::field_transport_kind(name) == crate::TransportKind::Binary);
         let bindings = page.bind_values();
         let terms = 1 + page
             .filters
@@ -298,6 +334,8 @@ impl<M: Model, T: BindValue> Column<M, T> {
                 filters: page.filters.into_iter().map(|filter| filter.expr).collect(),
             },
             terms,
+            transport_bindings: nested_transport,
+            binary_columns: nested_binary,
             bindings,
             model: PhantomData,
         })
@@ -319,20 +357,22 @@ impl<M: Model, T: BindValue> Column<M, T> {
             },
             terms: 1,
             bindings: vec![value.to_bind_bytes()],
+            transport_bindings: vec![value.to_transport_value()],
+            binary_columns: self.transport_kind == crate::TransportKind::Binary,
             model: PhantomData,
         }
     }
 
     pub fn eq(&self, value: &T) -> Predicate<M> {
-        self.test(Operator::Equal, vec![value.to_bind_bytes()])
+        self.typed_test(Operator::Equal, std::slice::from_ref(value))
     }
 
     pub fn gt(&self, value: &T) -> Predicate<M> {
-        self.test(Operator::Greater, vec![value.to_bind_bytes()])
+        self.typed_test(Operator::Greater, std::slice::from_ref(value))
     }
 
     pub fn lt(&self, value: &T) -> Predicate<M> {
-        self.test(Operator::Less, vec![value.to_bind_bytes()])
+        self.typed_test(Operator::Less, std::slice::from_ref(value))
     }
 
     pub fn is_in(&self, values: &[T]) -> Result<Predicate<M>, BuildError> {
@@ -342,10 +382,7 @@ impl<M: Model, T: BindValue> Column<M, T> {
         if !verified::fits_filter_slots(0, values.len()) {
             return Err(BuildError::TooManyBindings);
         }
-        Ok(self.test(
-            Operator::In,
-            values.iter().map(BindValue::to_bind_bytes).collect(),
-        ))
+        Ok(self.typed_test(Operator::In, values))
     }
 }
 
@@ -488,11 +525,47 @@ impl<M: Model, K: AssociationKey> Column<M, K> {
 }
 
 impl<M: Model> Predicate<M> {
+    pub fn transport_values(&self) -> &[crate::TransportValue] {
+        &self.transport_bindings
+    }
+    pub(super) fn validate_transport(&self, dialect: super::Dialect) -> Result<(), BuildError> {
+        if dialect != super::Dialect::Postgres
+            && (self.binary_columns
+                || self
+                    .transport_bindings
+                    .iter()
+                    .any(|v| v.kind() == crate::TransportKind::Binary))
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        let lowered: Result<Vec<_>, _> = self
+            .transport_bindings
+            .iter()
+            .cloned()
+            .map(|v| v.into_text(crate::TextEncoding::PostgresBinaryHex))
+            .collect();
+        let lowered = lowered.map_err(|_| BuildError::InvalidBinding)?;
+        if lowered.len() != self.bindings.len()
+            || lowered
+                .iter()
+                .zip(&self.bindings)
+                .any(|(v, old)| v.as_ref() != Some(old))
+        {
+            return Err(BuildError::InvalidBinding);
+        }
+        Ok(())
+    }
+
     pub(crate) fn any_tuple<const N: usize>(parts: [((&'static str, bool), Vec<u8>); N]) -> Self {
-        let (columns, bindings) = parts.into_iter().unzip();
+        let (columns, bindings): (Vec<_>, Vec<Vec<u8>>) = parts.into_iter().unzip();
         Self {
             expr: Expression::Tuples(columns),
             terms: 1,
+            transport_bindings: bindings
+                .iter()
+                .map(|v| crate::TransportValue::Text(Some(v.clone())))
+                .collect(),
+            binary_columns: false,
             bindings,
             model: PhantomData,
         }
@@ -533,6 +606,16 @@ impl<M: Model> Predicate<M> {
         {
             return Err(BuildError::UnknownColumn);
         }
+        let nested_transport = condition
+            .as_ref()
+            .map(|p| p.transport_bindings.clone())
+            .unwrap_or_default();
+        let nested_binary = condition.as_ref().is_some_and(|p| {
+            p.binary_columns
+                || p.transport_bindings
+                    .iter()
+                    .any(|v| v.kind() == crate::TransportKind::Binary)
+        });
         let (filters, terms, bindings) = match condition {
             Some(filter) => {
                 filter.check_columns(target.columns)?;
@@ -551,6 +634,8 @@ impl<M: Model> Predicate<M> {
                 filters,
             },
             terms,
+            transport_bindings: nested_transport,
+            binary_columns: nested_binary,
             bindings,
             model: PhantomData,
         })
@@ -561,6 +646,8 @@ impl<M: Model> Predicate<M> {
             expr: Expression::False,
             terms: 1,
             bindings: vec![],
+            transport_bindings: vec![],
+            binary_columns: false,
             model: PhantomData,
         }
     }
@@ -599,6 +686,8 @@ impl<M: Model> Predicate<M> {
         self.expr = join(Box::new((self.expr, other.expr)));
         self.terms += other.terms;
         self.bindings.extend(other.bindings);
+        self.transport_bindings.extend(other.transport_bindings);
+        self.binary_columns |= other.binary_columns;
         Ok(self)
     }
 

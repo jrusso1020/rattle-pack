@@ -238,6 +238,7 @@ impl<M: Model, A: Attach<M> + Nonempty> Preload<M, A> {
 // A path loads one slot per borrowed record, preserving input order.
 // Only after every branch succeeds do we move the records into the output.
 pub trait Attach<M: Model>: Sized {
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError>;
     type Output;
     type Slot;
     fn width() -> usize {
@@ -281,6 +282,9 @@ pub trait Attach<M: Model>: Sized {
 impl<M: Model> Attach<M> for () {
     type Output = M;
     type Slot = ();
+    fn validate_transport(&self, _: Dialect) -> Result<(), BuildError> {
+        Ok(())
+    }
 
     // Leaf records need neither a new output vector nor a traversal.
     fn attach<E, F>(
@@ -316,6 +320,10 @@ impl<M: Model> Attach<M> for () {
 impl<M: Model, A: Attach<M>, B: Attach<M>> Attach<M> for Siblings<A, B> {
     type Output = WithRelations<M, Self::Slot>;
     type Slot = (A::Slot, B::Slot);
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.0.validate_transport(dialect)?;
+        self.1.validate_transport(dialect)
+    }
     fn width() -> usize {
         A::width() + 1
     }
@@ -383,6 +391,9 @@ pub trait Forward<M: Model>: Attach<M> {
 impl<M: Model, A: Forward<M>> Attach<M> for Inverse<A> {
     type Output = A::Group;
     type Slot = A::Slot;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.0.validate_transport(dialect)
+    }
 
     fn finish(record: M, slot: Self::Slot) -> Self::Output {
         // Only the bare record is shared. It cannot retain the group.
@@ -460,6 +471,7 @@ macro_rules! collection_path {
         {
             type Output = WithChildren<M, N::Output>;
             type Slot = Vec<N::Output>;
+            fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> { self.1.validate_transport(dialect) }
             fn finish(record: M, children: Self::Slot) -> Self::Output {
                 WithChildren { record, children }
             }
@@ -510,6 +522,9 @@ impl<M: Model, C: Model, K: ForeignKey, N: Attach<C>> Attach<M>
 {
     type Output = WithChild<M, N::Output>;
     type Slot = Option<N::Output>;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.1.validate_transport(dialect)
+    }
     fn finish(record: M, child: Self::Slot) -> Self::Output {
         WithChild { record, child }
     }
@@ -572,6 +587,9 @@ where
 {
     type Output = WithParent<M, K::Output>;
     type Slot = K::Output;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.1.validate_transport(dialect)
+    }
     fn finish(record: M, parent: Self::Slot) -> Self::Output {
         WithParent { record, parent }
     }
@@ -613,6 +631,9 @@ where
 {
     type Output = WithParent<M, <K::Last as Resolve<N::Output>>::Output>;
     type Slot = <K::Last as Resolve<N::Output>>::Output;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.1.validate_transport(dialect)
+    }
     fn finish(record: M, parent: Self::Slot) -> Self::Output {
         WithParent { record, parent }
     }
@@ -651,6 +672,12 @@ where
     }
 }
 
+impl<M: Model, N: Attach<M>> Preload<M, N> {
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        self.query.validate_transport_for(dialect, true)?;
+        self.path.validate_transport(dialect)
+    }
+}
 impl<M: Model, N: Attach<M>> OptionalQuery for Preload<M, N> {
     fn run_optional<E, F>(
         self,
@@ -660,6 +687,7 @@ impl<M: Model, N: Attach<M>> OptionalQuery for Preload<M, N> {
     where
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(dialect)?;
         let Some(record) = self.query.run_optional(dialect, &mut execute)? else {
             return Ok(None);
         };
@@ -678,6 +706,7 @@ impl<M: Model, N: Attach<M>> ReadQuery for Preload<M, N> {
     where
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(dialect)?;
         let records = self.query.run(dialect, &mut execute)?;
         self.path.attach(records, 1, dialect, &mut execute)
     }

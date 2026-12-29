@@ -838,9 +838,9 @@ pub use pack_model::{
     RangeInterval, Ranking, RawRow, RawRows, ReadQuery, RecordKey, Recursive, ReplaceError,
     ReplaceResult, ReturningResult, ReturningSession, Row, RowError, Select, SetPair, Siblings,
     SingleQuery, Subquery, Table, Text, TextEncoding, Through, Time, Timestamp, TransportError,
-    TransportValue, Update, Uuid, Window, WindowQuery, WithChild, WithChildren, WithParent,
-    WithRelations, WriteDescriptor, WriteError, WriteKind, WriteOutcome, WriteResult, WriteSession,
-    WriteStatement,
+    TransportKind, TransportValue, Update, Uuid, Window, WindowQuery, WithChild, WithChildren,
+    WithParent, WithRelations, WriteDescriptor, WriteError, WriteKind, WriteOutcome, WriteResult,
+    WriteSession, WriteStatement,
 };
 pub use postgres::{
     ConcurrentIndexError, ExplainError, Isolation, PlanKind, Postgres, PostgresSchema, QueryPlan,

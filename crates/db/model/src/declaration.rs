@@ -180,6 +180,12 @@ macro_rules! declare_model {
         }
 
         impl $crate::Model for $record {
+            fn has_binary_fields() -> bool { false $( || $crate::model!(@transport $kind $(<$inner>)?) == $crate::TransportKind::Binary )+ }
+            fn field_transport_kind(column: &str) -> $crate::TransportKind {
+                $( if column == $crate::model!(@name $field $(, $source)?) { return $crate::model!(@transport $kind $(<$inner>)?); } )+
+                $crate::TransportKind::Text
+            }
+
             fn generated_id() -> Option<&'static str> {
                 $( if $crate::model!(@is_id $kind) && $crate::model!(@name $field $(, $source)?) == "id" && $crate::model!(@policy $kind Writable; $(#[$option $(($rule))?])*) == $crate::FieldWrite::Generated { return Some("id"); } )+
                 None
@@ -236,6 +242,8 @@ macro_rules! declare_model {
         }
     };
     // Emit one reader per declaration. A second lock would define the same method twice.
+    (@transport Option<$inner:ty>) => { <$inner as $crate::BindValue>::transport_kind() };
+    (@transport $ty:ty) => { <$ty as $crate::BindValue>::transport_kind() };
     (@is_id Id) => { true };
     (@is_id $other:ident) => { false };
     (@lock $field:ident;) => {};

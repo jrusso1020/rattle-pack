@@ -153,6 +153,7 @@ impl Drop for MysqlSession {
 }
 impl WriteSession for MysqlSession {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
+        if !statement.supports_dialect(pack_db::Dialect::Mysql) { self.poisoned = true; return Err(Error::Unsupported); }
         self.check()?;
         let generated_id=statement.descriptor().is_some_and(|d| d.kind==WriteKind::Insert && d.generated_id && !d.assignments.iter().any(|(name,_)| *name=="id"));
         let Some(plan) = statement.descriptor().and_then(crate::plan::render) else {

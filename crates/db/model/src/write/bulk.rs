@@ -58,6 +58,7 @@ impl<M: Model> Insert<M> {
                     .position(|(key, _)| key == name)
                     .ok_or(BuildError::InconsistentBatch { row: index + 1 })?;
                 row.fields.swap(slot, at);
+                row.transport_fields.swap(slot, at);
             }
             row.check_conflict_values()?;
         }
@@ -78,6 +79,13 @@ impl<M: Model> Insert<M> {
         while let Some(mut first) = rows.next() {
             let mut sql = prefix.clone();
             let mut bindings = Vec::new();
+            let mut transport_inputs = Vec::new();
+            let result_formats = first
+                .table
+                .columns
+                .iter()
+                .map(|name| M::field_transport_kind(name))
+                .collect();
             let rules = std::mem::take(&mut first.rules);
             for row in std::iter::once(first).chain(rows.by_ref().take(per_statement - 1)) {
                 if row.action.source.is_some() {
@@ -86,6 +94,12 @@ impl<M: Model> Insert<M> {
                 if !bindings.is_empty() {
                     sql.push_str(", ");
                 }
+                transport_inputs.extend(
+                    row.transport_fields
+                        .iter()
+                        .chain(row.transport_conditions.iter())
+                        .map(|(_, value)| value.clone()),
+                );
                 sql.push('(');
                 for (index, (_, value)) in row.fields.into_iter().enumerate() {
                     super::check_binding(&value)?;
@@ -100,6 +114,8 @@ impl<M: Model> Insert<M> {
             sql.push_str(&conflict);
             statements.push(BulkStatement(WriteStatement {
                 descriptor: None,
+                transport_inputs,
+                result_formats,
                 sql,
                 bindings,
                 rules,
@@ -151,6 +167,9 @@ pub(crate) fn run_batch<S: BulkSession>(
 }
 
 fn run<S: BulkSession>(tx: &mut S, statement: BulkStatement) -> Result<u64, WriteError<S::Error>> {
+    if !statement.0.supports_dialect(tx.dialect()) {
+        return Err(WriteError::Build(BuildError::UnsupportedDialect));
+    }
     tx.execute_bulk(&statement)
         .map_err(|error| classify::<S>(&statement.0.rules, error))
 }

@@ -15,6 +15,9 @@ pub struct WriteDescriptor {
     pub schema: &'static str,
     pub table: &'static str,
     pub columns: &'static [&'static str],
+    pub transport_assignments: Vec<(&'static str, crate::TransportValue)>,
+    pub transport_equalities: Vec<(&'static str, crate::TransportValue)>,
+    pub result_formats: Vec<crate::TransportKind>,
     pub assignments: Vec<(&'static str, Option<Vec<u8>>)>,
     /// Validated compare-and-increment column for a guarded update.
     pub increment: Option<&'static str>,
@@ -33,6 +36,14 @@ fn base<M: Model, A: WriteAction>(
         table: w.table.name,
         columns: w.table.columns,
         assignments: w.fields.clone(),
+        transport_assignments: w.transport_fields.clone(),
+        transport_equalities: w.transport_conditions.clone(),
+        result_formats: w
+            .table
+            .columns
+            .iter()
+            .map(|name| M::field_transport_kind(name))
+            .collect(),
         increment: None,
         equalities,
     }

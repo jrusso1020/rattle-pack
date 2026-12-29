@@ -1,6 +1,11 @@
 //! Explicit value provenance before legacy byte-only query/write lowering.
 //! Current builders/drivers do not yet carry this through bindings or result rows.
 use crate::{Binary, BindValue, FieldCode};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportKind {
+    Text,
+    Binary,
+}
 /// Owned parameter/result substrate. NULL retains its intended representation;
 /// Some(empty) remains a present value. No byte prefix determines the variant.
 #[derive(Clone, PartialEq, Eq)]
@@ -31,6 +36,12 @@ impl std::fmt::Debug for TransportValue {
     }
 }
 impl TransportValue {
+    pub fn kind(&self) -> TransportKind {
+        match self {
+            Self::Text(_) => TransportKind::Text,
+            Self::Binary(_) => TransportKind::Binary,
+        }
+    }
     /// Fail closed on binary, including binary NULL, unless the caller explicitly
     /// selects the existing PostgreSQL hex text convention. No driver is enabled.
     pub fn into_text(self, encoding: TextEncoding) -> Result<Option<Vec<u8>>, TransportError> {

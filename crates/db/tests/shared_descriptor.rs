@@ -203,3 +203,128 @@ fn binary_transport_is_explicit_and_legacy_text_is_unchanged() {
         Ok(None)
     );
 }
+
+use pack_db::Binary;
+model! { pub struct Blob("blobs") { pub id:Id, pub payload:Option<Binary>(8) } }
+
+#[test]
+fn binary_builder_and_nested_predicates_reject_before_io() -> Result<(), BuildError> {
+    use pack_db::{
+        BindValue, Param, Query, RawRows, Session, TransportKind, TransportValue, WriteError,
+        WriteSession, WriteStatement,
+    };
+    struct Fake {
+        dialect: Dialect,
+        calls: usize,
+    }
+    impl Session for Fake {
+        type Error = ();
+        fn dialect(&self) -> Dialect {
+            self.dialect
+        }
+        fn query(&mut self, _: &'static str, _: &[&[u8]], _: usize) -> Result<RawRows, ()> {
+            self.calls += 1;
+            Ok(vec![])
+        }
+        fn select(&mut self, _: &str, _: &[&[u8]], _: usize) -> Result<RawRows, ()> {
+            self.calls += 1;
+            Ok(vec![])
+        }
+        fn commit(self) -> Result<(), ()> {
+            Ok(())
+        }
+        fn rollback(self) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+    impl WriteSession for Fake {
+        fn execute_write(&mut self, _: &WriteStatement) -> Result<RawRows, ()> {
+            self.calls += 1;
+            Ok(vec![])
+        }
+    }
+    let id = Id::new(1).unwrap();
+    for raw in [vec![], vec![0, 255]] {
+        let value = Binary::new(&raw).unwrap();
+        let statement = Blob::insert()?
+            .set(Blob::id()?, &id)?
+            .set(Blob::payload()?, &value)?
+            .statement()?;
+        let descriptor = statement.descriptor().unwrap();
+        assert_eq!(
+            descriptor.transport_assignments[1].1,
+            TransportValue::Binary(Some(raw.clone()))
+        );
+        assert!(descriptor.result_formats.contains(&TransportKind::Binary));
+        assert_eq!(statement.bindings()[1], Some(value.to_bind_bytes()));
+        for dialect in [Dialect::Sqlite, Dialect::Mysql] {
+            let mut tx = Fake { dialect, calls: 0 };
+            assert!(matches!(
+                tx.insert(
+                    Blob::insert()?
+                        .set(Blob::id()?, &id)?
+                        .set(Blob::payload()?, &value)?
+                ),
+                Err(WriteError::Build(BuildError::UnsupportedDialect))
+            ));
+            assert!(matches!(
+                tx.insert(
+                    Blob::insert()?
+                        .set(Blob::id()?, &id)?
+                        .set_null(Blob::payload()?)?
+                ),
+                Err(WriteError::Build(BuildError::UnsupportedDialect))
+            ));
+            let mut inner = Blob::select(PageLimit::new(1).unwrap())?;
+            inner.filter(
+                Blob::payload()?
+                    .eq(&value)
+                    .and(Blob::payload()?.is_null().negate())?,
+            )?;
+            let mut outer = Item::select(PageLimit::new(1).unwrap())?;
+            outer.filter(Item::id()?.in_query(inner, Blob::id()?)?)?;
+            assert!(matches!(
+                tx.all(outer),
+                Err(FetchError::Build(BuildError::UnsupportedDialect))
+            ));
+            let params = [Param::Binary(&value)];
+            assert!(matches!(
+                tx.fetch(Query::<Item>::one(
+                    "SELECT id,value FROM items WHERE value=$1",
+                    &params
+                )),
+                Err(FetchError::Build(BuildError::UnsupportedDialect))
+            ));
+            assert_eq!(tx.calls, 0);
+            let text = [Param::Text(br"\x00ff")];
+            assert!(tx
+                .fetch(Query::<Item>::one(
+                    "SELECT id,value FROM items WHERE value=$1",
+                    &text
+                ))
+                .is_ok());
+            assert_eq!(tx.calls, 1);
+        }
+        let mut tx = Fake {
+            dialect: Dialect::Postgres,
+            calls: 0,
+        };
+        assert!(tx
+            .insert(
+                Blob::insert()?
+                    .set(Blob::id()?, &id)?
+                    .set(Blob::payload()?, &value)?
+            )
+            .is_ok());
+        assert_eq!(tx.calls, 1);
+    }
+    let null = Blob::insert()?
+        .set(Blob::id()?, &id)?
+        .set_null(Blob::payload()?)?
+        .statement()?;
+    assert_eq!(
+        null.descriptor().unwrap().transport_assignments[1].1,
+        TransportValue::Binary(None)
+    );
+    Ok(())
+}

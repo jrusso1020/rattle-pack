@@ -85,6 +85,7 @@ impl<M: Model> ReadQuery for Select<M> {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         self.with_dialect(dialect);
+        self.validate_transport(true)?;
         if dialect == Dialect::Mysql {
             let columns = self
                 .table
@@ -294,6 +295,7 @@ pub struct Column<M: Model, T> {
     pub(super) field: &'static str,
     pub(super) name: &'static str,
     pub(super) nullable: bool,
+    pub(super) transport_kind: crate::TransportKind,
     pub(super) validate: Option<Validator<T>>,
     pub(super) reader: Option<Reader<M, T>>,
     model: PhantomData<M>,
@@ -340,6 +342,13 @@ impl<M: Model, T> Column<M, T> {
 
     /// Associate an application field label with a database column.
     pub fn mapped(field: &'static str, name: &'static str) -> Result<Self, BuildError> {
+        Self::mapped_kind(field, name, M::field_transport_kind(name))
+    }
+    pub(super) fn mapped_kind(
+        field: &'static str,
+        name: &'static str,
+        kind: crate::TransportKind,
+    ) -> Result<Self, BuildError> {
         if !verified::valid_identifier(name.as_bytes()) {
             return Err(BuildError::InvalidIdentifier);
         }
@@ -347,6 +356,7 @@ impl<M: Model, T> Column<M, T> {
             name,
             field,
             nullable: false,
+            transport_kind: kind,
             validate: None,
             reader: None,
             model: PhantomData,
@@ -357,6 +367,12 @@ impl<M: Model, T> Column<M, T> {
 
 /// Encode an application value as a separate text binding.
 pub trait BindValue {
+    fn transport_kind() -> crate::TransportKind
+    where
+        Self: Sized,
+    {
+        crate::TransportKind::Text
+    }
     fn to_bind_bytes(&self) -> Vec<u8>;
     /// Additive provenance seam; existing implementations remain text by default.
     /// Query/write builders still use the legacy byte method until integrated.
@@ -552,6 +568,34 @@ fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
 }
 
 impl<M: Model> Select<M> {
+    pub(super) fn validate_transport(&self, include_result: bool) -> Result<(), BuildError> {
+        self.validate_transport_for(self.dialect, include_result)
+    }
+    pub(super) fn validate_transport_for(
+        &self,
+        dialect: Dialect,
+        include_result: bool,
+    ) -> Result<(), BuildError> {
+        if dialect != Dialect::Postgres
+            && ((include_result
+                && self
+                    .table
+                    .columns
+                    .iter()
+                    .any(|name| M::field_transport_kind(name) == crate::TransportKind::Binary))
+                || self
+                    .orderings
+                    .iter()
+                    .any(|(name, _)| M::field_transport_kind(name) == crate::TransportKind::Binary))
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        for filter in &self.filters {
+            filter.validate_transport(dialect)?;
+        }
+        Ok(())
+    }
+
     pub fn new(table: Table<M>, limit: PageLimit) -> Self {
         Self {
             table,
@@ -775,6 +819,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(false)?;
         let mut sql = b"SELECT COUNT(*)".to_vec();
         if page {
             sql.extend_from_slice(b" FROM (SELECT 1");
@@ -814,6 +859,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(false)?;
         if self.dialect == Dialect::Mysql {
             let mut sql = format!(
                 "SELECT 1 FROM `{}`.`{}`",
@@ -850,6 +896,7 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        self.validate_transport(true)?;
         let sql = self.sql();
         fetch_rows(&sql, self.bind_values(), self.max_rows(), execute)
     }

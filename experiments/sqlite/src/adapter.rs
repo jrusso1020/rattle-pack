@@ -110,6 +110,7 @@ impl Drop for SqliteSession {
 }
 impl WriteSession for SqliteSession {
     fn execute_write(&mut self, s: &WriteStatement) -> Result<RawRows, String> {
+        if !s.supports_dialect(pack_db::Dialect::Sqlite) { return Err(String::from("unsupported Binary transport")); }
         self.run(|connection| {
             connection.query(
                 s.sql(),
