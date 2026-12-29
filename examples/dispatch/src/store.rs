@@ -2,9 +2,9 @@
 use crate::input::{Filters, Move, NewTicket, TicketFilter};
 use pack_db::postgres::{Error, PgTransaction};
 use pack_db::{
-    associations, db_enum, model, BuildError, ConstraintKind, Database, FieldError, Id,
-    LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Text, Timestamp,
-    TransactionError, Uuid, WithChildren, WriteError, WriteOutcome, WriteSession,
+    associations, db_enum, model, BuildError, ConstraintKind, Database, FieldError, Id, Inner,
+    Join, JoinPath, LikePattern, Order, PageLimit, PlanError, Postgres, Predicate, Select, Text,
+    Timestamp, TransactionError, Uuid, WithChildren, WriteError, WriteOutcome, WriteSession,
 };
 
 model! {
@@ -389,16 +389,23 @@ pub struct EventDetails {
     pub project: Project,
 }
 
+type EventQuery = JoinPath<Join<Activity, Ticket, Inner>, Project, Inner>;
+
+fn event_query(project: Id, id: Id, version: Id) -> ResultOf<EventQuery> {
+    let events = Activity::identity()?.select((id, version))?;
+    let mut tickets = events.inner_join(Activity::parent()?)?;
+    tickets.on(Ticket::project()?.eq(&project))?;
+    let query = tickets.inner_join(Ticket::owner()?)?;
+    Ok(query)
+}
+
 fn event_row(
     repo: &Postgres<'_>,
     project: Id,
     id: Id,
     version: Id,
 ) -> ResultOf<((Activity, Ticket), Project)> {
-    let events = Activity::identity()?.select((id, version))?;
-    let mut tickets = events.inner_join(Activity::parent()?)?;
-    tickets.on(Ticket::project()?.eq(&project))?;
-    let query = tickets.inner_join(Ticket::owner()?)?;
+    let query = event_query(project, id, version)?;
     repo.optional(query)
         .map_err(|_| Problem::Storage)?
         .ok_or(Problem::Missing)
