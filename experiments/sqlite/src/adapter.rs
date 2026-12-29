@@ -54,6 +54,11 @@ fn validate_typed(legacy: &[Option<&[u8]>], typed: &[TransportValue]) -> Result<
 impl Database for Sqlite {
     type Error = String;
     type Tx = SqliteSession;
+    fn all<Q: ReadQuery>(&self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
+    }
     fn supports_binary_transport(&self) -> bool {
         true
     }
@@ -110,6 +115,11 @@ impl SqliteSession {
 }
 impl Session for SqliteSession {
     type Error = String;
+    fn all<Q: ReadQuery>(&mut self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
+    }
     fn supports_binary_transport(&self) -> bool {
         true
     }

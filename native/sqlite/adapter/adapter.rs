@@ -56,6 +56,11 @@ impl Database for Sqlite {
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
+    fn all<Q: ReadQuery>(&self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
+    }
     fn supports_binary_transport(&self) -> bool {
         true
     }
@@ -111,6 +116,11 @@ impl Session for SqliteSession {
     type Error = String;
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
+    }
+    fn all<Q: ReadQuery>(&mut self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
+        query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| {
+            self.select_typed(sql, params, typed, formats, max)
+        })
     }
     fn supports_binary_transport(&self) -> bool {
         true
