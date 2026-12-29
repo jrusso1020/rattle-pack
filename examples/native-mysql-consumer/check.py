@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
     assert actual==expected,(actual,expected)
     for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
-    coverage='CRUD/no-op/pages/version-history/stale/missing/append-failure/rollback/reopen' if phase=='main' else ('bool/default/NULL/empty/UTF8/null-predicates/mixed-version/Date-default-NULL-bounds-edit-rollback-reopen/exact-Decimal-pair-default-NULL-bounds-rollback-reopen' if phase=='scalars' else 'generated-key/default/no-op/duplicate/rollback/trigger/explicit-ID/missing-ID/unsigned-overflow/reopen')
+    coverage='CRUD/no-op/pages/version-history/stale/missing/append-failure/rollback/reopen' if phase=='main' else ('bool/default/NULL/empty/UTF8/null-predicates/mixed-version/Date-default-NULL-bounds-edit-rollback-reopen/exact-Decimal-pair-default-NULL-bounds-rollback-reopen/Time-microsecond-default-NULL-bounds-rollback-reopen' if phase=='scalars' else 'generated-key/default/no-op/duplicate/rollback/trigger/explicit-ID/missing-ID/unsigned-overflow/reopen')
     (report/'acceptance.txt').write_text('PASS '+phase+' full conditional proof/exact nine premises/'+coverage+'\n')
   finally:
    for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
