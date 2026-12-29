@@ -572,7 +572,7 @@ impl<M: Model> Select<M> {
     pub fn transport_values(&self) -> Vec<super::TransportValue> {
         self.filters
             .iter()
-            .flat_map(|p| p.transport_bindings.clone())
+            .flat_map(|p| p.transport_values())
             .chain(std::iter::once(
                 Param::Limit(self.limit).to_transport_value(),
             ))

@@ -83,6 +83,47 @@ enum Expression {
     Not(Box<Self>),
 }
 
+// Text bytes live only in the legacy binding vector. Binary retains its explicit raw value.
+#[derive(Clone)]
+pub(super) enum TransportSlot {
+    Text,
+    Binary(Option<Vec<u8>>),
+    Invalid(super::super::TransportValue),
+}
+
+impl TransportSlot {
+    fn new(legacy: &[u8], value: super::super::TransportValue) -> Self {
+        match &value {
+            super::super::TransportValue::Text(Some(bytes)) if bytes == legacy => Self::Text,
+            super::super::TransportValue::Binary(Some(raw)) => {
+                match super::super::Binary::new(raw) {
+                    Ok(binary) if binary.to_bind_bytes() == legacy => {
+                        Self::Binary(Some(raw.clone()))
+                    }
+                    _ => Self::Invalid(value),
+                }
+            }
+            _ => Self::Invalid(value),
+        }
+    }
+
+    fn kind(&self) -> super::super::TransportKind {
+        match self {
+            Self::Text => super::super::TransportKind::Text,
+            Self::Binary(_) => super::super::TransportKind::Binary,
+            Self::Invalid(value) => value.kind(),
+        }
+    }
+
+    fn value(&self, legacy: &[u8]) -> super::super::TransportValue {
+        match self {
+            Self::Text => super::super::TransportValue::Text(Some(legacy.to_vec())),
+            Self::Binary(raw) => super::super::TransportValue::Binary(raw.clone()),
+            Self::Invalid(value) => value.clone(),
+        }
+    }
+}
+
 /// An owned, reusable condition. All values are separate bindings.
 /// Build leaves on typed columns and attach the result with [super::Select::filter].
 #[must_use]
@@ -90,7 +131,7 @@ pub struct Predicate<M: Model> {
     expr: Expression,
     pub(super) terms: usize,
     pub(super) bindings: Vec<Vec<u8>>,
-    pub(super) transport_bindings: Vec<super::super::TransportValue>,
+    pub(super) transport_bindings: Vec<TransportSlot>,
     pub(super) binary_columns: bool,
     model: PhantomData<M>,
 }
@@ -118,10 +159,7 @@ impl<M: Model, T> Column<M, T> {
                 slots: bindings.len(),
             },
             terms: 1,
-            transport_bindings: bindings
-                .iter()
-                .map(|v| super::super::TransportValue::Text(Some(v.clone())))
-                .collect(),
+            transport_bindings: bindings.iter().map(|_| TransportSlot::Text).collect(),
             binary_columns: self.transport_kind == super::super::TransportKind::Binary,
             bindings,
             model: PhantomData,
@@ -245,7 +283,11 @@ impl<I: Entity> Select<I> {
 impl<M: Model, T: BindValue> Column<M, T> {
     fn typed_test(&self, op: Operator, values: &[T]) -> Predicate<M> {
         let mut predicate = self.test(op, values.iter().map(BindValue::to_bind_bytes).collect());
-        predicate.transport_bindings = values.iter().map(BindValue::to_transport_value).collect();
+        predicate.transport_bindings = values
+            .iter()
+            .zip(&predicate.bindings)
+            .map(|(value, legacy)| TransportSlot::new(legacy, value.to_transport_value()))
+            .collect();
         predicate
     }
 
@@ -302,7 +344,7 @@ impl<M: Model, T: BindValue> Column<M, T> {
             .iter()
             .flat_map(|p| p.transport_bindings.clone())
             .collect::<Vec<_>>();
-        nested_transport.push(super::super::Param::Limit(page.limit).to_transport_value());
+        nested_transport.push(TransportSlot::Text);
         let nested_binary = self.transport_kind == super::super::TransportKind::Binary
             || field.transport_kind == super::super::TransportKind::Binary
             || page.filters.iter().any(|p| {
@@ -347,6 +389,8 @@ impl<M: Model, T: BindValue> Column<M, T> {
         bytewise: bool,
         null_matches: Option<bool>,
     ) -> Predicate<M> {
+        let binding = value.to_bind_bytes();
+        let transport = TransportSlot::new(&binding, value.to_transport_value());
         Predicate {
             expr: Expression::Cursor {
                 column: self.name,
@@ -355,8 +399,8 @@ impl<M: Model, T: BindValue> Column<M, T> {
                 null_matches,
             },
             terms: 1,
-            bindings: vec![value.to_bind_bytes()],
-            transport_bindings: vec![value.to_transport_value()],
+            bindings: vec![binding],
+            transport_bindings: vec![transport],
             binary_columns: self.transport_kind == super::super::TransportKind::Binary,
             model: PhantomData,
         }
@@ -524,8 +568,12 @@ impl<M: Model, K: AssociationKey> Column<M, K> {
 }
 
 impl<M: Model> Predicate<M> {
-    pub fn transport_values(&self) -> &[super::super::TransportValue] {
-        &self.transport_bindings
+    pub fn transport_values(&self) -> Vec<super::super::TransportValue> {
+        self.transport_bindings
+            .iter()
+            .zip(&self.bindings)
+            .map(|(slot, legacy)| slot.value(legacy))
+            .collect()
     }
     pub(super) fn validate_transport(&self, dialect: super::Dialect) -> Result<(), BuildError> {
         if dialect != super::Dialect::Postgres
@@ -537,21 +585,13 @@ impl<M: Model> Predicate<M> {
         {
             return Err(BuildError::UnsupportedDialect);
         }
-        if self.transport_bindings.len() != self.bindings.len() {
+        if self.transport_bindings.len() != self.bindings.len()
+            || self
+                .transport_bindings
+                .iter()
+                .any(|v| matches!(v, TransportSlot::Invalid(_)))
+        {
             return Err(BuildError::InvalidBinding);
-        }
-        for (value, legacy) in self.transport_bindings.iter().zip(&self.bindings) {
-            match value {
-                super::super::TransportValue::Text(Some(bytes)) if bytes == legacy => {}
-                super::super::TransportValue::Binary(Some(raw)) => {
-                    let binary =
-                        super::super::Binary::new(raw).map_err(|_| BuildError::InvalidBinding)?;
-                    if binary.to_bind_bytes() != *legacy {
-                        return Err(BuildError::InvalidBinding);
-                    }
-                }
-                _ => return Err(BuildError::InvalidBinding),
-            }
         }
         Ok(())
     }
@@ -561,10 +601,7 @@ impl<M: Model> Predicate<M> {
         Self {
             expr: Expression::Tuples(columns),
             terms: 1,
-            transport_bindings: bindings
-                .iter()
-                .map(|v| super::super::TransportValue::Text(Some(v.clone())))
-                .collect(),
+            transport_bindings: bindings.iter().map(|_| TransportSlot::Text).collect(),
             binary_columns: false,
             bindings,
             model: PhantomData,

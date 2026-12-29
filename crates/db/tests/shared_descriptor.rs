@@ -601,7 +601,7 @@ fn direct_association_preload_preflights_target_before_link_io() -> Result<(), B
 }
 
 #[test]
-fn borrowed_transport_validation_matches_legacy_checks() -> Result<(), BuildError> {
+fn compact_transport_validation_matches_legacy_checks() -> Result<(), BuildError> {
     use pack_db::{BindValue, Column, TransportValue};
     struct Encoded {
         legacy: Vec<u8>,
@@ -651,7 +651,14 @@ fn borrowed_transport_validation_matches_legacy_checks() -> Result<(), BuildErro
         let expected = legacy.clone();
         let value = Encoded { legacy, typed };
         let mut query = Item::select(PageLimit::new(1).unwrap())?;
-        query.filter(Column::<Item, Encoded>::new("value")?.eq(&value))?;
+        let condition = Column::<Item, Encoded>::new("value")?.eq(&value);
+        assert_eq!(condition.transport_values(), vec![value.typed.clone()]);
+        let condition = condition.clone().and(condition)?;
+        assert_eq!(
+            condition.transport_values(),
+            vec![value.typed.clone(), value.typed.clone()]
+        );
+        query.filter(condition)?;
         let mut calls = 0;
         let result = query.run(Dialect::Postgres, |_, params, _| {
             calls += 1;
