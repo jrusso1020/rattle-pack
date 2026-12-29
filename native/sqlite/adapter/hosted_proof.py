@@ -1,13 +1,19 @@
 """One-shot hard-cgroup supervisor. Unsupported hosts fail closed.
 
-24 GiB swap is a bounded resource proposal, not evidence the theorem fits.
+Standalone 24 GiB swap is a bounded resource proposal, not evidence the theorem fits.
 The workflow refuses allocation without 24 GiB disk plus 6 GiB reserve;
 effective RAM/swap and ancestor headroom are checked before compiler launch.
 The original complete theorem and 12 GiB RAM/3900s budget are unchanged.
 """
 import json, os, pathlib, pwd, subprocess, sys, time, signal
 GIB = 1024**3
-MEMORY, SWAP, DEADLINE = 12*GIB, 24*GIB, 3900
+MEMORY, DEADLINE = 12*GIB, 3900
+
+def swap_allowance(mode):
+    # Existing package mode retains its original fixed policy; no arbitrary caps.
+    return (16 if mode == '1' else 24)*GIB
+
+SWAP = swap_allowance(os.environ.get('SQLITE_PACKAGE_ACCEPTANCE', ''))
 CGROOT = pathlib.Path('/sys/fs/cgroup')
 
 def number(path):
@@ -39,7 +45,7 @@ def command(unit, report, repo, rattle, work):
     return ['sudo','-n','systemd-run','--no-ask-password','--wait','--pipe','--unit='+unit,
             '--uid='+pwd.getpwuid(os.getuid()).pw_name,'--gid='+str(os.getgid()),
             '--working-directory='+str(repo),'--property=MemoryAccounting=yes',
-            '--property=MemoryMax=12G','--property=MemorySwapMax=24G',
+            '--property=MemoryMax=12G',f'--property=MemorySwapMax={SWAP//GIB}G',
             '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=SQLITE_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_PACKAGE_ACCEPTANCE',''),
