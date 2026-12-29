@@ -1,7 +1,7 @@
 //! Explicit value provenance before legacy byte-only query/write lowering.
 //! Builders retain typed values and column formats; non-PostgreSQL Binary
 //! operations reject before I/O until real BLOB transport is implemented.
-use crate::{Binary, BindValue, FieldCode};
+use super::{Binary, BindValue, FieldCode};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportKind {
     Text,

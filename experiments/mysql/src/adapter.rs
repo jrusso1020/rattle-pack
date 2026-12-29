@@ -97,7 +97,10 @@ impl Drop for MysqlSession {
 }
 impl WriteSession for MysqlSession {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
-        if !statement.supports_dialect(pack_db::Dialect::Mysql) { self.poisoned = true; return Err(Error::Unsupported); }
+        if !statement.supports_dialect(pack_db::Dialect::Mysql) {
+            self.poisoned = true;
+            return Err(Error::Unsupported);
+        }
         self.check()?;
         let Some(descriptor) = statement.descriptor() else {
             self.poisoned = true;

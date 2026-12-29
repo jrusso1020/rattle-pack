@@ -90,7 +90,7 @@ pub struct Predicate<M: Model> {
     expr: Expression,
     pub(super) terms: usize,
     pub(super) bindings: Vec<Vec<u8>>,
-    pub(super) transport_bindings: Vec<crate::TransportValue>,
+    pub(super) transport_bindings: Vec<super::super::TransportValue>,
     pub(super) binary_columns: bool,
     model: PhantomData<M>,
 }
@@ -120,9 +120,9 @@ impl<M: Model, T> Column<M, T> {
             terms: 1,
             transport_bindings: bindings
                 .iter()
-                .map(|v| crate::TransportValue::Text(Some(v.clone())))
+                .map(|v| super::super::TransportValue::Text(Some(v.clone())))
                 .collect(),
-            binary_columns: self.transport_kind == crate::TransportKind::Binary,
+            binary_columns: self.transport_kind == super::super::TransportKind::Binary,
             bindings,
             model: PhantomData,
         }
@@ -191,8 +191,8 @@ impl<I: Entity, T: BindValue> Column<I, T> {
             terms: 1,
             bindings: Vec::new(),
             transport_bindings: Vec::new(),
-            binary_columns: self.transport_kind == crate::TransportKind::Binary
-                || outer.transport_kind == crate::TransportKind::Binary,
+            binary_columns: self.transport_kind == super::super::TransportKind::Binary
+                || outer.transport_kind == super::super::TransportKind::Binary,
             model: PhantomData,
         }
         .into()
@@ -302,19 +302,18 @@ impl<M: Model, T: BindValue> Column<M, T> {
             .iter()
             .flat_map(|p| p.transport_bindings.clone())
             .collect::<Vec<_>>();
-        nested_transport.push(crate::Param::Limit(page.limit).to_transport_value());
-        let nested_binary = self.transport_kind == crate::TransportKind::Binary
-            || field.transport_kind == crate::TransportKind::Binary
+        nested_transport.push(super::super::Param::Limit(page.limit).to_transport_value());
+        let nested_binary = self.transport_kind == super::super::TransportKind::Binary
+            || field.transport_kind == super::super::TransportKind::Binary
             || page.filters.iter().any(|p| {
                 p.binary_columns
                     || p.transport_bindings
                         .iter()
-                        .any(|v| v.kind() == crate::TransportKind::Binary)
+                        .any(|v| v.kind() == super::super::TransportKind::Binary)
             })
-            || page
-                .orderings
-                .iter()
-                .any(|(name, _)| I::field_transport_kind(name) == crate::TransportKind::Binary);
+            || page.orderings.iter().any(|(name, _)| {
+                I::field_transport_kind(name) == super::super::TransportKind::Binary
+            });
         let bindings = page.bind_values();
         let terms = 1 + page
             .filters
@@ -358,7 +357,7 @@ impl<M: Model, T: BindValue> Column<M, T> {
             terms: 1,
             bindings: vec![value.to_bind_bytes()],
             transport_bindings: vec![value.to_transport_value()],
-            binary_columns: self.transport_kind == crate::TransportKind::Binary,
+            binary_columns: self.transport_kind == super::super::TransportKind::Binary,
             model: PhantomData,
         }
     }
@@ -525,7 +524,7 @@ impl<M: Model, K: AssociationKey> Column<M, K> {
 }
 
 impl<M: Model> Predicate<M> {
-    pub fn transport_values(&self) -> &[crate::TransportValue] {
+    pub fn transport_values(&self) -> &[super::super::TransportValue] {
         &self.transport_bindings
     }
     pub(super) fn validate_transport(&self, dialect: super::Dialect) -> Result<(), BuildError> {
@@ -534,7 +533,7 @@ impl<M: Model> Predicate<M> {
                 || self
                     .transport_bindings
                     .iter()
-                    .any(|v| v.kind() == crate::TransportKind::Binary))
+                    .any(|v| v.kind() == super::super::TransportKind::Binary))
         {
             return Err(BuildError::UnsupportedDialect);
         }
@@ -542,7 +541,7 @@ impl<M: Model> Predicate<M> {
             .transport_bindings
             .iter()
             .cloned()
-            .map(|v| v.into_text(crate::TextEncoding::PostgresBinaryHex))
+            .map(|v| v.into_text(super::super::TextEncoding::PostgresBinaryHex))
             .collect();
         let lowered = lowered.map_err(|_| BuildError::InvalidBinding)?;
         if lowered.len() != self.bindings.len()
@@ -563,7 +562,7 @@ impl<M: Model> Predicate<M> {
             terms: 1,
             transport_bindings: bindings
                 .iter()
-                .map(|v| crate::TransportValue::Text(Some(v.clone())))
+                .map(|v| super::super::TransportValue::Text(Some(v.clone())))
                 .collect(),
             binary_columns: false,
             bindings,
@@ -614,7 +613,7 @@ impl<M: Model> Predicate<M> {
             p.binary_columns
                 || p.transport_bindings
                     .iter()
-                    .any(|v| v.kind() == crate::TransportKind::Binary)
+                    .any(|v| v.kind() == super::super::TransportKind::Binary)
         });
         let (filters, terms, bindings) = match condition {
             Some(filter) => {

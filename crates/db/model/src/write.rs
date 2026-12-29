@@ -120,9 +120,9 @@ struct Rule {
 pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
-    transport_fields: Vec<(Name, crate::TransportValue)>,
+    transport_fields: Vec<(Name, super::TransportValue)>,
     binary_expression: bool,
-    transport_conditions: Vec<(Name, crate::TransportValue)>,
+    transport_conditions: Vec<(Name, super::TransportValue)>,
     action: Action,
     protected_keys: Vec<Name>,
     rules: Vec<Rule>,
@@ -325,29 +325,29 @@ pub use descriptor::{WriteDescriptor, WriteKind};
 /// A validated statement passed to a driver. No public raw SQL constructor.
 pub struct WriteStatement {
     descriptor: Option<WriteDescriptor>,
-    transport_inputs: Vec<crate::TransportValue>,
+    transport_inputs: Vec<super::TransportValue>,
     binary_expression: bool,
-    result_formats: Vec<crate::TransportKind>,
+    result_formats: Vec<super::TransportKind>,
     sql: String,
     bindings: Vec<Binding>,
     rules: Vec<Rule>,
 }
 
 impl WriteStatement {
-    pub fn transport_inputs(&self) -> &[crate::TransportValue] {
+    pub fn transport_inputs(&self) -> &[super::TransportValue] {
         &self.transport_inputs
     }
-    pub fn result_formats(&self) -> &[crate::TransportKind] {
+    pub fn result_formats(&self) -> &[super::TransportKind] {
         &self.result_formats
     }
-    pub fn supports_dialect(&self, dialect: crate::Dialect) -> bool {
-        dialect == crate::Dialect::Postgres
+    pub fn supports_dialect(&self, dialect: super::Dialect) -> bool {
+        dialect == super::Dialect::Postgres
             || (!self.binary_expression
                 && !self
                     .transport_inputs
                     .iter()
-                    .any(|v| v.kind() == crate::TransportKind::Binary)
-                && !self.result_formats.contains(&crate::TransportKind::Binary))
+                    .any(|v| v.kind() == super::TransportKind::Binary)
+                && !self.result_formats.contains(&super::TransportKind::Binary))
     }
 
     /// Plain validated structure, when all options fit that subset. No SQL dialect is implied.
@@ -498,7 +498,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         let transport = value.to_transport_value();
         let legacy = transport
             .clone()
-            .into_text(crate::TextEncoding::PostgresBinaryHex)
+            .into_text(super::TextEncoding::PostgresBinaryHex)
             .map_err(|_| BuildError::InvalidBinding)?;
         self.fields.push((column.name, legacy));
         self.transport_fields.push((column.name, transport));
@@ -513,8 +513,8 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         }
         self.fields.push((column.name, None));
         let value = match column.transport_kind {
-            crate::TransportKind::Text => crate::TransportValue::Text(None),
-            crate::TransportKind::Binary => crate::TransportValue::Binary(None),
+            super::TransportKind::Text => super::TransportValue::Text(None),
+            super::TransportKind::Binary => super::TransportValue::Binary(None),
         };
         self.transport_fields.push((column.name, value));
         Ok(self)
@@ -731,7 +731,7 @@ impl<M: Model> Update<M> {
         let transport = value.to_transport_value();
         let legacy = transport
             .clone()
-            .into_text(crate::TextEncoding::PostgresBinaryHex)
+            .into_text(super::TextEncoding::PostgresBinaryHex)
             .map_err(|_| BuildError::InvalidBinding)?
             .ok_or(BuildError::InvalidBinding)?;
         self.action.conditions.push((column.name, legacy));
@@ -838,7 +838,7 @@ impl<M: Model> Update<M> {
             self.binary_expression |= self
                 .transport_fields
                 .iter()
-                .any(|(_, value)| value.kind() == crate::TransportKind::Binary);
+                .any(|(_, value)| value.kind() == super::TransportKind::Binary);
             self.fields.clear();
             self.transport_fields.clear();
         }

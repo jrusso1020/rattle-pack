@@ -33,9 +33,9 @@ pub(crate) struct Lookup<M: Model> {
 
 // Reuse the bytes encoded by the write builder. No caller-supplied SQL or
 // independently constructed search conditions can widen a lookup.
-struct Key<'a>(&'a [u8], crate::TransportValue);
+struct Key<'a>(&'a [u8], super::super::TransportValue);
 impl BindValue for Key<'_> {
-    fn to_transport_value(&self) -> crate::TransportValue {
+    fn to_transport_value(&self) -> super::super::TransportValue {
         self.1.clone()
     }
     fn to_bind_bytes(&self) -> Vec<u8> {

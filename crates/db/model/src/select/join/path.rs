@@ -111,10 +111,9 @@ impl<P: Path, R: Entity, K: Mode> Path for JoinPath<P, R, K> {
             condition.validate_transport(dialect)?;
         }
         if dialect != Dialect::Postgres
-            && self
-                .orderings
-                .iter()
-                .any(|(name, _)| R::field_transport_kind(name) == crate::TransportKind::Binary)
+            && self.orderings.iter().any(|(name, _)| {
+                R::field_transport_kind(name) == super::super::super::TransportKind::Binary
+            })
         {
             return Err(BuildError::UnsupportedDialect);
         }
@@ -260,9 +259,9 @@ impl<L: Model, A: Projection<L, Fields>> Project<A> for Select<L> {
     type Output = A::Output;
     fn layout(&self, fields: &A, slots: &mut Vec<Slot>) -> Result<(), BuildError> {
         let names = self.table.field_names(fields)?;
-        let binary = names
-            .iter()
-            .any(|name| L::field_transport_kind(name) == crate::TransportKind::Binary);
+        let binary = names.iter().any(|name| {
+            L::field_transport_kind(name) == super::super::super::TransportKind::Binary
+        });
         slots.push(Slot {
             names,
             binary,
@@ -300,9 +299,9 @@ impl<P: Project<A>, R: Entity, K: Match<B::Output>, A, B: Projection<R, Fields>>
         } else {
             format!("j{index}.").into_bytes()
         };
-        let binary = names
-            .iter()
-            .any(|name| R::field_transport_kind(name) == crate::TransportKind::Binary);
+        let binary = names.iter().any(|name| {
+            R::field_transport_kind(name) == super::super::super::TransportKind::Binary
+        });
         slots.push(Slot {
             names,
             binary,

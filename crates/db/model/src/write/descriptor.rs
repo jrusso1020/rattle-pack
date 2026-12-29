@@ -15,9 +15,9 @@ pub struct WriteDescriptor {
     pub schema: &'static str,
     pub table: &'static str,
     pub columns: &'static [&'static str],
-    pub transport_assignments: Vec<(&'static str, crate::TransportValue)>,
-    pub transport_equalities: Vec<(&'static str, crate::TransportValue)>,
-    pub result_formats: Vec<crate::TransportKind>,
+    pub transport_assignments: Vec<(&'static str, super::super::TransportValue)>,
+    pub transport_equalities: Vec<(&'static str, super::super::TransportValue)>,
+    pub result_formats: Vec<super::super::TransportKind>,
     pub assignments: Vec<(&'static str, Option<Vec<u8>>)>,
     /// Validated compare-and-increment column for a guarded update.
     pub increment: Option<&'static str>,

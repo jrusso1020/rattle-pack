@@ -9,10 +9,10 @@ use super::{
 pub struct BulkStatement(pub(super) WriteStatement);
 
 impl BulkStatement {
-    pub fn transport_inputs(&self) -> &[crate::TransportValue] {
+    pub fn transport_inputs(&self) -> &[super::super::TransportValue] {
         self.0.transport_inputs()
     }
-    pub fn supports_dialect(&self, dialect: crate::Dialect) -> bool {
+    pub fn supports_dialect(&self, dialect: super::super::Dialect) -> bool {
         self.0.supports_dialect(dialect)
     }
 

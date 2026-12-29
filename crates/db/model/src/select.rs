@@ -295,7 +295,7 @@ pub struct Column<M: Model, T> {
     pub(super) field: &'static str,
     pub(super) name: &'static str,
     pub(super) nullable: bool,
-    pub(super) transport_kind: crate::TransportKind,
+    pub(super) transport_kind: super::TransportKind,
     pub(super) validate: Option<Validator<T>>,
     pub(super) reader: Option<Reader<M, T>>,
     model: PhantomData<M>,
@@ -347,7 +347,7 @@ impl<M: Model, T> Column<M, T> {
     pub(super) fn mapped_kind(
         field: &'static str,
         name: &'static str,
-        kind: crate::TransportKind,
+        kind: super::TransportKind,
     ) -> Result<Self, BuildError> {
         if !verified::valid_identifier(name.as_bytes()) {
             return Err(BuildError::InvalidIdentifier);
@@ -367,17 +367,17 @@ impl<M: Model, T> Column<M, T> {
 
 /// Encode an application value as a separate text binding.
 pub trait BindValue {
-    fn transport_kind() -> crate::TransportKind
+    fn transport_kind() -> super::TransportKind
     where
         Self: Sized,
     {
-        crate::TransportKind::Text
+        super::TransportKind::Text
     }
     fn to_bind_bytes(&self) -> Vec<u8>;
     /// Additive provenance seam; existing implementations remain text by default.
     /// Builders retain this owned value before explicit legacy lowering.
-    fn to_transport_value(&self) -> crate::TransportValue {
-        crate::TransportValue::Text(Some(self.to_bind_bytes()))
+    fn to_transport_value(&self) -> super::TransportValue {
+        super::TransportValue::Text(Some(self.to_bind_bytes()))
     }
 }
 
@@ -569,7 +569,7 @@ fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
 
 impl<M: Model> Select<M> {
     /// Owned typed parameters in bind_values order, including LIMIT.
-    pub fn transport_values(&self) -> Vec<crate::TransportValue> {
+    pub fn transport_values(&self) -> Vec<super::TransportValue> {
         self.filters
             .iter()
             .flat_map(|p| p.transport_bindings.clone())
@@ -593,11 +593,11 @@ impl<M: Model> Select<M> {
                     .table
                     .columns
                     .iter()
-                    .any(|name| M::field_transport_kind(name) == crate::TransportKind::Binary))
+                    .any(|name| M::field_transport_kind(name) == super::TransportKind::Binary))
                 || self
                     .orderings
                     .iter()
-                    .any(|(name, _)| M::field_transport_kind(name) == crate::TransportKind::Binary))
+                    .any(|(name, _)| M::field_transport_kind(name) == super::TransportKind::Binary))
         {
             return Err(BuildError::UnsupportedDialect);
         }
