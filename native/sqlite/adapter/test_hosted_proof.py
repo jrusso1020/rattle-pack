@@ -4,6 +4,24 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('hosted_proof',pathlib.Path(__file__).with_name('hosted_proof.py'))
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 class Guard(unittest.TestCase):
+    def test_typed_lane_keeps_existing_package_bounds_and_owner_scope(self):
+        root=pathlib.Path(__file__).resolve().parents[3]
+        workflow=(root/'.github/workflows/native-sqlite-typed-package.yml').read_text()
+        self.assertIn("startsWith(github.head_ref, 'sqlite/native-typed-')",workflow)
+        self.assertIn("SQLITE_PACKAGE_ACCEPTANCE: '1'",workflow)
+        self.assertIn("SQLITE_TYPED_PACKAGE_ACCEPTANCE: '1'",workflow)
+        self.assertIn('existing 16 GiB swap',workflow)
+        self.assertIn('scripts/ci-model-cache restore',workflow)
+        self.assertNotIn('SQLITE_TYPED_PACKAGE_ACCEPTANCE',(root/'.github/workflows/native-sqlite-package.yml').read_text())
+        self.assertEqual(h.swap_allowance('1'),16*h.GIB)
+
+    def test_typed_receipt_rejects_missing_stale_or_partial(self):
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage']}
+        h.validate_typed_receipt(good,['head','tree'],{'x':'hash'},['exact'])
+        for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('status','diagnostic')]:
+            candidate=dict(good);candidate[key]=bad
+            with self.assertRaises(RuntimeError):h.validate_typed_receipt(candidate,['head','tree'],{'x':'hash'},['exact'])
+
     def test_private_driver_receipt_rejects_stale_or_incomplete(self):
         source=['head','tree'];inputs={'source':'digest'}
         good={'schema':1,'status':'passed','source':source,'inputs':inputs,'premises':h.DRIVER_PREMISES,'checks':{'theorem':True,'typing':True,'conditional_verdict':True,'runtime':True},'scope':h.DRIVER_SCOPE}

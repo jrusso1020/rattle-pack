@@ -1,7 +1,7 @@
 load("@rattle//bazel:rules.bzl","rattle_binary")
 rattle_binary(
  name="consumer",crate_edition="2021",foreign_stack=524288,
- axioms=["pack_sqlite_typed::boundary::"+n for n in ["ps_open","ps_close","ps_prepare","ps_bind","ps_step","ps_copy","ps_finalize","ps_shape"]]+["pack_sqlite_typed::blob_boundary::"+n for n in ["ps_bind_blob","ps_copy_blob"]],
- deps=["@rattle_pack//crates/db:pack_db","@rattle_pack//native/sqlite:pack_sqlite_typed","@rattle//library/std"],
+ axioms=['pack_sqlite::boundary::ps_bind', 'pack_sqlite::boundary::ps_close', 'pack_sqlite::boundary::ps_copy', 'pack_sqlite::boundary::ps_finalize', 'pack_sqlite::boundary::ps_in_transaction', 'pack_sqlite::boundary::ps_open', 'pack_sqlite::boundary::ps_prepare', 'pack_sqlite::boundary::ps_script', 'pack_sqlite::boundary::ps_shape', 'pack_sqlite::boundary::ps_step', 'pack_sqlite_typed::blob_boundary::ps_bind_blob', 'pack_sqlite_typed::blob_boundary::ps_copy_blob', 'pack_sqlite_typed::boundary::ps_bind', 'pack_sqlite_typed::boundary::ps_close', 'pack_sqlite_typed::boundary::ps_copy', 'pack_sqlite_typed::boundary::ps_finalize', 'pack_sqlite_typed::boundary::ps_open', 'pack_sqlite_typed::boundary::ps_prepare', 'pack_sqlite_typed::boundary::ps_shape', 'pack_sqlite_typed::boundary::ps_step'],
+ deps=["@rattle_pack//crates/db:pack_db","@rattle_pack//native/sqlite:pack_sqlite_typed","@rattle_pack//native/sqlite:pack_sqlite","@rattle//library/std"],
  tags=["manual"],
 )

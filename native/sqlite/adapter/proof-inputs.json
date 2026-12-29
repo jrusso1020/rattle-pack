@@ -102,7 +102,7 @@
   "native/sqlite/adapter/driver.rs": "6faf020d10d1342c6740dfd3489c3ad120abd2f18d23819a993567274415aefe",
   "native/sqlite/adapter/lifecycle.rs": "3fa1ce4bfc659dfcad438e7c3d4488c85e152d1d7d221da0bcd7fa178889d131",
   "native/sqlite/adapter/main.rs": "dcb964671f59cf999fc2552608d53f2ec7304f2abdff2d801b90a3869ac01f35",
-  "native/sqlite/adapter/shim.c": "6a76b066bb82e8049173d618b62d194cc031ca5015ebe62ffa6e7696f96be664",
+  "native/sqlite/adapter/shim.c": "21492e13ccf99ccb06fb23e727d41daadb82e423e916271e48266b18ba9e3e95",
   "native/sqlite/adapter/test.c": "510708a831477c476aa17caa9bbe78c41beec21dff7057b361e6ee55f486ed77",
   "native/sqlite/adapter/run.py": "e4418548b90b0ffa5b1dfc47906c2f0165a1937daba2a4ba732216790f558ca4",
   "crates/db/model/src/transport.rs": "2251c4cda3eba5ae7a6939d19b858fc145531b42e5ab883843cdf4160da865ef"
