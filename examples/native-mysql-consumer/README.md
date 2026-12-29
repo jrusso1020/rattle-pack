@@ -139,8 +139,24 @@ eight-premise results do not establish this changed adapter.
 
 Reports main/, scalars/ and generated/ each require complete configured closure,
 authenticated model-cache preflight, library typing/theorem and application verdict,
-then two-process engine acceptance. The same single3900-second service and12GiB
-RAM/16GiB swap limits cover ALL three phases together; monitors cannot extend it.
-Aggregate fit is unmeasured. No new hosted job, resource increase or proof bypass
-is introduced. Local source/guard/C-mock checks do not establish native compilation,
-new conditional verdicts or real-engine behavior; those remain pending the gate.
+then two-process engine acceptance. CI runs these independent table/fixture scopes
+as a fixed parallel matrix with fail-fast disabled. Each job retains its own
+3900-second service and 12 GiB RAM/16 GiB swap limits. The required aggregate
+accepts only all three successful exact-head/tree/source-inventory receipts.
+Retries replace only the uniquely named artifact for that fixed phase; stale or
+missing receipts remain failures.
+
+Direct `check.py` invocation requires an explicit selection, with the same pinned
+compiler, authenticated cache, MySQL bootstrap and environment as the guarded CI
+entry point:
+
+```sh
+MYSQL_PROOF_PHASE=main python3 examples/native-mysql-consumer/check.py
+MYSQL_PROOF_PHASE=scalars python3 examples/native-mysql-consumer/check.py
+MYSQL_PROOF_PHASE=generated python3 examples/native-mysql-consumer/check.py
+```
+
+There is no implicit all-phases default. Complete acceptance requires all three
+phases and their exact-source receipt aggregation. Direct invocation does not
+install the hosted resource guard; use `hosted_guard.py` for bounded execution.
+No new native verdict or engine result is established by source/guard tests alone.

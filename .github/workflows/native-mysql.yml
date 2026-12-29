@@ -166,6 +166,7 @@ jobs:
         if: always()
         with:
           name: native-mysql-package-evidence-${{ matrix.phase }}
+          overwrite: true
           path: ${{ runner.temp }}/mysql-proof-report
           retention-days: 7
 
