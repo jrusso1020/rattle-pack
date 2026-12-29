@@ -6,6 +6,8 @@ mod verified;
 mod array;
 pub use array::{ArrayElement, PgArray};
 mod association;
+mod transport;
+pub use transport::{TextEncoding, TransportError, TransportValue};
 mod binary;
 pub use binary::Binary;
 mod changeset;
@@ -441,6 +443,14 @@ pub enum Param<'a> {
 }
 
 impl Param<'_> {
+    /// Preserve explicit Binary provenance; legacy to_bytes remains unchanged.
+    pub fn to_transport_value(self) -> TransportValue {
+        match self {
+            Self::Binary(value) => value.to_transport_value(),
+            other => TransportValue::Text(Some(other.to_bytes())),
+        }
+    }
+
     pub fn to_bytes(self) -> Vec<u8> {
         match self {
             Self::Text(bytes) => bytes.to_vec(),

@@ -837,9 +837,10 @@ pub use pack_model::{
     Predicate, Preload, PreloadError, PreloadMany, Projected, Projection, Query, RangeElement,
     RangeInterval, Ranking, RawRow, RawRows, ReadQuery, RecordKey, Recursive, ReplaceError,
     ReplaceResult, ReturningResult, ReturningSession, Row, RowError, Select, SetPair, Siblings,
-    SingleQuery, Subquery, Table, Text, Through, Time, Timestamp, Update, Uuid, Window,
-    WindowQuery, WithChild, WithChildren, WithParent, WithRelations, WriteDescriptor, WriteError,
-    WriteKind, WriteOutcome, WriteResult, WriteSession, WriteStatement,
+    SingleQuery, Subquery, Table, Text, TextEncoding, Through, Time, Timestamp, TransportError,
+    TransportValue, Update, Uuid, Window, WindowQuery, WithChild, WithChildren, WithParent,
+    WithRelations, WriteDescriptor, WriteError, WriteKind, WriteOutcome, WriteResult, WriteSession,
+    WriteStatement,
 };
 pub use postgres::{
     ConcurrentIndexError, ExplainError, Isolation, PlanKind, Postgres, PostgresSchema, QueryPlan,

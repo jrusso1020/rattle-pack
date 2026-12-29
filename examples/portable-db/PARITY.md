@@ -288,3 +288,31 @@ native proof results. Disk exhaustion prevented engine/build attempts. All three
 public Cargo engines and MySQL conditional native scalar proof remain required;
 SQLite Notes native acceptance does not cover this wall-clock fixture. Scalar
 proof resource fit remains unmeasured.
+
+### P8 prerequisite only: explicit Binary/Text transport provenance
+
+`BindValue::to_transport_value()` is additive and defaults to Text containing the
+unchanged legacy bytes. Binary overrides it with raw bytes; Param::Binary retains
+that variant while Param::Text never inspects prefixes. TransportValue preserves
+Text/Binary NULL and present-empty distinctions. Its pure into_text lowering
+rejects Binary, including Binary NULL, under TextOnly; an explicit
+PostgresBinaryHex choice reproduces the existing bounded PostgreSQL hex convention.
+Legacy to_bind_bytes/to_bytes behavior is unchanged. Debug output reports kind
+and length without exposing payload bytes.
+
+This is not a BLOB adapter or a newly enabled driver capability. Existing query/
+write builders still erase bindings to bytes, descriptors/predicates do not carry
+format metadata, and result rows still use the existing representation. End-to-end
+raw BLOB support must carry typed bind/result formats through those paths, use
+sqlite3_bind_blob/column_blob and explicit Connector/C BLOB metadata, and introduce
+reviewed named native contracts rather than reinterpret the old byte ABI. Result
+normalization must rely on engine-proven type metadata, never a byte prefix.
+
+Focused tests cover raw 00ff, empty, typed NULL, prefix-like Text/custom values,
+legacy hex preservation and capability rejection. A small standalone Rust wrapper
+executed the actual new transport/Binary/BindValue/Param sources and persisted test
+body against cached core types; this is not a full package build or engine test.
+The reviewed SQLite proof-input inventory changes four existing source digests
+and adds transport.rs (106 to 107 keys); mutation rejection passes. This input
+update establishes source identity only. All normal package/native proof gates
+remain required; no foreign premises, proof policy or driver ABI were changed.

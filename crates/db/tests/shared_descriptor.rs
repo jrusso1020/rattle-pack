@@ -143,3 +143,63 @@ fn generated_identity_requires_declared_id_and_excludes_lock() -> Result<(), Bui
     );
     Ok(())
 }
+
+#[test]
+fn binary_transport_is_explicit_and_legacy_text_is_unchanged() {
+    use pack_db::{Binary, BindValue, Param, TextEncoding, TransportError, TransportValue};
+    struct CustomText;
+    impl BindValue for CustomText {
+        fn to_bind_bytes(&self) -> Vec<u8> {
+            br"\x00ff".to_vec()
+        }
+    }
+    let raw = Binary::new(&[0, 255]).unwrap();
+    assert_eq!(raw.to_bind_bytes(), br"\x00ff");
+    assert_eq!(
+        raw.to_transport_value(),
+        TransportValue::Binary(Some(vec![0, 255]))
+    );
+    assert_eq!(
+        Param::Binary(&raw).to_transport_value(),
+        raw.to_transport_value()
+    );
+    assert_eq!(
+        Param::Text(br"\x00ff").to_transport_value(),
+        TransportValue::Text(Some(br"\x00ff".to_vec()))
+    );
+    assert_eq!(
+        CustomText.to_transport_value(),
+        TransportValue::Text(Some(br"\x00ff".to_vec()))
+    );
+    for raw in [vec![], vec![0, 255]] {
+        let binary = Binary::new(&raw).unwrap();
+        assert_eq!(
+            binary
+                .to_transport_value()
+                .into_text(TextEncoding::PostgresBinaryHex),
+            Ok(Some(binary.to_bind_bytes()))
+        );
+        assert_eq!(
+            binary
+                .to_transport_value()
+                .into_text(TextEncoding::TextOnly),
+            Err(TransportError::UnsupportedBinary)
+        );
+    }
+    assert_eq!(
+        TransportValue::Text(Some(vec![])).into_text(TextEncoding::TextOnly),
+        Ok(Some(vec![]))
+    );
+    assert_eq!(
+        TransportValue::Text(None).into_text(TextEncoding::TextOnly),
+        Ok(None)
+    );
+    assert_eq!(
+        TransportValue::Binary(None).into_text(TextEncoding::TextOnly),
+        Err(TransportError::UnsupportedBinary)
+    );
+    assert_eq!(
+        TransportValue::Binary(None).into_text(TextEncoding::PostgresBinaryHex),
+        Ok(None)
+    );
+}

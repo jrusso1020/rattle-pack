@@ -53,6 +53,10 @@ impl CastValue for Binary {
 }
 
 impl BindValue for Binary {
+    fn to_transport_value(&self) -> crate::TransportValue {
+        crate::TransportValue::Binary(Some(self.0.clone()))
+    }
+
     fn to_bind_bytes(&self) -> Vec<u8> {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut text = Vec::with_capacity(2 + self.0.len() * 2);

@@ -358,6 +358,11 @@ impl<M: Model, T> Column<M, T> {
 /// Encode an application value as a separate text binding.
 pub trait BindValue {
     fn to_bind_bytes(&self) -> Vec<u8>;
+    /// Additive provenance seam; existing implementations remain text by default.
+    /// Query/write builders still use the legacy byte method until integrated.
+    fn to_transport_value(&self) -> crate::TransportValue {
+        crate::TransportValue::Text(Some(self.to_bind_bytes()))
+    }
 }
 
 impl BindValue for Id {

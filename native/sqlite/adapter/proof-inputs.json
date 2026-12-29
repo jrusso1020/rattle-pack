@@ -8,7 +8,7 @@
   "crates/db/src/postgres.rs": "7eb3d6f17eca8f0346f801281cf873a36aabd8651ad31bf77c5e0aa84b04430b",
   "crates/db/src/callback_tests.rs": "9290ea2a5e9ccdfe1d87195fe38899d32ed9e3707a6c4d13ce25bfa02d297b5a",
   "crates/db/src/model_tests.rs": "1b5c5ece15b293ffadbba9b714a5bee58ee93c40c0a9e9a17568c0f5ca17b1f9",
-  "crates/db/src/lib.rs": "881c2d8027284f12068eb65e5f7fca32adccd1007ba20e1bcc00c99c374010ef",
+  "crates/db/src/lib.rs": "ef1dc764461ccb414e4c92fe4610dba00613bb242eaadbb10c0685db82df9c0d",
   "crates/db/src/association_tests.rs": "3bd48eddacaecbf248aecdc87eceb555435158c16401fea8c7554bc23adc051d",
   "crates/db/src/join_tests.rs": "fc61c1c7937661e74cbd9a04b39c4c8162f4b949df9c7b40765cebfe7c479503",
   "crates/db/src/projection_tests.rs": "7af52a8e6440f8b6b39adf4d762a58afd777bd49edc934f032e1098a3d29e7bc",
@@ -25,9 +25,9 @@
   "crates/db/src/postgres/migration.rs": "aefd787dda94f6cd21ad3710de569bbd57ea944d99290da6934baa8481a18522",
   "crates/db/src/postgres/schema.rs": "8d0791443dd9510c689f02597003a7fe45755360fdcde51425eeff85e2a04bc9",
   "crates/db/src/postgres/catalog/drift.rs": "06807ec9285feb1f88e48ae2c84dcc5eaecda9843173172acb99b0169c6f195e",
-  "crates/db/model/src/select.rs": "7eac66c748ccb340b826a04c8beadc4f1ad0b1f5f7d7de3982c457fe899f150e",
+  "crates/db/model/src/select.rs": "9b01b8b3979f5618a1fb7a0fa8420161e6b5bddd8e9354af810710cc426db67a",
   "crates/db/model/src/decimal.rs": "698519ab28db360dabc998f230f38e77f2bde5af583984f0be87dfa87bac2ae7",
-  "crates/db/model/src/binary.rs": "f2066a3f24923913a48a3dc92ab6cead52ea1707638e8877f609b7c98a2b7b75",
+  "crates/db/model/src/binary.rs": "9023108e44583cc70ef1120f24caacdb2e85b50790f8a708c65367292fdbc65d",
   "crates/db/model/src/validate.rs": "dac59f7920f36cc60ca44d032700d645dc55a7fe04dce5cbd7f8c462da2bf58b",
   "crates/db/model/src/declaration.rs": "a447728c65e7f9a137c0d693f26d567abe3e0d8ea019b553d97c75dc66c69ef1",
   "crates/db/model/src/rust_compat.rs": "5101767906330c074eeb230d90e7fdbbb13c1eaf386ff15626de40d08e627a1e",
@@ -36,7 +36,7 @@
   "crates/db/model/src/embedded.rs": "7dc6f5bef36820403e1af69301928fb5648de87932ed0b79a9e3c7a2029ff3d4",
   "crates/db/model/src/write.rs": "8812bd87d92a5ba0a103915813e312f349e6046b229a9095a030e8c0c7daab6e",
   "crates/db/model/src/verified.rt": "fcb99e353efddf20328612348f3564040b046c89dda7bdf9d2970207b16c5f4e",
-  "crates/db/model/src/lib.rs": "d46e8a811d62f54db88fa34020864c8986de2b1537dcb3130f06eb152254ab95",
+  "crates/db/model/src/lib.rs": "6b83e157ea2f0860527a94c8046583533e212ee70a6a28b4a67b105c941cb073",
   "crates/db/model/src/jsonb.rs": "070e8b31533ed1bbe25c92dae995db865cbdcd5e6afbcb03af0f96c676f22200",
   "crates/db/model/src/array.rs": "c00aacf32f3a8eb5704893ad0ec56f302c3f733cbab7b285e5f4a6c559109b91",
   "crates/db/model/src/range.rs": "66c7f681cf70eee141102263afce8fab55a089eb183614cfe97f69f8d5710fe0",
@@ -104,5 +104,6 @@
   "native/sqlite/adapter/main.rs": "dcb964671f59cf999fc2552608d53f2ec7304f2abdff2d801b90a3869ac01f35",
   "native/sqlite/adapter/shim.c": "6a76b066bb82e8049173d618b62d194cc031ca5015ebe62ffa6e7696f96be664",
   "native/sqlite/adapter/test.c": "510708a831477c476aa17caa9bbe78c41beec21dff7057b361e6ee55f486ed77",
-  "native/sqlite/adapter/run.py": "e4418548b90b0ffa5b1dfc47906c2f0165a1937daba2a4ba732216790f558ca4"
+  "native/sqlite/adapter/run.py": "e4418548b90b0ffa5b1dfc47906c2f0165a1937daba2a4ba732216790f558ca4",
+  "crates/db/model/src/transport.rs": "51f8c11056abdd9552e6eca5ae879aa2744b3243b40814dcf9dfe77442b2c20b"
 }
