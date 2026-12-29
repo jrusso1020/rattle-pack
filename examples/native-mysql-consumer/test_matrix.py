@@ -1,0 +1,29 @@
+import tempfile,pathlib,json,copy,importlib.util,os
+from unittest.mock import patch
+from aggregate import validate
+from phase_policy import PHASES,coverage_for
+native=pathlib.Path(__file__).resolve().parents[2]/'experiments/mysql/native'
+spec=importlib.util.spec_from_file_location('guard',native/'hosted_guard.py');guard=importlib.util.module_from_spec(spec);spec.loader.exec_module(guard)
+for bad in ('','all','unknown'):
+    with patch.dict(os.environ,{'MYSQL_PROOF_PHASE':bad}):
+        try:guard.command('',None,None,None,None);raise AssertionError('invalid phase admitted')
+        except RuntimeError as error:assert 'fixed MYSQL_PROOF_PHASE' in str(error)
+with tempfile.TemporaryDirectory() as directory:
+    root=pathlib.Path(directory);source=['head','tree'];inventory={'source':'hash'}
+    for phase in PHASES:
+        folder=root/phase;folder.mkdir()
+        value={'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']),'modes':['create','verify'],'status':'passed'}
+        (folder/'receipt.json').write_text(json.dumps(value))
+    validate(root,source,inventory,'success')
+    for result in ('failure','cancelled',None):
+        try:validate(root,source,inventory,result);raise AssertionError('matrix failure admitted')
+        except ValueError:pass
+    receipt=root/'scalars/receipt.json';original=receipt.read_text()
+    for key,bad in [('source',['old','tree']),('coverage','wrong'),('premises',[]),('inventory',{}),('modes',['create'])]:
+        value=json.loads(original);value[key]=bad;receipt.write_text(json.dumps(value))
+        try:validate(root,source,inventory,'success');raise AssertionError('stale receipt admitted')
+        except ValueError:pass
+    receipt.unlink()
+    try:validate(root,source,inventory,'success');raise AssertionError('missing receipt admitted')
+    except ValueError:pass
+print('PASS fixed phase refusal and aggregate missing/stale/failure negatives')

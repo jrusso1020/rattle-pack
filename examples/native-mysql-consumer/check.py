@@ -1,5 +1,7 @@
 """Full external acceptance; authenticated theorem/contracts cache, no unproved fallback."""
 import os,pathlib,subprocess,tempfile,tarfile,shutil,json,hashlib
+phase=os.environ.get('MYSQL_PROOF_PHASE')
+if phase not in ('main','scalars','generated'):raise RuntimeError('MYSQL_PROOF_PHASE must name one fixed phase')
 repo=pathlib.Path(__file__).resolve().parents[2]
 report=pathlib.Path(os.environ['TMPDIR']).parent/'mysql-proof-report';report.mkdir(exist_ok=True)
 (report/'source.txt').write_text(subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True))
@@ -14,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
  cache=pathlib.Path(os.environ['BAZEL_DISK_CACHE'])
  if not cache.is_dir():raise RuntimeError('verified consumer seed missing; refusing cold package proof')
  flags+=['--disk_cache='+str(cache),'--nocache_test_results','--modify_execution_info=^(?!Rattle(Theorem|Contracts)$).*=+no-cache']
- for phase in ['main','scalars','generated']:
+ for phase in [phase]:
   report=pathlib.Path(os.environ['TMPDIR']).parent/'mysql-proof-report'/phase;report.mkdir(exist_ok=True)
   client=root/('consumer-'+phase);shutil.copytree(vendor/'examples/native-mysql-consumer',client)
   if phase!='main':
@@ -50,9 +52,11 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
     assert actual==expected,(actual,expected)
     for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
-    coverage='CRUD/no-op/pages/version-history/stale/missing/append-failure/rollback/reopen' if phase=='main' else ('bool/default/NULL/empty/UTF8/null-predicates/mixed-version/Date-default-NULL-bounds-edit-rollback-reopen/exact-Decimal-pair-default-NULL-bounds-rollback-reopen/Time-microsecond-default-NULL-bounds-rollback-reopen' if phase=='scalars' else 'generated-key/default/no-op/duplicate/rollback/trigger/explicit-ID/missing-ID/unsigned-overflow/reopen')
+    from phase_policy import coverage_for
+    coverage=coverage_for(phase)
+    (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines(),'inventory':json.loads((report.parent/'source-sha256.json').read_text()),'coverage':coverage,'premises':actual,'modes':['create','verify'],'status':'passed'},sort_keys=True))
     (report/'acceptance.txt').write_text('PASS '+phase+' full conditional proof/exact nine premises/'+coverage+'\n')
   finally:
    for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
     if file.is_file() and (file.name.endswith('.axioms') or file.name.endswith('.verdict')):shutil.copy2(file,report/file.name)
- (report.parent/'acceptance.txt').write_text('PASS main, scalars and generated independently proved and run sequentially\n')
+ (report.parent/'acceptance.txt').write_text('PASS selected phase independently proved and run create/reopen\n')

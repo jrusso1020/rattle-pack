@@ -25,6 +25,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [main, scalars, generated]
+    env:
+      MYSQL_PROOF_PHASE: ${{ matrix.phase }}
     if: >-
       (github.event_name == 'workflow_dispatch' && !inputs.same_run) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
@@ -159,6 +165,28 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: native-mysql-package-evidence
+          name: native-mysql-package-evidence-${{ matrix.phase }}
           path: ${{ runner.temp }}/mysql-proof-report
           retention-days: 7
+
+  acceptance:
+    name: Native MySQL all fixed phases
+    needs: package
+    if: always() && needs.package.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-mysql-package-evidence-*
+          path: receipts
+          digest-mismatch: error
+      - name: Validate fixed phase aggregation
+        run: python3 examples/native-mysql-consumer/test_matrix.py
+      - name: Require all exact-source phase receipts
+        env:
+          PHASE_RESULT: ${{ needs.package.result }}
+        run: python3 examples/native-mysql-consumer/aggregate.py receipts
