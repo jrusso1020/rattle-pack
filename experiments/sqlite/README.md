@@ -91,3 +91,37 @@ The experimental Notes generic storage implementation lives under
 `examples/notes/src/sqlite_runtime/`, loaded only by the SQLite feature. The
 default/native Notes model and concrete PostgreSQL handlers retain their original
 implementation; native flat staging excludes this Rust-only subdirectory.
+
+### Explicit driver BLOB experiment
+
+`Connection::typed_query` accepts explicit `TransportValue` parameters and expected
+`TransportKind` result columns. Binary parameters use SQLite BLOB binding, not
+hex Text or prefix inference. Binary result columns require actual SQLite BLOB
+storage before normalization into the existing bounded RawRows Binary codec.
+NULL and a present empty BLOB remain distinct. Raw Binary input is bounded at
+4095 bytes and normalized result bytes share the existing 1 MiB result budget.
+The low-level caller owns trusted SQL, transaction control and error handling.
+
+This is a driver experiment, not common Database/Session Binary support or a
+portable adapter parity claim. The existing shared traits, predicates, builders
+and default adapter remain unchanged; their non-PostgreSQL Binary rejection is
+retained and tested. The Rust driver now also links the macOS system sqlite3
+library, while Linux retains its existing libsqlite3.so.0 link.
+
+Native driver-only validation lives outside the ordinary adapter staging peer
+directory. Its explicit local transport types and two extra foreign operations
+are experimental trusted C contracts; runtime diagnostics do not prove them or
+constitute a native adapter theorem. The old supported acceptance path and its
+actual premise inventory remain separate. The private driver harness has passed
+its full theorem, typing, exact ten-used-premise conditional verdict and real
+SQLite execution. Those premises cover eight existing foreign operations and
+two BLOB operations; they trust C behavior and do not prove SQL semantics. The
+standalone hosted guard runs it after the original acceptance succeeds, within
+the same aggregate budget; package acceptance remains unchanged. The combined
+hosted path still requires normal CI validation.
+
+A future adapter-specific typed trait could offer concise explicit Binary calls,
+but changes the generic `D: Database` application contract. Integrating that
+capability must first preserve the legacy proof surface and pass measured native
+gates. No erased registry, implicit fallback, or hidden Binary enablement is
+introduced here.

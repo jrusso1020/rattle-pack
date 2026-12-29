@@ -5,7 +5,7 @@ The workflow refuses allocation without 24 GiB disk plus 6 GiB reserve;
 effective RAM/swap and ancestor headroom are checked before compiler launch.
 The original complete theorem and 12 GiB RAM/3900s budget are unchanged.
 """
-import json, os, pathlib, pwd, subprocess, sys, time, signal
+import json, os, pathlib, pwd, subprocess, sys, time, signal, hashlib
 GIB = 1024**3
 MEMORY, DEADLINE = 12*GIB, 3900
 
@@ -54,6 +54,36 @@ def command(unit, report, repo, rattle, work):
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
             sys.executable,str(pathlib.Path(__file__).resolve()),'inside',str(report)]
 
+DRIVER_SCOPE = 'private explicit raw SQLite driver; no public model capability'
+DRIVER_PREMISES = sorted(['sqlite_blob_driver::boundary::'+name for name in ('ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_finalize','ps_shape')]+['sqlite_blob_driver::blob_boundary::'+name for name in ('ps_bind_blob','ps_copy_blob')])
+
+def source_revision(repo):
+    return subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
+
+def driver_inputs(repo):
+    folder=repo/'native/sqlite/blob-driver'
+    inputs=json.loads((folder/'inputs.json').read_text())
+    expected={'main.rs','blob_driver.rs','blob_boundary.rt','blob_shim.c','proofs/Lib.antt','../adapter/boundary.rt','../adapter/shim.c','run.py'}
+    if set(inputs)!=expected:raise RuntimeError('private driver input scope mismatch')
+    for name,digest in inputs.items():
+        if hashlib.sha256((folder/name).read_bytes()).hexdigest()!=digest:raise RuntimeError('private driver input digest mismatch')
+    return inputs
+
+def validate_driver_receipt(value,source,inputs):
+    expected={'schema':1,'status':'passed','source':source,'inputs':inputs,'premises':DRIVER_PREMISES,'checks':{'theorem':True,'typing':True,'conditional_verdict':True,'runtime':True},'scope':DRIVER_SCOPE}
+    if value!=expected:raise RuntimeError('incomplete or stale private driver proof receipt')
+
+def run_driver_acceptance(report):
+    repo=pathlib.Path(__file__).resolve().parents[3]
+    destination=report/'blob-driver'
+    if destination.exists():raise RuntimeError('fresh private driver report required')
+    inputs=driver_inputs(repo);source=source_revision(repo)
+    result=subprocess.run([sys.executable,'native/sqlite/blob-driver/run.py','--full-proof'],env={**os.environ,'SQLITE_BLOB_DRIVER_REPORT':str(destination)})
+    if result.returncode:return result.returncode
+    if driver_inputs(repo)!=inputs or source_revision(repo)!=source:raise RuntimeError('private driver proof inputs changed')
+    validate_driver_receipt(json.loads((destination/'receipt.json').read_text()),source,inputs)
+    return 0
+
 def inside(report):
     (report/'ready').write_text('waiting for verified hard caps\n')
     deadline = time.monotonic()+45
@@ -62,8 +92,12 @@ def inside(report):
         time.sleep(.1)
     command = [sys.executable,'scripts/native-sqlite-package'] if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') == '1' else [sys.executable,'native/sqlite/adapter/run.py']
     result = subprocess.run(command)
-    (report/'compiler-result.json').write_text(json.dumps({'returncode':result.returncode}))
-    raise SystemExit(result.returncode)
+    code=result.returncode
+    if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':
+        (report/'adapter-result.json').write_text(json.dumps({'returncode':code}))
+        if code==0:code=run_driver_acceptance(report)
+    (report/'compiler-result.json').write_text(json.dumps({'returncode':code}))
+    raise SystemExit(code)
 
 def supervise(report, repo, rattle, work, unit):
     if not (CGROOT/'cgroup.controllers').exists() or not pathlib.Path('/run/systemd/system').exists():
