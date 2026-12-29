@@ -1,0 +1,66 @@
+name: Diagnostic Dispatch proof (not acceptance)
+on:
+  push:
+    branches: [sqlite/dispatch-concrete-probe]
+permissions:
+  contents: read
+jobs:
+  dispatch-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DB_EXAMPLE: dispatch
+    steps:
+      - name: Reserve temporary swap for native Rattle proofs
+        if: runner.environment == 'github-hosted'
+        run: |
+          free -h
+          df -h /var/tmp
+          swap=$(sudo mktemp /var/tmp/rattle-swap.XXXXXXXX)
+          sudo dd if=/dev/zero of="$swap" bs=1M count=16384 status=none
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
+          free -h
+          (while true; do
+            awk '/^MemAvailable:/ {m=$2} /^SwapTotal:/ {s=$2}
+                 /^SwapFree:/ {print m, s-$2}' /proc/meminfo
+            sleep 5
+          done) > "$RUNNER_TEMP/pressure" 2>/dev/null < /dev/null &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 944f031582876c593f9fcbf578917ce8a36125ff
+          persist-credentials: false
+      - name: Verify the exact reviewed source and record its receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 944f031582876c593f9fcbf578917ce8a36125ff
+          test "$(git rev-parse HEAD^{tree})" = bd9966b5c58b064d34d66d31fbc0b5e7565d0212
+          test -z "$(git status --porcelain --untracked-files=all)"
+          mkdir -p "$RUNNER_TEMP/dispatch-evidence"
+          git show -s --format='%H %T %P' HEAD | tee "$RUNNER_TEMP/dispatch-evidence/source.txt"
+          git ls-files -z | xargs -0 sha256sum > "$RUNNER_TEMP/dispatch-evidence/source-sha256.txt"
+      - name: Exercise the proved consumer against fresh PostgreSQL (cold)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/showcase "$DB_EXAMPLE" 2>&1 | tee "$RUNNER_TEMP/dispatch-evidence/showcase.log"
+      - name: Report sampled memory and paging
+        if: always() && runner.environment == 'github-hosted'
+        run: |
+          awk 'NF==2 {
+            if (!n++ || $1<low) low=$1
+            if ($2>peak) peak=$2
+          } END {
+            if (n) printf "%d samples, min available %.0f MiB, peak swap %.0f MiB\n", n, low/1024, peak/1024
+          }' "$RUNNER_TEMP/pressure"
+          grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
+          mkdir -p "$RUNNER_TEMP/dispatch-evidence"
+          cp "$RUNNER_TEMP/pressure" "$RUNNER_TEMP/dispatch-evidence/pressure.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: dispatch-only-diagnostic
+          path: ${{ runner.temp }}/dispatch-evidence/
+          if-no-files-found: error
+          retention-days: 7
