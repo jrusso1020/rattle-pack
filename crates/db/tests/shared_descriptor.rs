@@ -328,3 +328,126 @@ fn binary_builder_and_nested_predicates_reject_before_io() -> Result<(), BuildEr
     );
     Ok(())
 }
+
+#[test]
+fn binary_join_and_preload_plans_preflight_before_parent_io() -> Result<(), BuildError> {
+    fn relation() -> Result<pack_db::HasMany<Item, Blob>, BuildError> {
+        Ok(pack_db::HasMany::new(
+            |v: &Item| v.id,
+            |v: &Blob| v.id,
+            Item::id()?,
+            Blob::id()?,
+        ))
+    }
+    fn reject<Q: ReadQuery>(query: Q, dialect: Dialect) {
+        let mut calls = 0;
+        let result = query.run(dialect, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![])
+        });
+        assert!(matches!(
+            result,
+            Err(FetchError::Build(BuildError::UnsupportedDialect))
+        ));
+        assert_eq!(calls, 0);
+    }
+    for dialect in [Dialect::Sqlite, Dialect::Mysql] {
+        reject(
+            Item::select(PageLimit::new(1).unwrap())?.inner_join(relation()?)?,
+            dialect,
+        );
+        reject(
+            Item::select(PageLimit::new(1).unwrap())?
+                .preload(relation()?, Blob::select(PageLimit::new(1).unwrap())?),
+            dialect,
+        );
+        let mut outer = Item::select(PageLimit::new(1).unwrap())?;
+        outer.filter(relation()?.exists_where(Blob::payload()?.is_null())?)?;
+        reject(outer, dialect);
+        let value = Binary::new(&[0, 255]).unwrap();
+        let mut inner = Blob::select(PageLimit::new(1).unwrap())?;
+        let condition = Blob::payload()?
+            .is_in(std::slice::from_ref(&value))?
+            .or(Blob::payload()?.is_null())?;
+        assert_eq!(
+            condition.transport_values(),
+            &[pack_db::TransportValue::Binary(Some(vec![0, 255]))]
+        );
+        inner.filter(condition.clone().negate())?;
+        let mut outer = Item::select(PageLimit::new(1).unwrap())?;
+        outer.filter(Item::id()?.in_query(inner, Blob::id()?)?)?;
+        reject(outer, dialect);
+    }
+    let query = Item::select(PageLimit::new(1).unwrap())?
+        .inner_join(relation()?)?
+        .select(Item::id()?, Blob::id()?)?;
+    let mut calls = 0;
+    assert!(query
+        .run(Dialect::Sqlite, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![])
+        })
+        .is_ok());
+    assert_eq!(calls, 1);
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CopyBinary(u8);
+impl pack_db::BindValue for CopyBinary {
+    fn transport_kind() -> pack_db::TransportKind {
+        pack_db::TransportKind::Binary
+    }
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        pack_db::BindValue::to_bind_bytes(&Binary::new(&[self.0]).unwrap())
+    }
+    fn to_transport_value(&self) -> pack_db::TransportValue {
+        pack_db::TransportValue::Binary(Some(vec![self.0]))
+    }
+}
+impl pack_db::CastValue for CopyBinary {
+    fn cast_bytes(bytes: &[u8]) -> Result<Self, pack_db::FieldCode> {
+        if bytes.len() == 1 {
+            Ok(Self(bytes[0]))
+        } else {
+            Err(pack_db::FieldCode::InvalidValue)
+        }
+    }
+    fn decode_bytes(bytes: &[u8]) -> Result<Self, pack_db::FieldCode> {
+        let value = <Binary as pack_db::CastValue>::decode_bytes(bytes)?;
+        Self::cast_bytes(value.as_bytes())
+    }
+}
+impl pack_db::CustomField for CopyBinary {}
+model! { struct BinaryCursor("binary_cursor") { id:Id, marker:CopyBinary } }
+#[test]
+fn typed_binary_cursor_keeps_provenance_and_rejects_before_io() -> Result<(), BuildError> {
+    // Builtin Binary is not Copy; use the existing generic Copy+Ord cursor path.
+    for dialect in [Dialect::Sqlite, Dialect::Mysql, Dialect::Postgres] {
+        let query = BinaryCursor::select(PageLimit::new(1).unwrap())?.page_by(
+            (BinaryCursor::marker()?, BinaryCursor::id()?),
+            (Order::Asc, Order::Asc),
+            Some((CopyBinary(255), Id::new(1).unwrap())),
+        )?;
+        assert!(query
+            .transport_values()
+            .iter()
+            .any(|v| *v == pack_db::TransportValue::Binary(Some(vec![255]))));
+        let mut calls = 0;
+        let result = query.run(dialect, |_, _, _| {
+            calls += 1;
+            Ok::<_, ()>(vec![])
+        });
+        if dialect == Dialect::Postgres {
+            assert!(result.is_ok());
+            assert_eq!(calls, 1);
+        } else {
+            assert!(matches!(
+                result,
+                Err(FetchError::Build(BuildError::UnsupportedDialect))
+            ));
+            assert_eq!(calls, 0);
+        }
+    }
+    Ok(())
+}

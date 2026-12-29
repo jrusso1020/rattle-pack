@@ -375,7 +375,7 @@ pub trait BindValue {
     }
     fn to_bind_bytes(&self) -> Vec<u8>;
     /// Additive provenance seam; existing implementations remain text by default.
-    /// Query/write builders still use the legacy byte method until integrated.
+    /// Builders retain this owned value before explicit legacy lowering.
     fn to_transport_value(&self) -> crate::TransportValue {
         crate::TransportValue::Text(Some(self.to_bind_bytes()))
     }
@@ -568,6 +568,17 @@ fn render_order_terms(sql: &mut Vec<u8>, orderings: &[(&str, Sort)]) {
 }
 
 impl<M: Model> Select<M> {
+    /// Owned typed parameters in bind_values order, including LIMIT.
+    pub fn transport_values(&self) -> Vec<crate::TransportValue> {
+        self.filters
+            .iter()
+            .flat_map(|p| p.transport_bindings.clone())
+            .chain(std::iter::once(
+                Param::Limit(self.limit).to_transport_value(),
+            ))
+            .collect()
+    }
+
     pub(super) fn validate_transport(&self, include_result: bool) -> Result<(), BuildError> {
         self.validate_transport_for(self.dialect, include_result)
     }

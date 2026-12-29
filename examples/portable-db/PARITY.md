@@ -289,30 +289,31 @@ public Cargo engines and MySQL conditional native scalar proof remain required;
 SQLite Notes native acceptance does not cover this wall-clock fixture. Scalar
 proof resource fit remains unmeasured.
 
-### P8 prerequisite only: explicit Binary/Text transport provenance
+### P8 integrated Binary provenance; no BLOB driver enabled
 
-`BindValue::to_transport_value()` is additive and defaults to Text containing the
-unchanged legacy bytes. Binary overrides it with raw bytes; Param::Binary retains
-that variant while Param::Text never inspects prefixes. TransportValue preserves
-Text/Binary NULL and present-empty distinctions. Its pure into_text lowering
-rejects Binary, including Binary NULL, under TextOnly; an explicit
-PostgresBinaryHex choice reproduces the existing bounded PostgreSQL hex convention.
-Legacy to_bind_bytes/to_bytes behavior is unchanged. Debug output reports kind
-and length without exposing payload bytes.
+Existing/custom BindValue implementations default to Text. Binary and Param::Binary
+retain raw bytes; PostgreSQL explicitly lowers to its unchanged legacy hex bytes.
+Prefix-like Text remains Text. Columns retain declared format for nullable values;
+model! generates result metadata. Hand-written Model implementations must declare
+Binary through field_transport_kind and has_binary_fields. Public unbounded
+Column constructors retain compatibility and use declared model metadata.
 
-This is not a BLOB adapter or a newly enabled driver capability. Existing query/
-write builders still erase bindings to bytes, descriptors/predicates do not carry
-format metadata, and result rows still use the existing representation. End-to-end
-raw BLOB support must carry typed bind/result formats through those paths, use
-sqlite3_bind_blob/column_blob and explicit Connector/C BLOB metadata, and introduce
-reviewed named native contracts rather than reinterpret the old byte ABI. Result
-normalization must rely on engine-proven type metadata, never a byte prefix.
+Writes retain owned typed assignments/equalities through descriptors/statements.
+Predicates preserve provenance through composition, IN, cursors and cross-model
+subqueries/correlations. Joins check projections/conditions; preloads check their
+entire tree before parent I/O. SQLite/MySQL Binary inputs/results, including NULL
+and empty, reject before I/O. Supported-only join projections remain usable.
+Association keys remain sealed Id/Uuid. Builtin Binary is not a Copy cursor key;
+the generic cursor test uses an explicit Binary-marked prefix and final Id.
 
-Focused tests cover raw 00ff, empty, typed NULL, prefix-like Text/custom values,
-legacy hex preservation and capability rejection. A small standalone Rust wrapper
-executed the actual new transport/Binary/BindValue/Param sources and persisted test
-body against cached core types; this is not a full package build or engine test.
-The reviewed SQLite proof-input inventory changes four existing source digests
-and adds transport.rs (106 to 107 keys); mutation rejection passes. This input
-update establishes source identity only. All normal package/native proof gates
-remain required; no foreign premises, proof policy or driver ABI were changed.
+Session::fetch now validates raw Param queries against its dialect. Query::fetch
+retains its PostgreSQL legacy callback convention; other callback backends must
+use fetch_with_dialect. Untyped byte APIs cannot recover already erased types.
+Direct generated-write adapter entry points also check capability. No raw BLOB
+operations, driver ABI, foreign premises or proof-policy changes are introduced.
+
+Actual isolated Cargo compatibility tests cover provenance, NULL/empty/prefix Text,
+PostgreSQL bytes, nested non-Binary outer queries, associations/joins/preloads and
+cursor rejection. These are not real-engine BLOB or native theorem results. The
+exact source manifest is audited; hash updates establish identity, not proof.
+All normal native/package/CI gates remain required before publication.
