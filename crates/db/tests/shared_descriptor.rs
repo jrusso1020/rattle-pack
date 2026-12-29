@@ -226,6 +226,16 @@ fn binary_builder_and_nested_predicates_reject_before_io() -> Result<(), BuildEr
             self.calls += 1;
             Ok(vec![])
         }
+        fn select_typed(
+            &mut self,
+            _: &str,
+            _: &[&[u8]],
+            _: &[TransportValue],
+            _: &[TransportKind],
+            _: usize,
+        ) -> Result<RawRows, ()> {
+            panic!("capability-false adapter must use original select callback")
+        }
         fn select(&mut self, _: &str, _: &[&[u8]], _: usize) -> Result<RawRows, ()> {
             self.calls += 1;
             Ok(vec![])
@@ -242,6 +252,13 @@ fn binary_builder_and_nested_predicates_reject_before_io() -> Result<(), BuildEr
             self.calls += 1;
             Ok(vec![])
         }
+    }
+    for dialect in [Dialect::Postgres, Dialect::Mysql] {
+        let mut legacy = Fake { dialect, calls: 0 };
+        assert!(legacy
+            .all(Item::select(PageLimit::new(1).unwrap())?)
+            .is_ok());
+        assert_eq!(legacy.calls, 1);
     }
     let id = Id::new(1).unwrap();
     for raw in [vec![], vec![0, 255]] {

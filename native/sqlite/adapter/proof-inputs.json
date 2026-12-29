@@ -44,7 +44,7 @@
   "crates/db/model/src/migration.rs": "1574c45e3a1dbeb97489292e2ca5d0843197acfc011924748d65c44655e6f13d",
   "crates/db/model/src/association.rs": "e4b5f351ac5b6ce2f9c25272993348a31289d674961ebbfd8306bcd66c6e7705",
   "crates/db/model/src/select_tests.rs": "55e46107b984f177a1674fbdca4bd3176288dcc37be3cd1482db66eab43c0468",
-  "crates/db/model/src/database.rs": "2d5989e1bf592f6922eaee85cbee57fcbc10586c28be44cf233e69e316de2c43",
+  "crates/db/model/src/database.rs": "18035b057f3dd0373d0030d08d97d99f860d4d3fabaeaaadfe547df4f5333843",
   "crates/db/model/src/enumeration.rs": "82a2c6185b5eb9110afbe9b98a3afd59ea949a41c2ec0a4e8b33abe53579c159",
   "crates/db/model/src/schema.rs": "18ee3771c1cf60c4476b037b1c999c73764ccf602129c4dd045eb58834f26dac",
   "crates/db/model/src/key.rs": "72785903fd76201a301cca16d99366ab188d5bbc7dc08627e025f542c9ed8c69",

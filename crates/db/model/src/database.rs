@@ -71,7 +71,10 @@ macro_rules! read_methods {
     ($($access:ident)?) => {
         /// Read records in the requested order and page.
         fn all<Q: ReadQuery>(&$($access)? self, query: Q) -> Result<Vec<Q::Output>, FetchError<Self::Error>> {
-            query.run_typed(self.dialect(), self.supports_binary_transport(), |sql, params, typed, formats, max| self.select_typed(sql, params, typed, formats, max))
+            if !self.supports_binary_transport() {
+                return query.run(self.dialect(), |sql, params, max| self.select(sql, params, max));
+            }
+            query.run_typed(self.dialect(), true, |sql, params, typed, formats, max| self.select_typed(sql, params, typed, formats, max))
         }
 
         /// Read zero or one record, checking for a second match even on a one-row page.
