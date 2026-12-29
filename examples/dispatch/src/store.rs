@@ -389,16 +389,28 @@ pub struct EventDetails {
     pub project: Project,
 }
 
-/// Read the historical transition and current board context in one snapshot.
-pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<EventDetails> {
+fn event_row(
+    repo: &Postgres<'_>,
+    project: Id,
+    id: Id,
+    version: Id,
+) -> ResultOf<((Activity, Ticket), Project)> {
     let events = Activity::identity()?.select((id, version))?;
     let mut tickets = events.inner_join(Activity::parent()?)?;
     tickets.on(Ticket::project()?.eq(&project))?;
     let query = tickets.inner_join(Ticket::owner()?)?;
-    let ((event, ticket), owner) = repo
-        .optional(query)
+    repo.optional(query)
         .map_err(|_| Problem::Storage)?
-        .ok_or(Problem::Missing)?;
+        .ok_or(Problem::Missing)
+}
+
+fn checked_event(
+    row: ((Activity, Ticket), Project),
+    project: Id,
+    id: Id,
+    version: Id,
+) -> ResultOf<EventDetails> {
+    let ((event, ticket), owner) = row;
     if owner.id != project || ticket.id != id || event.version != version {
         return Err(Problem::Storage);
     }
@@ -407,6 +419,11 @@ pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<
         ticket,
         project: owner,
     })
+}
+
+/// Read the historical transition and current board context in one snapshot.
+pub fn event(repo: &Postgres<'_>, project: Id, id: Id, version: Id) -> ResultOf<EventDetails> {
+    checked_event(event_row(repo, project, id, version)?, project, id, version)
 }
 
 pub fn history(
