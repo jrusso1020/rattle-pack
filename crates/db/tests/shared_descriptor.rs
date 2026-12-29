@@ -451,3 +451,151 @@ fn typed_binary_cursor_keeps_provenance_and_rejects_before_io() -> Result<(), Bu
     }
     Ok(())
 }
+
+model! { struct EditPair("edit_pairs") { id:Id, a:Id, b:Id } }
+model! { struct WideClear("wide_clear") { id:Id,k1:Id,k2:Id,k3:Id,k4:Id,k5:Id,k6:Id,k7:Id,k8:Id,k9:Id,k10:Id,k11:Id,k12:Id,k13:Id,k14:Id,k15:Id,payload:Option<Binary>(8) } }
+#[test]
+fn edit_reset_and_static_null_keep_transport_metadata_in_sync() -> Result<(), BuildError> {
+    use pack_db::{Edit, TransportValue};
+    let original = EditPair {
+        id: Id::new(1).unwrap(),
+        a: Id::new(2).unwrap(),
+        b: Id::new(3).unwrap(),
+    };
+    let edit = || Edit::new(&original, EditPair::table()?, EditPair::id()?);
+    let changed = edit()?
+        .set(EditPair::a()?, &Id::new(4).unwrap())?
+        .set(EditPair::b()?, &Id::new(5).unwrap())?
+        .set(EditPair::a()?, &Id::new(6).unwrap())?
+        .into_update()
+        .unwrap()
+        .statement()?;
+    assert_eq!(
+        changed.descriptor().unwrap().transport_assignments,
+        vec![
+            ("b", TransportValue::Text(Some(b"5".to_vec()))),
+            ("a", TransportValue::Text(Some(b"6".to_vec())))
+        ]
+    );
+    assert_eq!(
+        changed.bindings(),
+        &[
+            Some(b"5".to_vec()),
+            Some(b"6".to_vec()),
+            Some(b"1".to_vec())
+        ]
+    );
+    let restored = edit()?
+        .set(EditPair::a()?, &Id::new(4).unwrap())?
+        .set(EditPair::b()?, &Id::new(5).unwrap())?
+        .set(EditPair::a()?, &original.a)?
+        .into_update()
+        .unwrap()
+        .statement()?;
+    assert_eq!(
+        restored.descriptor().unwrap().transport_assignments,
+        vec![("b", TransportValue::Text(Some(b"5".to_vec())))]
+    );
+    assert!(edit()?
+        .set(EditPair::a()?, &Id::new(4).unwrap())?
+        .set(EditPair::a()?, &original.a)?
+        .into_update()
+        .is_none());
+    let bound_null = Blob::update(Blob::id()?, &Id::new(1).unwrap())?
+        .set_null(Blob::payload()?)?
+        .bulk_statement()?;
+    assert_eq!(
+        bound_null.transport_inputs(),
+        &[
+            TransportValue::Binary(None),
+            TransportValue::Text(Some(b"1".to_vec()))
+        ]
+    );
+    let mut update = WideClear::update(WideClear::id()?, &Id::new(1).unwrap())?
+        .set_null(WideClear::payload()?)?;
+    for (index, column) in [
+        WideClear::k1()?,
+        WideClear::k2()?,
+        WideClear::k3()?,
+        WideClear::k4()?,
+        WideClear::k5()?,
+        WideClear::k6()?,
+        WideClear::k7()?,
+        WideClear::k8()?,
+        WideClear::k9()?,
+        WideClear::k10()?,
+        WideClear::k11()?,
+        WideClear::k12()?,
+        WideClear::k13()?,
+        WideClear::k14()?,
+        WideClear::k15()?,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        update = update.filter(column, &Id::new(index as i64 + 2).unwrap())?;
+    }
+    let clear = update.bulk_statement()?;
+    assert_eq!(clear.transport_inputs().len(), 16);
+    assert_eq!(clear.bindings().len(), 16);
+    for (index, value) in clear.transport_inputs().iter().enumerate() {
+        assert_eq!(
+            *value,
+            TransportValue::Text(Some((index + 1).to_string().into_bytes()))
+        );
+    }
+    assert!(clear.sql().contains("\"payload\" = NULL"));
+    assert!(!clear.supports_dialect(Dialect::Sqlite));
+    assert!(!clear.supports_dialect(Dialect::Mysql));
+    assert!(clear.supports_dialect(Dialect::Postgres));
+    Ok(())
+}
+
+struct DecodeOnly;
+impl pack_model::ReadField for DecodeOnly {
+    type Limit = ();
+    fn read_field(_: &pack_db::Row<'_>, _: usize, _: ()) -> Result<Self, pack_db::RowError> {
+        Ok(Self)
+    }
+}
+model! {struct ReadOnlyRecord("readonly_records"){id:Id,value:DecodeOnly}}
+#[test]
+fn external_read_field_does_not_require_bind_value() -> Result<(), BuildError> {
+    assert!(ReadOnlyRecord::table().is_ok());
+    assert_eq!(
+        <ReadOnlyRecord as pack_db::Model>::field_transport_kind("value"),
+        pack_db::TransportKind::Text
+    );
+    assert!(ReadOnlyRecord::select(PageLimit::new(1).unwrap())?
+        .run(Dialect::Sqlite, |_, _, _| Ok::<_, ()>(vec![]))
+        .is_ok());
+    Ok(())
+}
+
+#[test]
+fn direct_association_preload_preflights_target_before_link_io() -> Result<(), BuildError> {
+    let parent = Item {
+        id: Id::new(1).unwrap(),
+        value: Id::new(2).unwrap(),
+    };
+    let relation =
+        pack_db::HasMany::new(|v: &Item| v.id, |v: &Item| v.id, Item::id()?, Item::id()?);
+    let target =
+        pack_db::BelongsTo::new(|v: &Item| v.id, |v: &Blob| v.id, Item::id()?, Blob::id()?);
+    let through = relation.through(target);
+    let mut links = Item::select(PageLimit::new(2).unwrap())?;
+    links.with_dialect(Dialect::Sqlite);
+    let mut targets = Blob::select(PageLimit::new(2).unwrap())?;
+    targets.with_dialect(Dialect::Sqlite);
+    let mut calls = 0;
+    let outcome = through.preload_many(&[parent], links, targets, |_, _, _| {
+        calls += 1;
+        Ok::<_, ()>(vec![])
+    });
+    assert!(matches!(
+        outcome,
+        Err(pack_db::PreloadError::Build(BuildError::UnsupportedDialect))
+    ));
+    assert_eq!(calls, 0);
+    Ok(())
+}

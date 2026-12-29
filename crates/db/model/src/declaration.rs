@@ -7,6 +7,9 @@ use super::{ArrayElement, Binary, CustomField, PgArray, Row, RowError, Text};
 // and limit requirements on both sides of Option.
 #[doc(hidden)]
 pub trait ReadField: Sized {
+    fn transport_kind() -> super::TransportKind {
+        super::TransportKind::Text
+    }
     type Limit;
     const MAX: u16 = 0;
     fn valid_type() -> bool {
@@ -30,6 +33,9 @@ scalar_readers!(super::Id => id, super::Decimal => decimal, super::Uuid => uuid,
     super::Timestamp => timestamp, i64 => i64, bool => boolean);
 
 impl<T: CustomField> ReadField for T {
+    fn transport_kind() -> super::TransportKind {
+        <T as super::BindValue>::transport_kind()
+    }
     fn valid_type() -> bool {
         T::valid_declaration()
     }
@@ -58,6 +64,9 @@ impl ReadField for Text {
 }
 
 impl ReadField for Binary {
+    fn transport_kind() -> super::TransportKind {
+        super::TransportKind::Binary
+    }
     type Limit = u16;
     const MAX: u16 = Binary::MAX_BYTES;
     fn read_field(row: &Row<'_>, column: usize, limit: u16) -> Result<Self, RowError> {
@@ -242,8 +251,8 @@ macro_rules! declare_model {
         }
     };
     // Emit one reader per declaration. A second lock would define the same method twice.
-    (@transport Option<$inner:ty>) => { <$inner as $crate::BindValue>::transport_kind() };
-    (@transport $ty:ty) => { <$ty as $crate::BindValue>::transport_kind() };
+    (@transport Option<$inner:ty>) => { <$inner as $crate::ReadField>::transport_kind() };
+    (@transport $ty:ty) => { <$ty as $crate::ReadField>::transport_kind() };
     (@is_id Id) => { true };
     (@is_id $other:ident) => { false };
     (@lock $field:ident;) => {};

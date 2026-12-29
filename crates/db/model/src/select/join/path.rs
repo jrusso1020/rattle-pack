@@ -62,7 +62,13 @@ pub trait Path: Sized {
     type Last: Model;
     type Full;
     fn root(&self) -> &Select<Self::Root>;
-    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError>;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        if dialect == Dialect::Postgres {
+            Ok(())
+        } else {
+            Err(BuildError::UnsupportedDialect)
+        }
+    }
     fn last(&self) -> &Table<Self::Last>;
     fn full(&self) -> Self::Full;
     fn room(&self, terms: usize, bindings: usize) -> Result<(), BuildError>;

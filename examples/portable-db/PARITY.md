@@ -317,3 +317,12 @@ PostgreSQL bytes, nested non-Binary outer queries, associations/joins/preloads a
 cursor rejection. These are not real-engine BLOB or native theorem results. The
 exact source manifest is audited; hash updates establish identity, not proof.
 All normal native/package/CI gates remain required before publication.
+
+Review corrections preserve compatibility and parameter accuracy: declaration
+metadata follows ReadField (Text by default, Binary explicitly, CustomField via
+BindValue), so decode-only field implementations need no new binding trait.
+Edit replacement/restoration and oversized static NULL clears keep typed inputs
+aligned with actual bindings; static Binary expressions retain a separate
+capability flag. Direct two-stage association loads validate both queries before
+link I/O. Internal path/preload preflight defaults conservatively allow only the
+legacy PostgreSQL path when an implementation has no explicit capability check.

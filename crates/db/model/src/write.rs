@@ -121,6 +121,7 @@ pub struct Write<M: Model, Action> {
     table: Table<M>,
     fields: Vec<(Name, Binding)>,
     transport_fields: Vec<(Name, crate::TransportValue)>,
+    binary_expression: bool,
     transport_conditions: Vec<(Name, crate::TransportValue)>,
     action: Action,
     protected_keys: Vec<Name>,
@@ -287,6 +288,9 @@ impl<'a, M: Model> Edit<'a, M> {
             return Err(BuildError::ProtectedColumn);
         }
         self.update.fields.retain(|(field, _)| *field != name);
+        self.update
+            .transport_fields
+            .retain(|(field, _)| *field != name);
         self.update.action.resets.retain(|field| *field != name);
         Ok(())
     }
@@ -322,6 +326,7 @@ pub use descriptor::{WriteDescriptor, WriteKind};
 pub struct WriteStatement {
     descriptor: Option<WriteDescriptor>,
     transport_inputs: Vec<crate::TransportValue>,
+    binary_expression: bool,
     result_formats: Vec<crate::TransportKind>,
     sql: String,
     bindings: Vec<Binding>,
@@ -337,10 +342,11 @@ impl WriteStatement {
     }
     pub fn supports_dialect(&self, dialect: crate::Dialect) -> bool {
         dialect == crate::Dialect::Postgres
-            || (!self
-                .transport_inputs
-                .iter()
-                .any(|v| v.kind() == crate::TransportKind::Binary)
+            || (!self.binary_expression
+                && !self
+                    .transport_inputs
+                    .iter()
+                    .any(|v| v.kind() == crate::TransportKind::Binary)
                 && !self.result_formats.contains(&crate::TransportKind::Binary))
     }
 
@@ -547,6 +553,7 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
         bindings.iter().try_for_each(check_binding)?;
         Ok(BulkStatement(WriteStatement {
             descriptor: None,
+            binary_expression: self.binary_expression,
             transport_inputs,
             result_formats,
             sql,
@@ -562,6 +569,7 @@ impl<M: Model> Insert<M> {
             table,
             fields: Vec::new(),
             transport_fields: Vec::new(),
+            binary_expression: false,
             transport_conditions: Vec::new(),
             rules: Vec::new(),
             protected_keys: Vec::new(),
@@ -676,6 +684,7 @@ impl<M: Model> Update<M> {
             table,
             fields: Vec::new(),
             transport_fields: Vec::new(),
+            binary_expression: false,
             transport_conditions: Vec::new(),
             rules: Vec::new(),
             protected_keys: Vec::new(),
@@ -826,7 +835,12 @@ impl<M: Model> Update<M> {
             }
         }
         if clear {
+            self.binary_expression |= self
+                .transport_fields
+                .iter()
+                .any(|(_, value)| value.kind() == crate::TransportKind::Binary);
             self.fields.clear();
+            self.transport_fields.clear();
         }
         let sql = format!("UPDATE {} SET {}", self.target(), assignments.join(", "));
         let conditions = std::mem::take(&mut self.action.conditions);

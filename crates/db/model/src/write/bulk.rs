@@ -9,6 +9,13 @@ use super::{
 pub struct BulkStatement(pub(super) WriteStatement);
 
 impl BulkStatement {
+    pub fn transport_inputs(&self) -> &[crate::TransportValue] {
+        self.0.transport_inputs()
+    }
+    pub fn supports_dialect(&self, dialect: crate::Dialect) -> bool {
+        self.0.supports_dialect(dialect)
+    }
+
     pub fn sql(&self) -> &str {
         self.0.sql()
     }
@@ -114,6 +121,7 @@ impl<M: Model> Insert<M> {
             sql.push_str(&conflict);
             statements.push(BulkStatement(WriteStatement {
                 descriptor: None,
+                binary_expression: false,
                 transport_inputs,
                 result_formats,
                 sql,

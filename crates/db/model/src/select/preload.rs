@@ -238,7 +238,13 @@ impl<M: Model, A: Attach<M> + Nonempty> Preload<M, A> {
 // A path loads one slot per borrowed record, preserving input order.
 // Only after every branch succeeds do we move the records into the output.
 pub trait Attach<M: Model>: Sized {
-    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError>;
+    fn validate_transport(&self, dialect: Dialect) -> Result<(), BuildError> {
+        if dialect == Dialect::Postgres {
+            Ok(())
+        } else {
+            Err(BuildError::UnsupportedDialect)
+        }
+    }
     type Output;
     type Slot;
     fn width() -> usize {
