@@ -65,16 +65,19 @@ jobs:
           assert names==expected, names
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'sqlite-proof-report/allowed-foreign-contracts.json').write_text(json.dumps(names,indent=2))
           PY
-      - name: Reserve existing 16 GiB swap allowance
+      - name: Reserve bounded 24 GiB swap allowance
         run: |
           set -euo pipefail
           test -d /run/systemd/system
           test -r /sys/fs/cgroup/cgroup.controllers
           available=$(df --output=avail -B1 /var/tmp | tail -1)
-          (( available > 22 * 1024 * 1024 * 1024 ))
+          if (( available <= 30 * 1024 * 1024 * 1024 )); then
+            echo "Insufficient disk for 24 GiB swap plus 6 GiB reserve" >&2
+            exit 1
+          fi
           swap=$(sudo mktemp /var/tmp/sqlite-proof-swap.XXXXXXXX)
           echo "SQLITE_PROOF_SWAP=$swap" >> "$GITHUB_ENV"
-          sudo dd if=/dev/zero of="$swap" bs=1M count=16384 status=none
+          sudo dd if=/dev/zero of="$swap" bs=1M count=24576 status=none
           sudo mkswap "$swap"
           sudo swapon "$swap"
           cat /proc/swaps > "$RUNNER_TEMP/sqlite-proof-report/swaps.txt"
