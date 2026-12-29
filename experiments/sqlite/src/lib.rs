@@ -84,6 +84,12 @@ impl Connection {
         formats: &[TransportKind],
         max: usize,
     ) -> Result<RawRows, String> {
+        if params
+            .iter()
+            .any(|v| matches!(v,TransportValue::Binary(Some(raw)) if raw.len()>4095))
+        {
+            return Err("Binary input bound".into());
+        }
         let bytes = params
             .iter()
             .map(|v| match v {
@@ -202,8 +208,19 @@ impl Connection {
                                         sqlite3_column_text(t, i)
                                     };
                                     let length = sqlite3_column_bytes(t, i) as usize;
-                                    bytes =
-                                        bytes.checked_add(length).ok_or("result size overflow")?;
+                                    bytes = bytes
+                                        .checked_add(if binary {
+                                            if length > 4095 {
+                                                return Err("BLOB exceeds Binary bound".into());
+                                            }
+                                            length
+                                                .checked_mul(2)
+                                                .and_then(|n| n.checked_add(2))
+                                                .ok_or("result size overflow")?
+                                        } else {
+                                            length
+                                        })
+                                        .ok_or("result size overflow")?;
                                     if bytes > 1048576 {
                                         return Err("result byte cap".into());
                                     }

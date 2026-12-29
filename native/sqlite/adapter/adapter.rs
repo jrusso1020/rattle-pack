@@ -36,6 +36,20 @@ impl Sqlite {
         Ok(c)
     }
 }
+fn legacy_read_request(
+    legacy: &[&[u8]],
+    typed: &[TransportValue],
+    formats: &[TransportKind],
+) -> Result<bool, String> {
+    if !formats.is_empty() {
+        return Ok(false);
+    }
+    if typed.is_empty() {
+        return Ok(true);
+    }
+    if typed.len()!=legacy.len() || !typed.iter().zip(legacy).all(|(value,bytes)| matches!(value,TransportValue::Text(Some(raw)) if raw.as_slice()==*bytes)){return Err("invalid legacy read metadata".into());}
+    Ok(true)
+}
 impl Database for Sqlite {
     type Error = String;
     type Tx = SqliteSession;
@@ -53,6 +67,9 @@ impl Database for Sqlite {
         formats: &[TransportKind],
         max: usize,
     ) -> Result<RawRows, String> {
+        if legacy_read_request(legacy, typed, formats)? {
+            return self.select(sql, legacy, max);
+        }
         self.connect()?.query_typed(
             sql,
             &legacy.iter().map(|b| Some(*b)).collect::<Vec<_>>(),
@@ -106,6 +123,9 @@ impl Session for SqliteSession {
         formats: &[TransportKind],
         max: usize,
     ) -> Result<RawRows, String> {
+        if legacy_read_request(legacy, typed, formats)? {
+            return self.select(sql, legacy, max);
+        }
         self.run(|c| {
             c.query_typed(
                 sql,

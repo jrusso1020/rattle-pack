@@ -42,13 +42,20 @@ impl Connection {
                 return Err("typed shape".into());
             }
             for (value, legacy) in values.iter().zip(params) {
-                if value
-                    .clone()
-                    .into_text(crate::pack_db::TextEncoding::PostgresBinaryHex)
-                    .map_err(|_| "typed binding")?
-                    .as_deref()
-                    != *legacy
-                {
+                let matches = match value {
+                    crate::pack_db::TransportValue::Text(raw) => raw.as_deref() == *legacy,
+                    crate::pack_db::TransportValue::Binary(None) => legacy.is_none(),
+                    crate::pack_db::TransportValue::Binary(Some(raw)) => {
+                        if raw.len() > 4095 {
+                            return Err("binary limit".into());
+                        }
+                        let binary =
+                            crate::pack_db::Binary::new(raw).map_err(|_| "binary limit")?;
+                        let encoded = crate::pack_db::BindValue::to_bind_bytes(&binary);
+                        Some(encoded.as_slice()) == *legacy
+                    }
+                };
+                if !matches {
                     return Err("typed binding mismatch".into());
                 }
             }
@@ -93,11 +100,18 @@ impl Connection {
             }
             let mut row = Vec::new();
             for column in 0..columns {
-                let mut bytes = vec![0u8; 8192];
                 let mut copied = 0;
                 let binary = typed.is_some_and(|(_, formats)| {
                     formats[column] == crate::pack_db::TransportKind::Binary
                 });
+                let remaining = 1048576usize.checked_sub(size).ok_or("byte cap")?;
+                let capacity = if binary {
+                    remaining.saturating_sub(2) / 2
+                } else {
+                    remaining
+                };
+                let capacity = capacity.min(if binary { 4095 } else { 8192 });
+                let mut bytes = vec![0u8; capacity];
                 let status = if binary {
                     ps_copy_blob(
                         statement.id,
@@ -118,12 +132,17 @@ impl Connection {
                 } else if status == 0 {
                     bytes.truncate(copied);
                     if binary {
+                        if remaining < 2 {
+                            return Err("byte cap".into());
+                        }
                         let value =
                             crate::pack_db::Binary::new(&bytes).map_err(|_| "binary limit")?;
                         bytes = crate::pack_db::BindValue::to_bind_bytes(&value);
                     }
                     size = size.checked_add(bytes.len()).ok_or("byte overflow")?;
-                    if size > 1048576 { return Err("byte cap".into()); }
+                    if size > 1048576 {
+                        return Err("byte cap".into());
+                    }
                     row.push(Some(bytes));
                 } else {
                     return Err("native copy".into());

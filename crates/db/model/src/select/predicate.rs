@@ -83,6 +83,28 @@ enum Expression {
     Not(Box<Self>),
 }
 
+impl Expression {
+    fn sqlite_binary_safe(&self) -> bool {
+        match self {
+            Self::False => true,
+            Self::Test { op, .. } => matches!(
+                op,
+                Operator::Equal
+                    | Operator::Greater
+                    | Operator::Less
+                    | Operator::In
+                    | Operator::IsNull
+                    | Operator::IsNotNull
+            ),
+            Self::And(parts) | Self::Or(parts) => {
+                parts.0.sqlite_binary_safe() && parts.1.sqlite_binary_safe()
+            }
+            Self::Not(inner) => inner.sqlite_binary_safe(),
+            _ => false,
+        }
+    }
+}
+
 /// An owned, reusable condition. All values are separate bindings.
 /// Build leaves on typed columns and attach the result with [super::Select::filter].
 #[must_use]
@@ -528,7 +550,24 @@ impl<M: Model> Predicate<M> {
         &self.transport_bindings
     }
     pub(super) fn validate_transport(&self, dialect: super::Dialect) -> Result<(), BuildError> {
+        self.validate_transport_capability(dialect, false)
+    }
+    pub(super) fn validate_transport_capability(
+        &self,
+        dialect: super::Dialect,
+        binary: bool,
+    ) -> Result<(), BuildError> {
+        let binary = binary && dialect == super::Dialect::Sqlite;
+        let has_binary = self.binary_columns
+            || self
+                .transport_bindings
+                .iter()
+                .any(|v| v.kind() == super::super::TransportKind::Binary);
+        if binary && has_binary && !self.expr.sqlite_binary_safe() {
+            return Err(BuildError::UnsupportedDialect);
+        }
         if dialect != super::Dialect::Postgres
+            && !binary
             && (self.binary_columns
                 || self
                     .transport_bindings

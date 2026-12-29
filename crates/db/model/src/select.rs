@@ -43,11 +43,7 @@ pub trait ReadQuery: sealed::Sealed {
     {
         let _ = binary;
         self.run(dialect, |sql, params, max| {
-            let values = params
-                .iter()
-                .map(|p| super::TransportValue::Text(Some(p.to_vec())))
-                .collect::<Vec<_>>();
-            execute(sql, params, &values, &[], max)
+            execute(sql, params, &[], &[], max)
         })
     }
 
@@ -124,15 +120,11 @@ impl<M: Model> ReadQuery for Select<M> {
     {
         if !binary || dialect != Dialect::Sqlite {
             return self.run(dialect, |sql, params, max| {
-                let values = params
-                    .iter()
-                    .map(|p| super::TransportValue::Text(Some(p.to_vec())))
-                    .collect::<Vec<_>>();
-                execute(sql, params, &values, &[], max)
+                execute(sql, params, &[], &[], max)
             });
         }
         self.with_dialect(dialect);
-        self.validate_transport_for(Dialect::Postgres, true)?;
+        self.validate_transport_capability(dialect, true, true)?;
         let values = self.transport_values();
         let formats = self
             .table
@@ -654,7 +646,17 @@ impl<M: Model> Select<M> {
         dialect: Dialect,
         include_result: bool,
     ) -> Result<(), BuildError> {
+        self.validate_transport_capability(dialect, include_result, false)
+    }
+    fn validate_transport_capability(
+        &self,
+        dialect: Dialect,
+        include_result: bool,
+        binary: bool,
+    ) -> Result<(), BuildError> {
+        let binary = binary && dialect == Dialect::Sqlite;
         if dialect != Dialect::Postgres
+            && !binary
             && ((include_result
                 && self
                     .table
@@ -669,7 +671,7 @@ impl<M: Model> Select<M> {
             return Err(BuildError::UnsupportedDialect);
         }
         for filter in &self.filters {
-            filter.validate_transport(dialect)?;
+            filter.validate_transport_capability(dialect, binary)?;
         }
         Ok(())
     }

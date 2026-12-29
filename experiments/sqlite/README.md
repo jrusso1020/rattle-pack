@@ -117,3 +117,10 @@ reopens it inside each check. These establish distinct persistence checks, not a
 cross-process BLOB persistence theorem. The generated main/blob sibling layout
 has not yet passed local Bazel package analysis. Pinned native bodies/link and
 explicitly unproved runtime diagnostics are separate from conditional verification.
+
+Binary predicates in the typed SQLite path are limited to equality, comparisons,
+IN, NULL checks and boolean composition. The capability does not enable
+PostgreSQL-only expressions or Binary subqueries/cursors. Legacy non-Binary
+query families use their original callback without reconstructing typed Text
+payloads. Both drivers count normalized RawRows bytes against the same 1 MiB
+limit and reject oversized BLOB copying before allocation/hex expansion.

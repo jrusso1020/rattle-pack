@@ -326,6 +326,23 @@ fn binary_builder_and_nested_predicates_reject_before_io() -> Result<(), BuildEr
         null.descriptor().unwrap().transport_assignments[1].1,
         TransportValue::Binary(None)
     );
+    // SQLite's explicit BLOB capability must not enable PostgreSQL-only expressions.
+    let term = pack_db::Text::parse(b"x", 8).unwrap();
+    let mut query = Blob::select(PageLimit::new(1).unwrap())?;
+    query.filter(
+        pack_db::Column::<Blob, pack_db::Text>::new("payload")?
+            .ilike(pack_db::LikePattern::Literal(&term))?,
+    )?;
+    let mut calls = 0;
+    let result = query.run_typed(Dialect::Sqlite, true, |_, _, _, _, _| {
+        calls += 1;
+        Ok::<RawRows, ()>(vec![])
+    });
+    assert!(matches!(
+        result,
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+    assert_eq!(calls, 0);
     Ok(())
 }
 

@@ -65,6 +65,15 @@ impl Database for Sqlite {
         formats: &[TransportKind],
         max: usize,
     ) -> Result<RawRows, String> {
+        if formats.is_empty() {
+            if typed.iter().any(|v| v.kind() == TransportKind::Binary) {
+                return Err("Binary result format required".into());
+            }
+            if !typed.is_empty() {
+                validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
+            }
+            return self.select(sql, legacy, max);
+        }
         validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
         self.connect()?.typed_query(sql, typed, formats, max)
     }
@@ -112,6 +121,15 @@ impl Session for SqliteSession {
         formats: &[TransportKind],
         max: usize,
     ) -> Result<RawRows, String> {
+        if formats.is_empty() {
+            if typed.iter().any(|v| v.kind() == TransportKind::Binary) {
+                return Err("Binary result format required".into());
+            }
+            if !typed.is_empty() {
+                validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
+            }
+            return self.select(sql, legacy, max);
+        }
         validate_typed(&legacy.iter().map(|v| Some(*v)).collect::<Vec<_>>(), typed)?;
         self.run(|connection| connection.guarded_typed_query(sql, typed, formats, max))
     }
