@@ -79,9 +79,19 @@ jobs:
           git init -q upstream
           git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
           git -C upstream checkout -q FETCH_HEAD
-          "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
-          mkdir -p upstream/rattle/build
-          mv tools/bin/rattle upstream/rattle/build/
+          if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
+            # Conservative extraction/unpack + swap/reserve budget; not a measured peak.
+            available=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)
+            (( available >= 32 * 1024 * 1024 * 1024 ))
+            "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools"
+            mkdir -p upstream/rattle/build
+            cp tools/bin/rattle upstream/rattle/build/
+            du -sb tools > "$RUNNER_TEMP/mysql-proof-report/native-layout-bytes.txt"
+          else
+            "$GITHUB_WORKSPACE/scripts/fetch-rattle" "$RUNNER_TEMP/tools" --bazel
+            mkdir -p upstream/rattle/build
+            mv tools/bin/rattle upstream/rattle/build/
+          fi
           tar -xzf tools/checked.tar.gz -C upstream/rattle/build
       - name: Reserve swap and start disposable pinned MySQL
         run: |
@@ -104,10 +114,24 @@ jobs:
             sleep .5
           done
           test "$ready" = true
+          if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
+            docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_large(id BIGINT PRIMARY KEY,payload BLOB);INSERT INTO public.raw_large VALUES(1,REPEAT(CHAR(0),4096));CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
+          fi
           docker exec "$name" mysql -h127.0.0.1 -uroot -N -e 'SELECT VERSION()' > "$RUNNER_TEMP/mysql-proof-report/server-version.txt"
           port=$(docker port "$name" 3306/tcp | awk -F: '{print $NF}')
           echo "MYSQL_TEST_PORT=$port" >> "$GITHUB_ENV"
           docker image inspect mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea > "$RUNNER_TEMP/mysql-proof-report/engine-image.json"
+      - name: Prepare pinned private raw-driver native layout
+        if: matrix.phase == 'main'
+        run: |
+          # Reuse the one full pinned main layout; no second download/extraction.
+          available=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)
+          (( available >= 6 * 1024 * 1024 * 1024 ))
+          df -B1 "$RUNNER_TEMP" > "$RUNNER_TEMP/mysql-proof-report/disk-after-swap.txt"
+          test -x "$RUNNER_TEMP/tools/bin/rattle"
+          test -d "$RUNNER_TEMP/tools/toolchain/root"
+          for step in bodies theorem verdict; do test -f "$RUNNER_TEMP/tools/toolchain/steps/$step.args"; done
+          echo "MYSQL_RAW_RATTLE_HOME=$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
       - name: Authenticate matching main consumer receipt
         if: ${{ !inputs.same_run }}
         id: seed

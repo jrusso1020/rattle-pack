@@ -50,3 +50,19 @@ int pm_next(void*p){Rows*r=p;int status=mysql_stmt_fetch(r->s->stmt);if(status==
 unsigned long pm_length(void*p,unsigned int i){Rows*r=p;return i<r->count?r->length[i]:0;}
 int pm_null(void*p,unsigned int i){Rows*r=p;return i<r->count?r->nulls[i]:1;}
 int pm_copy_column(void*p,unsigned int i,unsigned char*out,unsigned long length){Rows*r=p;if(i>=r->count||length!=r->length[i])return 1;MYSQL_BIND b;memset(&b,0,sizeof(b));my_bool error=0;b.buffer_type=MYSQL_TYPE_STRING;b.buffer=out;b.buffer_length=length;b.error=&error;return mysql_stmt_fetch_column(r->s->stmt,&b,i,0)||error;}
+/* Explicit raw BLOB path. Legacy text bindings/results above are unchanged. */
+int pm_bind_blob(void*p,unsigned int i,const unsigned char*v,unsigned long n,int null){
+ Stmt*s=p;if(i>=s->count||n>4095)return 1;s->lens[i]=n;s->nulls[i]=null!=0;
+ s->params[i].buffer_type=MYSQL_TYPE_BLOB;s->params[i].buffer=(void*)v;s->params[i].buffer_length=n;s->params[i].length=&s->lens[i];s->params[i].is_null=&s->nulls[i];return 0;
+}
+int pm_blob_scalar(void*p,unsigned char*out,unsigned long cap,unsigned long*len,int*null){
+ Stmt*s=p;if(mysql_stmt_field_count(s->stmt)!=1||cap>4095)return 1;
+ MYSQL_RES*meta=mysql_stmt_result_metadata(s->stmt);if(!meta)return 1;
+ MYSQL_FIELD*f=mysql_fetch_fields(meta);int binary=f&&f[0].charsetnr==63&&(f[0].type==MYSQL_TYPE_TINY_BLOB||f[0].type==MYSQL_TYPE_MEDIUM_BLOB||f[0].type==MYSQL_TYPE_LONG_BLOB||f[0].type==MYSQL_TYPE_BLOB);mysql_free_result(meta);if(!binary)return 1;
+ MYSQL_BIND b;my_bool isnull=0,error=0;memset(&b,0,sizeof(b));*len=0;*null=0;
+ b.buffer_type=MYSQL_TYPE_BLOB;b.buffer=out;b.buffer_length=cap;b.length=len;b.is_null=&isnull;b.error=&error;
+ if(mysql_stmt_bind_result(s->stmt,&b))return 1;
+ int rc=mysql_stmt_fetch(s->stmt);if(rc!=0||error||*len>cap||*len>4095)return 1;*null=isnull;
+ if(mysql_stmt_fetch(s->stmt)!=MYSQL_NO_DATA){return 1;}
+ return 0;
+}

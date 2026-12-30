@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
     assert actual==expected,(actual,expected)
     for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
+    private_spec=importlib.util.spec_from_file_location('raw_blob_gate',repo/'experiments/mysql/blob-driver/gate.py');private_gate=importlib.util.module_from_spec(private_spec);private_spec.loader.exec_module(private_gate)
+    private_gate.after_phase(phase,repo,report)
     from phase_policy import coverage_for
     coverage=coverage_for(phase)
     (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines(),'inventory':json.loads((report.parent/'source-sha256.json').read_text()),'coverage':coverage,'premises':actual,'modes':['create','verify'],'status':'passed'},sort_keys=True))
