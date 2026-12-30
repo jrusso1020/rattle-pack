@@ -145,4 +145,93 @@ impl TypedSqlite {
             }
         }
     }
+    pub fn find<M: Model, T: BindValue>(
+        &self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+    ) -> Result<Option<M>, String> {
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        if schema != "public" {
+            return Err("unsupported read schema".into());
+        }
+        let mut check = Select::new(table, PageLimit::new(2).unwrap());
+        check.eq(&key, value).map_err(|e| format!("{e:?}"))?;
+        let typed = value.to_transport_value();
+        if !matches!(typed, TransportValue::Text(Some(_))) {
+            return Err("unsupported key transport".into());
+        }
+        if typed
+            .clone()
+            .into_text(TextEncoding::TextOnly)
+            .map_err(|_| "invalid key transport")?
+            != Some(value.to_bind_bytes())
+        {
+            return Err("invalid key transport".into());
+        }
+        let names = columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("SELECT {names} FROM main.\"{name}\" WHERE \"{key_name}\"=?1 LIMIT 2");
+        let formats = columns
+            .iter()
+            .map(|n| M::field_transport_kind(n))
+            .collect::<Vec<_>>();
+        let raw = match &typed {
+            TransportValue::Text(Some(b)) => b,
+            _ => return Err("key transport".into()),
+        };
+        let fs = formats
+            .iter()
+            .map(|f| {
+                if *f == TransportKind::Binary {
+                    Format::Blob
+                } else {
+                    Format::Text
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
+        let mut rows = c.blob_query(&sql, &[Value::Text(Some(raw))], &fs, 2)?;
+        if rows.len() > 1 {
+            return Err("multiple models for key".into());
+        }
+        match rows.pop() {
+            None => Ok(None),
+            Some(mut row) => {
+                if row.len() != fs.len() {
+                    return Err("result shape".into());
+                }
+                let mut total = 0usize;
+                for (v, f) in row.iter().zip(&fs) {
+                    if let Some(b) = v {
+                        let n = if matches!(f, Format::Blob) {
+                            b.len()
+                                .checked_mul(2)
+                                .and_then(|n| n.checked_add(2))
+                                .ok_or("result size")?
+                        } else {
+                            b.len()
+                        };
+                        total = total.checked_add(n).ok_or("result size")?;
+                        if total > 1048576 {
+                            return Err("result cap".into());
+                        }
+                    }
+                }
+                for (v, f) in row.iter_mut().zip(fs) {
+                    if let (Some(b), Format::Blob) = (v, f) {
+                        *b = Binary::new(b).map_err(|_| "binary result")?.to_bind_bytes();
+                    }
+                }
+                M::from_row(&row)
+                    .map(Some)
+                    .map_err(|_| String::from("decode"))
+            }
+        }
+    }
 }
