@@ -1,0 +1,21 @@
+[
+  "pack_mysql_native::boundary::mn_bind",
+  "pack_mysql_native::boundary::mn_close",
+  "pack_mysql_native::boundary::mn_control",
+  "pack_mysql_native::boundary::mn_execute",
+  "pack_mysql_native::boundary::mn_insert_metadata",
+  "pack_mysql_native::boundary::mn_open",
+  "pack_mysql_native::boundary::mn_prepare",
+  "pack_mysql_native::boundary::mn_rows",
+  "pack_mysql_native::boundary::mn_scalar",
+  "pack_mysql_typed::blob_boundary::mn_bind_blob",
+  "pack_mysql_typed::blob_boundary::mn_blob",
+  "pack_mysql_typed::boundary::mn_bind",
+  "pack_mysql_typed::boundary::mn_close",
+  "pack_mysql_typed::boundary::mn_control",
+  "pack_mysql_typed::boundary::mn_execute",
+  "pack_mysql_typed::boundary::mn_insert_metadata",
+  "pack_mysql_typed::boundary::mn_open",
+  "pack_mysql_typed::boundary::mn_prepare",
+  "pack_mysql_typed::boundary::mn_scalar"
+]

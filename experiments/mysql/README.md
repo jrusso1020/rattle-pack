@@ -195,3 +195,31 @@ and Debian `libmariadb-dev`/`libmariadb3` version `1:10.11.19-0+deb12u1`.
 The raw example expects a fresh synthetic `public` database on loopback port 3306;
 run `cargo run --example raw_blob -- create`, then a separate invocation with
 `verify`. It is not a test against an existing application database.
+
+## Explicit keyed typed INSERT (experimental)
+
+`TypedMysql::open(port)?.insert_with_key(change, Model::id()?)` accepts the existing
+model builder plus an explicit `Column<M,Id>`. This extra key argument differs
+from SQLite. Only present canonical Id assignments to literal `id`, plain inserts,
+and actual single-column InnoDB PRIMARY KEY tables are supported. Prepared
+information_schema queries check engine and key before writing; the shared table
+metadata getter does not prove uniqueness. Tables must be trigger-free (checked before writing), and schema must remain stable;
+concurrent DDL is outside this experiment. Returned key bytes must exactly match
+the canonical caller Id before decoding or commit.
+
+There is no RETURNING rewrite. One owned transaction inserts once, reads each
+ordered column by the same key while its inserted row stays locked, decodes the
+model, then commits. Any readback/decode failure rolls back. Existing scalar/BLOB
+operations require exactly one row. Caps: 16 non-NULL bindings, Text8192, raw
+Binary4095, existing normalized row budget. Both native packages share one C
+registry. No ABI or shared generic execution hooks change. Generated IDs, arbitrary
+UNIQUE targets, bulk/upsert/update and public typed Binary reads remain unsupported.
+
+Cargo check --tests passed with existing Linux dependencies; native compiler/link
+diagnostics passed. P10b actual engine execution and package formal verdict remain
+pending. Automatic review denied a new local apt dependency download; no retry or
+workaround occurred. Normal fresh Cargo checking includes the new fixture. Exact
+owner branch mysql/native-typed-insert additionally appends native package/cache/
+19-premise/create/verify/physical/rollback acceptance to the existing main guard.
+Aggregate requires a fifth nested receipt there; old routes still require four.
+All old phases and 12GiB/16GiB-swap/3900s limits remain; proof fit is unmeasured.
