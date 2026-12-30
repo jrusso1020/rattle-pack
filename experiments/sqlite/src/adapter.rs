@@ -488,13 +488,45 @@ impl TypedSqlite {
         c.execute("BEGIN IMMEDIATE")?;
         let result = (|| {
             let triggers = c.typed_query(
-                "SELECT name FROM public.sqlite_schema WHERE type='trigger' AND tbl_name=?1",
+                "SELECT name FROM public.sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE",
                 &[TransportValue::Text(Some(d.table.as_bytes().to_vec()))],
                 &[TransportKind::Text],
                 1,
             )?;
             if !triggers.is_empty() {
                 return Err("trigger-free table required".into());
+            }
+            let table_name = [TransportValue::Text(Some(d.table.as_bytes().to_vec()))];
+            let primary = c.typed_query(
+                "SELECT name,type,pk FROM pragma_table_info(?1,'public') WHERE pk>0",
+                &table_name,
+                &[
+                    TransportKind::Text,
+                    TransportKind::Text,
+                    TransportKind::Text,
+                ],
+                2,
+            )?;
+            if primary.len() != 1
+                || primary[0].len() != 3
+                || !primary[0][0]
+                    .as_ref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(b"id"))
+                || !primary[0][1]
+                    .as_ref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(b"INTEGER"))
+                || primary[0][2].as_deref() != Some(b"1")
+            {
+                return Err("canonical INTEGER rowid key required".into());
+            }
+            let indexes = c.typed_query(
+                "SELECT name FROM pragma_index_list(?1,'public') WHERE origin='pk'",
+                &table_name,
+                &[TransportKind::Text],
+                1,
+            )?;
+            if !indexes.is_empty() {
+                return Err("canonical INTEGER rowid key required".into());
             }
             let rows = c.typed_query(&sql, &values, &d.result_formats, 1)?;
             if rows.is_empty() {

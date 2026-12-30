@@ -15,6 +15,23 @@ fn main() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, Id::new(17).unwrap());
+    if mode == "reject-update" {
+        let typed = TypedSqlite::open(path.clone()).unwrap();
+        let change = typed_updates::BinaryMutation::update(
+            typed_updates::BinaryMutation::id().unwrap(),
+            &Id::new(1).unwrap(),
+        )
+        .unwrap()
+        .set(
+            typed_updates::BinaryMutation::payload().unwrap(),
+            &Binary::new(&[]).unwrap(),
+        )
+        .unwrap();
+        assert!(typed
+            .update_with_key(change, typed_updates::BinaryMutation::id().unwrap())
+            .is_err());
+        return;
+    }
     assert!(mode == "create" || mode == "verify");
     let typed = TypedSqlite::open(path.clone()).unwrap();
     if mode == "verify" {

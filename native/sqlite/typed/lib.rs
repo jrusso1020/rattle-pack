@@ -248,8 +248,9 @@ impl TypedSqlite {
         let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
         control(&mut c, "BEGIN IMMEDIATE")?;
         let result = (|| {
+            require_rowid_key(&mut c, d.table)?;
             let triggers = c.blob_query(
-                "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1",
+                "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE",
                 &[Value::Text(Some(d.table.as_bytes()))],
                 &[Format::Text],
                 1,
@@ -395,4 +396,21 @@ impl TypedSqlite {
             }
         }
     }
+}
+
+// Fixed metadata SQL only. The private unscoped prepare admits informational
+// PRAGMA virtual tables; the table name remains a separate bound value.
+fn require_rowid_key(c: &mut Connection, table: &str) -> Result<(), String> {
+    for (sql,expected) in [
+  ("SELECT COUNT(*) FROM pragma_table_info(?1,'main') WHERE pk>0",b"1".as_slice()),
+  ("SELECT COUNT(*) FROM pragma_table_info(?1,'main') WHERE name='id' COLLATE NOCASE AND type='INTEGER' COLLATE NOCASE AND pk=1",b"1".as_slice()),
+  ("SELECT COUNT(*) FROM pragma_index_list(?1,'main') WHERE origin='pk'",b"0".as_slice())
+ ] {
+  let stmt=c.prepare_mode(sql.as_bytes(),false).ok_or("key metadata prepare")?;
+  if boundary::ps_bind(stmt.id,1,table.as_bytes(),0)!=0||boundary::ps_step(stmt.id)!=2{return Err("key metadata".into());}
+  let mut bytes=vec![0;32];let mut copied=0;
+  if boundary::ps_copy(stmt.id,0,&mut bytes,&mut copied)!=0||copied>bytes.len(){return Err("key metadata copy".into());}
+  bytes.truncate(copied);if bytes!=expected||boundary::ps_step(stmt.id)!=3{return Err("canonical INTEGER primary key required".into());}
+ }
+    Ok(())
 }

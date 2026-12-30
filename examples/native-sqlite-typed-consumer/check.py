@@ -17,6 +17,8 @@ with tempfile.TemporaryDirectory(prefix='sqlite-typed-consumer-') as directory:
  with sqlite3.connect(database) as c:c.execute("INSERT INTO wrong_blobs VALUES(2,'wrong')")
  run([str(binary),str(database),'verify'])
  with sqlite3.connect(database) as c:c.execute('DELETE FROM wrong_blobs WHERE id=2')
+ import importlib.util
+ spec=importlib.util.spec_from_file_location('update_policy',client/'update_policy.py');policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy);policy.check(binary,root)
  with sqlite3.connect(database) as c:
   assert c.execute('SELECT id FROM ordinary').fetchall()==[(17,)]
   assert c.execute('SELECT typeof(payload),length(payload),hex(payload),label FROM typed_mutations').fetchall()==[('blob',4,'00FF8000',r'\x00ff')]

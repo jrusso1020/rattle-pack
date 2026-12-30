@@ -41,3 +41,9 @@ storage checks and existing Cargo checks under unchanged caps. Actual MySQL
 runtime and new formal-package fit remain pending; local SQLite and compilation
 evidence does not establish them. No arbitrary predicates, version updates,
 upsert conflict emulation or generated-key changes are introduced.
+
+SQLite UPDATE admission requires a real single INTEGER PRIMARY KEY rowid alias:
+INT/TEXT, compound, DESC-indexed and WITHOUT ROWID keys are rejected. Metadata uses
+the same explicit main schema as DML; trigger table names use ASCII NOCASE matching.
+Rejected mixed-case trigger/key schemas are checked unchanged after physical reopen
+through the required conditional consumer.
