@@ -158,3 +158,40 @@ closing on failure. The C implementation remains trusted; its signatures and eig
 foreign premises are unchanged. No arbitrary binary/normalization/collation,
 decimal/time or generated-key guarantee is added. See the portable parity guide
 for the shared fixture and native package gate.
+
+## Explicit raw BLOB driver experiment
+
+`Connection::execute_raw` accepts owned `RawParam::Text` or `RawParam::Blob`,
+including distinct NULL and present empty values. `blob_scalar` returns exactly
+one raw BLOB column/row (SQL NULL is None); missing/multiple rows or TEXT metadata
+are errors. It requires both a supported BLOB type and charset 63, not a binary
+flag or byte-prefix heuristic. VARBINARY/BINARY support is not claimed. Raw input
+and output are bounded at 4095 bytes, with no hex normalization. SQL is trusted
+caller-owned driver SQL. `Transaction::execute_raw` retains existing DML-only
+poison/rollback behavior. This does not enable model Binary or change shared APIs.
+
+The focused `examples/raw_blob.rs` consumer passed against MySQL 8.4.13 in separate
+create/verify processes, also as a fresh external path-dependency consumer. Checks
+include arbitrary NUL/ff bytes, empty versus NULL, TEXT prefix preservation,
+TEXT-collation metadata rejection, oversized input/result, rollback and independent
+HEX/OCTET_LENGTH/schema checks. All three existing engine tests passed. Client:
+official Debian MariaDB Connector/C 10.11.19 with pinned Rust 1.100.1.
+
+A separate std-only native harness has a bounded theorem, typing and conditional
+verdict with ten actual premises (eight existing foreign operations and two BLOB
+operations). C and SQL semantics remain trusted. Native engine execution and its
+combined CI receipt remain pending. The existing main phase invokes this harness
+after its original acceptance succeeds, within unchanged 12 GiB/16 GiB swap/3900s
+bounds; scalars and generated phases are unchanged. No success receipt is accepted
+until the normal conditional verdict and independent create/verify executions pass.
+Local Clippy and native amd64 runtime were unavailable; automatic approval review
+rejected installing Clippy and downloading another runtime image. No retry occurred.
+
+Runtime provenance: official MySQL image digest
+`sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea`
+(reported server 8.4.13), official Rust image digest
+`sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d`,
+and Debian `libmariadb-dev`/`libmariadb3` version `1:10.11.19-0+deb12u1`.
+The raw example expects a fresh synthetic `public` database on loopback port 3306;
+run `cargo run --example raw_blob -- create`, then a separate invocation with
+`verify`. It is not a test against an existing application database.

@@ -104,10 +104,21 @@ jobs:
             sleep .5
           done
           test "$ready" = true
+          if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
+            docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
+          fi
           docker exec "$name" mysql -h127.0.0.1 -uroot -N -e 'SELECT VERSION()' > "$RUNNER_TEMP/mysql-proof-report/server-version.txt"
           port=$(docker port "$name" 3306/tcp | awk -F: '{print $NF}')
           echo "MYSQL_TEST_PORT=$port" >> "$GITHUB_ENV"
           docker image inspect mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea > "$RUNNER_TEMP/mysql-proof-report/engine-image.json"
+      - name: Prepare pinned private raw-driver native layout
+        if: matrix.phase == 'main'
+        run: |
+          scripts/fetch-rattle "$RUNNER_TEMP/mysql-raw-native"
+          test -x "$RUNNER_TEMP/mysql-raw-native/bin/rattle"
+          test -d "$RUNNER_TEMP/mysql-raw-native/toolchain/root"
+          for step in bodies theorem verdict; do test -f "$RUNNER_TEMP/mysql-raw-native/toolchain/steps/$step.args"; done
+          echo "MYSQL_RAW_RATTLE_HOME=$RUNNER_TEMP/mysql-raw-native" >> "$GITHUB_ENV"
       - name: Authenticate matching main consumer receipt
         if: ${{ !inputs.same_run }}
         id: seed

@@ -307,3 +307,5 @@ impl Connection {
 mod adapter;
 mod plan;
 pub use adapter::{Mysql, MysqlSession};
+
+pub mod raw_blob;
