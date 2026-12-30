@@ -341,3 +341,56 @@ impl TypedSqlite {
         }
     }
 }
+
+impl TypedSqlite {
+    /// Explicit single-model read by a non-Binary mapped key. Duplicates fail closed.
+    pub fn find<M: Model, T: BindValue>(
+        &self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+    ) -> Result<Option<M>, String> {
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        if schema != "public" {
+            return Err("unsupported read schema".into());
+        }
+        let mut check = Select::new(table, PageLimit::new(2).unwrap());
+        check.eq(&key, value).map_err(|e| format!("{e:?}"))?;
+        let typed = value.to_transport_value();
+        if !matches!(typed, TransportValue::Text(Some(_))) {
+            return Err("unsupported key transport".into());
+        }
+        if typed
+            .clone()
+            .into_text(TextEncoding::TextOnly)
+            .map_err(|_| "invalid key transport")?
+            != Some(value.to_bind_bytes())
+        {
+            return Err("invalid key transport".into());
+        }
+        let names = columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql =
+            format!("SELECT {names} FROM \"{schema}\".\"{name}\" WHERE \"{key_name}\"=?1 LIMIT 2");
+        let formats = columns
+            .iter()
+            .map(|n| M::field_transport_kind(n))
+            .collect::<Vec<_>>();
+        let mut rows = self
+            .database
+            .connect()?
+            .typed_query(&sql, &[typed], &formats, 2)?;
+        if rows.len() > 1 {
+            return Err("multiple models for key".into());
+        }
+        match rows.pop() {
+            None => Ok(None),
+            Some(row) => M::from_row(&row).map(Some).map_err(|e| format!("{e:?}")),
+        }
+    }
+}

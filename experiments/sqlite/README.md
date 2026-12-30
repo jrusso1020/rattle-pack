@@ -143,3 +143,19 @@ or enable Binary predicates, joins or preloads. The legacy API still rejects
 Binary on SQLite/MySQL. Shared model/query/write sources are unchanged. Native
 support is a separate opt-in target with its own conditional foreign-contract
 boundary; its status must be assessed independently from Cargo runtime tests.
+
+### Explicit bounded key read
+
+`typed.find(Model::table()?, Model::id()?, &id)?` returns `Option<Model>`.
+The key must be a mapped non-Binary column in that table and must bind a present
+Text value; result columns use the model's ordered representation metadata.
+The wrapper renders only validated identifiers and one bound equality with LIMIT 2.
+No match returns None; a second match is an error, not an arbitrary first result.
+Actual SQLite BLOB storage is required for Binary results; NULL and empty remain
+distinct, with the existing 4095-byte raw bound and normalized result budget.
+
+This does not enable generic Database/Session Binary reads, predicates, joins,
+updates or arbitrary SQL. The sole shared change is an additive metadata getter;
+legacy execution bodies are byte-identical. Its source digest is reviewed, but
+normal native proof and cold PostgreSQL proof gates are still required; runtime
+checks and a matching manifest do not establish proof fit.

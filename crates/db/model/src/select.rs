@@ -244,6 +244,30 @@ pub struct Table<M: Model> {
 }
 
 impl<M: Model> Table<M> {
+    /// Validated structure for an explicit adapter-owned bounded key lookup.
+    /// This exports no execution capability and does not enable legacy Binary reads.
+    pub fn key_read_metadata<T>(
+        &self,
+        key: &Column<M, T>,
+    ) -> Result<
+        (
+            &'static str,
+            &'static str,
+            &'static [&'static str],
+            &'static str,
+        ),
+        BuildError,
+    > {
+        if !self.columns.contains(&key.name) {
+            return Err(BuildError::UnknownColumn);
+        }
+        if key.transport_kind == super::TransportKind::Binary
+            || M::field_transport_kind(key.name) == super::TransportKind::Binary
+        {
+            return Err(BuildError::UnsupportedDialect);
+        }
+        Ok((self.schema, self.name, self.columns, key.name))
+    }
     pub fn new(
         schema: &'static str,
         name: &'static str,

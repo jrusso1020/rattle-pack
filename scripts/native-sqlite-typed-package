@@ -70,5 +70,5 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
   assert connection.execute('SELECT count(*) FROM wrong_blobs').fetchone()==(0,)
  assert source==subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
  assert inventory=={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in inventory}
- (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage']},indent=2))
+ (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage']},indent=2))
  (report/'package-acceptance.txt').write_text('PASS analysis/full conditional build/exact audited premises/two-process ordinary-read and typed-insert persistence\nsource archive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')
