@@ -159,3 +159,107 @@ impl TypedMysql {
         }
     }
 }
+
+impl TypedMysql {
+    /// Read one model under a current row lock. Schema and key requirements match insert_with_key.
+    pub fn find<M: Entity>(
+        &self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+    ) -> Result<Option<M>, String> {
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        let declared = M::table().map_err(|e| format!("{e:?}"))?;
+        if schema != "public"
+            || key_name != "id"
+            || declared
+                .key_read_metadata(&key)
+                .map_err(|e| format!("{e:?}"))?
+                != (schema, name, columns, key_name)
+        {
+            return Err("unsupported read shape".into());
+        }
+        let id = value.to_bind_bytes();
+        if Id::parse(&id).map(|v| v.to_bind_bytes()) != Some(id.clone()) {
+            return Err("invalid Id".into());
+        }
+        let first = format!(
+            "SELECT `{key_name}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? LIMIT 2 FOR UPDATE"
+        );
+        if first.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            if format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE")
+                .len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+        }
+        let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+        c.control(0).map_err(|e| format!("{e:?}"))?;
+        let result = (|| {
+            let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
+            if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
+            if c.scalar("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
+            if c.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
+
+            let locked = c
+                .rows(&first, &[Some(id.as_slice())], 2)
+                .map_err(|e| format!("{e:?}"))?;
+            if locked.is_empty() {
+                return Ok(None);
+            }
+            if locked.len() != 1 || locked[0].len() != 1 || locked[0][0].as_ref() != Some(&id) {
+                return Err("identity lock mismatch".into());
+            }
+            let mut row = Vec::new();
+            let mut total = 0usize;
+            for column in columns {
+                let kind = M::field_transport_kind(column);
+                let read = format!(
+                    "SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE"
+                );
+                let cell = match kind {
+                    TransportKind::Text => c
+                        .scalar(&read, &[Some(id.as_slice())])
+                        .map_err(|e| format!("{e:?}"))?,
+                    TransportKind::Binary => c
+                        .blob_scalar(&read, &[RawParam::Text(Some(id.clone()))])
+                        .map_err(|e| format!("{e:?}"))?
+                        .map(|b| Binary::new(&b).map(|v| v.to_bind_bytes()))
+                        .transpose()
+                        .map_err(|_| "binary result")?,
+                };
+                if *column == key_name && cell.as_ref() != Some(&id) {
+                    return Err("identity readback mismatch".into());
+                }
+                if kind == TransportKind::Text && cell.as_ref().is_some_and(|v| v.len() > 8192) {
+                    return Err("text result cap".into());
+                }
+                if let Some(v) = &cell {
+                    total = total.checked_add(v.len()).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+                row.push(cell);
+            }
+            M::from_row(&row).map(Some).map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.control(2).map_err(|e| format!("{e:?}"))?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.control(2);
+                Err(e)
+            }
+        }
+    }
+}

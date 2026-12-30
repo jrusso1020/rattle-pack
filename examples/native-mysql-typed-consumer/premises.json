@@ -17,5 +17,6 @@
   "pack_mysql_typed::boundary::mn_insert_metadata",
   "pack_mysql_typed::boundary::mn_open",
   "pack_mysql_typed::boundary::mn_prepare",
+  "pack_mysql_typed::boundary::mn_rows",
   "pack_mysql_typed::boundary::mn_scalar"
 ]

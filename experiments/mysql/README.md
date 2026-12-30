@@ -213,14 +213,14 @@ model, then commits. Any readback/decode failure rolls back. Existing scalar/BLO
 operations require exactly one row. Caps: 16 non-NULL bindings, Text8192, raw
 Binary4095, existing normalized row budget. Both native packages share one C
 registry. No ABI or shared generic execution hooks change. Generated IDs, arbitrary
-UNIQUE targets, bulk/upsert/update and public typed Binary reads remain unsupported.
+UNIQUE targets, bulk/upsert/update remain unsupported.
 
 Cargo check --tests passed with existing Linux dependencies; native compiler/link
-diagnostics passed. P10b actual engine execution and package formal verdict remain
-pending. Automatic review denied a new local apt dependency download; no retry or
+diagnostics passed. The P10c runtime and actual 20-premise package verdict remain pending. Earlier
+automatic review denied a new local apt dependency download; no retry or
 workaround occurred. Normal fresh Cargo checking includes the new fixture. Exact
-owner branch mysql/native-typed-insert additionally appends native package/cache/
-19-premise/create/verify/physical/rollback acceptance to the existing main guard.
+owner branches mysql/native-typed-insert and mysql/native-typed-key-read append native package/cache/
+20-premise/create/verify/physical/rollback acceptance to the existing main guard.
 Aggregate requires a fifth nested receipt there; old routes still require four.
 All old phases and 12GiB/16GiB-swap/3900s limits remain; proof fit is unmeasured.
 
@@ -229,3 +229,40 @@ unsigned keys are unsupported), port >0, and SQL <=8192 bytes. Nullable Text in
 the native wrapper uses a same-transaction keyed IS NULL probe, then the unchanged
 strict scalar operation only for a non-NULL cell; no old ABI status is widened.
 The mixed fixture checks Binary and Text NULL/empty/default independently.
+
+
+## Explicit keyed typed read (experimental)
+
+`TypedMysql::open(port)?.find(Model::table()?, Model::id()?, &id)` returns
+`Result<Option<Model>, String>` using the same model and key metadata as insert.
+It admits only a canonical Id on an actual signed BIGINT single-column InnoDB
+primary key named `id`, in the public schema, with no triggers or concurrent DDL.
+A bounded `LIMIT 2 FOR UPDATE` row probe validates the actual key before reading
+any field. Only a successful zero-row probe returns `None`; schema, transport,
+cardinality and decoding failures return errors. Every column and native NULL
+probe is also a current locking read in that same owned transaction, followed by
+rollback to release the read lock. It does not rely on the default isolation level.
+
+The fresh native consumer reads models in a separate verification process,
+including Binary raw/empty/NULL, prefix-like Text, and nullable Text NULL/empty/
+default. It retains ordinary public reads and insert rollback checks. The Cargo
+fixture additionally pauses its custom model decoder to require a peer writer to
+wait until find releases the lock. Local engine execution of this new read slice
+was not performed because the earlier dependency installation was denied; no
+retry or workaround was used. Existing-tooling Cargo/native compile checks are
+separate from runtime and formal evidence. The normal exact-owner native gate
+requires the new read assertions, exact source receipts, and all 20 actual used
+foreign premises; its proof/resource fit remains pending. No new C ABI, shared
+model sources or legacy generic execution paths change. Arbitrary predicates,
+joins, generated keys and typed update/delete are outside this read API.
+
+The exact-owner native acceptance also requires the Cargo public-find writer-lock
+regression against the same disposable engine, using separate `cargo_typed_*`
+tables so native assertions remain independent. It refuses missing or non-1.100.1
+Rust/Cargo and runs offline; it never installs a toolchain or falls back. Its
+120-second subprocess timeout is inside the unchanged 3900-second aggregate
+budget. This check has not run locally and remains required before merge:
+
+```sh
+MYSQL_TEST_PORT=<disposable-port> cargo test --offline --manifest-path experiments/mysql/Cargo.toml --test typed_insert -- --exact explicit_key_defaults_binary_readback_and_rollback
+```

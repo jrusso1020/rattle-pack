@@ -177,6 +177,102 @@ impl TypedMysql {
             }
         }
     }
+
+    pub fn find<M: Entity>(
+        &self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+    ) -> Result<Option<M>, String> {
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        let declared = M::table().map_err(|e| format!("{e:?}"))?;
+        if schema != "public"
+            || key_name != "id"
+            || declared
+                .key_read_metadata(&key)
+                .map_err(|e| format!("{e:?}"))?
+                != (schema, name, columns, key_name)
+        {
+            return Err("unsupported read shape".into());
+        }
+        let id = value.to_bind_bytes();
+        if Id::parse(&id).map(|v| v.to_bind_bytes()) != Some(id.clone()) {
+            return Err("invalid Id".into());
+        }
+        let probe = format!(
+            "SELECT `{key_name}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? LIMIT 2 FOR UPDATE"
+        );
+        if probe.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            for sql in [format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE"),format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE")]{if sql.len()>8192{return Err("SQL limit".into());}}
+        }
+        let formats = columns
+            .iter()
+            .map(|n| M::field_transport_kind(n))
+            .collect::<Vec<_>>();
+        let mut c = Connection::open(self.port as u32).ok_or("open")?;
+        c.ctl(0)?;
+        let result = (|| {
+            let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
+            if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
+            if c.text("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata)?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.text("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata)?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
+            if c.text("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata)?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
+            if !c.locked_exists(&probe, &id)? {
+                return Ok(None);
+            }
+            let mut row = Vec::new();
+            let mut total = 0usize;
+            for (column, kind) in columns.iter().zip(&formats) {
+                let read = format!(
+                    "SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE"
+                );
+                let value = match kind {
+                    TransportKind::Text => {
+                        let probe=format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE");
+                        if probe.len() > 8192 {
+                            return Err("SQL limit".into());
+                        }
+                        match c.text(&probe, &[Some(id.as_slice())])? {
+                            Some(v) if v == b"1" => None,
+                            Some(v) if v == b"0" => c.text(&read, &[Some(id.as_slice())])?,
+                            _ => return Err("NULL probe".into()),
+                        }
+                    }
+                    TransportKind::Binary => c
+                        .blob_scalar(&read, &[RawParam::Text(Some(id.clone()))])?
+                        .map(|b| Binary::new(&b).map(|v| v.to_bind_bytes()))
+                        .transpose()
+                        .map_err(|_| "binary result")?,
+                };
+                if *column == key_name && value.as_ref() != Some(&id) {
+                    return Err("identity readback mismatch".into());
+                }
+                if let Some(v) = &value {
+                    total = total.checked_add(v.len()).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+                row.push(value);
+            }
+            M::from_row(&row).map(Some).map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.ctl(2)?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.ctl(2);
+                Err(e)
+            }
+        }
+    }
 }
 
 impl Connection {
@@ -253,6 +349,45 @@ impl Connection {
             }
             4 => Ok(None),
             _ => Err("blob".into()),
+        }
+    }
+}
+
+impl Connection {
+    fn locked_exists(&mut self, sql: &str, id: &[u8]) -> Result<bool, String> {
+        self.bind_raw(sql, &[RawParam::Text(Some(id.to_vec()))])?;
+        let mut out = vec![0u8; 64];
+        let mut n = 0;
+        if mn_rows(self.id, &mut out, &mut n, 2) != 0 || n > out.len() {
+            return Err("row probe".into());
+        }
+        out.truncate(n);
+        fn word(b: &[u8], p: &mut usize) -> Result<u32, String> {
+            let end = p.checked_add(4).ok_or("frame")?;
+            let v = b.get(*p..end).ok_or("frame")?;
+            *p = end;
+            Ok(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        }
+        let mut p = 0;
+        let count = word(&out, &mut p)?;
+        if count > 2 || word(&out, &mut p)? != 1 {
+            return Err("row shape".into());
+        }
+        for _ in 0..count {
+            let len = word(&out, &mut p)? as usize;
+            let end = p.checked_add(len).ok_or("frame")?;
+            if out.get(p..end).ok_or("frame")? != id {
+                return Err("identity mismatch".into());
+            }
+            p = end;
+        }
+        if p != out.len() {
+            return Err("frame tail".into());
+        }
+        match count {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("multiple models for key".into()),
         }
     }
 }
