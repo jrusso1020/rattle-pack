@@ -25,6 +25,8 @@ model! {pub struct Wrong("typed_wrong"){pub id:Id,pub payload:Option<Binary>(8)}
 model! {pub struct Decode("typed_decode"){pub id:Id,pub payload:Option<Binary>(2)}}
 model! {pub struct NoKey("typed_no_key"){pub id:Id,pub payload:Option<Binary>(8)}}
 model! {pub struct TextKey("typed_text_key"){pub id:Id,pub payload:Option<Binary>(8)}}
+model! {pub struct ReadWrong("typed_read_wrong"){pub id:Id,pub payload:Option<Binary>(8)}}
+model! {pub struct ReadDecode("typed_read_decode"){pub id:Id,pub payload:Option<Binary>(2)}}
 
 fn main() {
     assert!(TypedMysql::open(0).is_err());
@@ -142,4 +144,71 @@ fn main() {
             .unwrap()
             .is_empty());
     }
+
+    let typed = TypedMysql::open(port).unwrap();
+    for (id, raw) in [
+        (1, Some(vec![0, 255, 128, 0])),
+        (2, Some(vec![])),
+        (3, None),
+    ] {
+        let row = typed
+            .find(
+                BlobRow::table().unwrap(),
+                BlobRow::id().unwrap(),
+                &Id::new(id).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.id, Id::new(id).unwrap());
+        assert_eq!(row.payload, raw.map(|v| Binary::new(&v).unwrap()));
+        assert_eq!(row.stamp, Id::new(19).unwrap());
+        assert_eq!(
+            row.label,
+            Text::parse(if id == 1 { br"\x00ff" } else { b"fallback" }, 8).unwrap()
+        );
+        assert_eq!(
+            row.note,
+            match id {
+                1 => None,
+                2 => Some(Note(vec![])),
+                _ => Some(Note(b"notedef".to_vec())),
+            }
+        );
+    }
+    assert!(typed
+        .find(
+            BlobRow::table().unwrap(),
+            BlobRow::id().unwrap(),
+            &Id::new(99).unwrap()
+        )
+        .unwrap()
+        .is_none());
+    assert!(typed
+        .find(
+            NoKey::table().unwrap(),
+            NoKey::id().unwrap(),
+            &Id::new(99).unwrap()
+        )
+        .is_err());
+    assert!(typed
+        .find(
+            TextKey::table().unwrap(),
+            TextKey::id().unwrap(),
+            &Id::new(99).unwrap()
+        )
+        .is_err());
+    assert!(typed
+        .find(
+            ReadWrong::table().unwrap(),
+            ReadWrong::id().unwrap(),
+            &Id::new(8).unwrap()
+        )
+        .is_err());
+    assert!(typed
+        .find(
+            ReadDecode::table().unwrap(),
+            ReadDecode::id().unwrap(),
+            &Id::new(8).unwrap()
+        )
+        .is_err());
 }

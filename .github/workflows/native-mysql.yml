@@ -31,7 +31,7 @@ jobs:
         phase: [main, scalars, generated]
     env:
       MYSQL_PROOF_PHASE: ${{ matrix.phase }}
-      MYSQL_TYPED_INSERT_ACCEPTANCE: ${{ (github.head_ref == 'mysql/native-typed-insert' || github.ref_name == 'mysql/native-typed-insert') && '1' || '' }}
+      MYSQL_TYPED_INSERT_ACCEPTANCE: ${{ (github.head_ref == 'mysql/native-typed-insert' || github.ref_name == 'mysql/native-typed-insert' || github.head_ref == 'mysql/native-typed-key-read' || github.ref_name == 'mysql/native-typed-key-read') && '1' || '' }}
     if: >-
       (github.event_name == 'workflow_dispatch' && !inputs.same_run) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
@@ -65,6 +65,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc libmariadb-dev
           test -f /usr/include/mariadb/mysql.h
+          if [[ "$MYSQL_PROOF_PHASE" == main && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
+            # Same pinned minimal setup as portable-date-runtime; only this typed owner gate.
+            if ! rustup run 1.100.1 rustc --version >/dev/null 2>&1; then
+              rustup toolchain install 1.100.1 --profile minimal --component clippy
+            fi
+            # Resolve real pinned binaries, not proxies hidden by the hard service PATH.
+            toolchain=$(rustup run 1.100.1 rustc --print sysroot)
+            [[ "$toolchain" = /* ]]
+            [[ "$("$toolchain/bin/rustc" --version)" == 'rustc 1.100.1 '* ]]
+            [[ "$("$toolchain/bin/cargo" --version)" == 'cargo 1.100.1 '* ]]
+            test -f /usr/lib/x86_64-linux-gnu/libmariadb.so.3
+            echo "MYSQL_TYPED_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+            echo "MYSQL_TYPED_INCLUDE_DIR=/usr/include/mariadb" >> "$GITHUB_ENV"
+            echo "MYSQL_TYPED_LIB_DIR=/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
+          fi
           dpkg-query -W gcc libmariadb-dev libmariadb3 > "$RUNNER_TEMP/mysql-proof-report/system-packages.txt"
           cc -std=c11 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections experiments/mysql/native/shim.c experiments/mysql/native/test_metadata.c -Wl,--gc-sections -o "$RUNNER_TEMP/metadata-test"
           "$RUNNER_TEMP/metadata-test"
@@ -119,7 +134,7 @@ jobs:
             docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_large(id BIGINT PRIMARY KEY,payload BLOB);INSERT INTO public.raw_large VALUES(1,REPEAT(CHAR(0),4096));CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
           fi
           if [[ "$MYSQL_PROOF_PHASE" == main && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
-            docker exec "$name" mysql -h127.0.0.1 -uroot -e "CREATE TABLE public.typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB;CREATE TABLE public.typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT ('wrong')) ENGINE=InnoDB;CREATE TABLE public.typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB;CREATE TABLE public.typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB;CREATE TABLE public.typed_text_key(id VARCHAR(32) PRIMARY KEY,payload BLOB) ENGINE=InnoDB"
+            docker exec "$name" mysql -h127.0.0.1 -uroot -e "CREATE TABLE public.typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB;CREATE TABLE public.typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT ('wrong')) ENGINE=InnoDB;CREATE TABLE public.typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB;CREATE TABLE public.typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB;CREATE TABLE public.typed_text_key(id VARCHAR(32) PRIMARY KEY,payload BLOB) ENGINE=InnoDB;CREATE TABLE public.typed_read_wrong(id BIGINT PRIMARY KEY,payload TEXT) ENGINE=InnoDB;INSERT INTO public.typed_read_wrong VALUES(8,'wrong');CREATE TABLE public.typed_read_decode(id BIGINT PRIMARY KEY,payload BLOB) ENGINE=InnoDB;INSERT INTO public.typed_read_decode VALUES(8,0x000102)"
           fi
           docker exec "$name" mysql -h127.0.0.1 -uroot -N -e 'SELECT VERSION()' > "$RUNNER_TEMP/mysql-proof-report/server-version.txt"
           port=$(docker port "$name" 3306/tcp | awk -F: '{print $NF}')
@@ -218,5 +233,5 @@ jobs:
       - name: Require all exact-source phase receipts
         env:
           PHASE_RESULT: ${{ needs.package.result }}
-          MYSQL_TYPED_INSERT_ACCEPTANCE: ${{ (github.head_ref == 'mysql/native-typed-insert' || github.ref_name == 'mysql/native-typed-insert') && '1' || '' }}
+          MYSQL_TYPED_INSERT_ACCEPTANCE: ${{ (github.head_ref == 'mysql/native-typed-insert' || github.ref_name == 'mysql/native-typed-insert' || github.head_ref == 'mysql/native-typed-key-read' || github.ref_name == 'mysql/native-typed-key-read') && '1' || '' }}
         run: python3 examples/native-mysql-consumer/aggregate.py receipts

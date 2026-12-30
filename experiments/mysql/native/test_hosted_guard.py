@@ -10,11 +10,15 @@ class Guard(unittest.TestCase):
         self.addCleanup(phase.stop)
 
     def test_nonroot_hard_invocation(self):
-        with patch.dict(h.os.environ,{'MYSQL_TEST_PORT':'3306'}),patch.object(h.os,'getuid',return_value=1000),patch.object(h.os,'getgid',return_value=1000),patch.object(h.pwd,'getpwuid') as user:
+        with patch.dict(h.os.environ,{'MYSQL_TEST_PORT':'3306','MYSQL_TYPED_INSERT_ACCEPTANCE':'1','MYSQL_TYPED_TOOLCHAIN':'/installed/rust','MYSQL_TYPED_INCLUDE_DIR':'/installed/include','MYSQL_TYPED_LIB_DIR':'/installed/lib'}),patch.object(h.os,'getuid',return_value=1000),patch.object(h.os,'getgid',return_value=1000),patch.object(h.pwd,'getpwuid') as user:
             user.return_value.pw_name='runner'
             c=h.command('proof.service',pathlib.Path('/report'),pathlib.Path('/repo'),pathlib.Path('/rattle'),pathlib.Path('/work'))
-        for f in ['--wait','--pipe','--uid=runner','--gid=1000','--property=MemoryMax=12G','--property=MemorySwapMax=16G','--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10','--setenv=RATTLE_HOME=/rattle','--working-directory=/repo']:self.assertIn(f,c)
+        for f in ['--wait','--pipe','--uid=runner','--gid=1000','--property=MemoryMax=12G','--property=MemorySwapMax=16G','--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10','--setenv=MYSQL_TYPED_TOOLCHAIN=/installed/rust','--setenv=MYSQL_TYPED_INCLUDE_DIR=/installed/include','--setenv=MYSQL_TYPED_LIB_DIR=/installed/lib','--setenv=RATTLE_HOME=/rattle','--working-directory=/repo']:self.assertIn(f,c)
         self.assertNotIn('--collect',c)
+        with patch.dict(h.os.environ,{'MYSQL_TEST_PORT':'3306','MYSQL_TYPED_INSERT_ACCEPTANCE':''}),patch.object(h.os,'getuid',return_value=1000),patch.object(h.pwd,'getpwuid') as user:
+            user.return_value.pw_name='runner'
+            legacy=h.command('proof.service',None,pathlib.Path('/repo'),pathlib.Path('/rattle'),pathlib.Path('/work'))
+            self.assertFalse(any(v.startswith('--setenv=MYSQL_TYPED_TOOLCHAIN=') or v.startswith('--setenv=MYSQL_TYPED_INCLUDE_DIR=') or v.startswith('--setenv=MYSQL_TYPED_LIB_DIR=') for v in legacy))
         with patch.object(h.os,'getuid',return_value=0):
             with self.assertRaisesRegex(RuntimeError,'nonroot'):h.command('p',None,None,None,None)
     def test_ancestor_headroom_and_root_without_limits(self):

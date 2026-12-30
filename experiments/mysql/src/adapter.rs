@@ -109,7 +109,7 @@ impl WriteSession for MysqlSession {
         let generated = descriptor.kind == WriteKind::Insert
             && descriptor.generated_id
             && !descriptor.assignments.iter().any(|(name, _)| *name == "id");
-        let Some(plan) = crate::plan::render(&descriptor) else {
+        let Some(plan) = crate::plan::render(descriptor) else {
             self.poisoned = true;
             return Err(Error::Unsupported);
         };
