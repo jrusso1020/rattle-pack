@@ -29,7 +29,7 @@ fn explicit_key_defaults_binary_readback_and_rollback() {
     assert!(TypedMysql::open(0).is_err());
     let port = std::env::var("MYSQL_TEST_PORT").unwrap().parse().unwrap();
     let mut c = Connection::open(port).unwrap();
-    for sql in ["CREATE TABLE typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB","CREATE TABLE typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT 'wrong') ENGINE=InnoDB","CREATE TABLE typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB","CREATE TABLE typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB"]{c.execute(sql,&[]).unwrap();}
+    for sql in ["CREATE TABLE typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB","CREATE TABLE typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT ('wrong')) ENGINE=InnoDB","CREATE TABLE typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB","CREATE TABLE typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB"]{c.execute(sql,&[]).unwrap();}
     c.execute(
         "CREATE TABLE typed_text_key(id VARCHAR(32) PRIMARY KEY,payload BLOB) ENGINE=InnoDB",
         &[],

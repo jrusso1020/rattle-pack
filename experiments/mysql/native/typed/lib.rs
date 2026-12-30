@@ -17,9 +17,6 @@ impl TypedMysql {
         if port == 0 {
             return Err("invalid port".into());
         }
-        if port == 0 {
-            return Err("invalid port".into());
-        }
         Connection::open(port as u32).ok_or("open")?;
         Ok(Self { port })
     }
