@@ -13,6 +13,7 @@ rattle_binary(
     srcs = [":page_sources"],
     cc_deps = [],
     foreign_stack = 524288,
+    large = True,
     crate_edition = "2021",
     axioms = ["pack_mysql_native::boundary::" + op for op in [
         "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows", "mn_insert_metadata",
