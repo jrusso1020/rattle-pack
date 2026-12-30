@@ -394,3 +394,128 @@ impl TypedSqlite {
         }
     }
 }
+
+impl TypedSqlite {
+    pub fn update_with_key<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        let table = M::table().map_err(|e| format!("{e:?}"))?;
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        let statement = change.statement().map_err(|e| format!("{e:?}"))?;
+        let d = statement
+            .descriptor()
+            .ok_or("unsupported typed update options")?;
+        if d.schema != "public"
+            || d.increment.is_some()
+            || d.equalities.len() != 1
+            || d.transport_equalities.len() != 1
+            || d.kind != WriteKind::Update
+            || d.transport_assignments.is_empty()
+            || d.transport_assignments.len() != d.assignments.len()
+            || d.columns.len() != d.result_formats.len()
+        {
+            return Err("unsupported typed update structure".into());
+        }
+        if schema != "public"
+            || key_name != "id"
+            || d.schema != schema
+            || d.table != name
+            || d.columns != columns
+        {
+            return Err("unsupported update key".into());
+        }
+        let ((scope, id), (typed_scope, typed_id)) = (&d.equalities[0], &d.transport_equalities[0]);
+        if *scope != key_name
+            || scope != typed_scope
+            || !matches!(typed_id,TransportValue::Text(Some(bytes)) if bytes==id)
+            || Id::parse(id).map(|v| v.to_bind_bytes()) != Some(id.clone())
+        {
+            return Err("explicit canonical Id scope required".into());
+        }
+        let mut values = Vec::new();
+        let mut names = Vec::new();
+        let mut slots = Vec::new();
+        for ((name, value), (legacy_name, legacy)) in
+            d.transport_assignments.iter().zip(&d.assignments)
+        {
+            if name != legacy_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid typed assignment")?
+                    != *legacy
+            {
+                return Err("invalid typed assignment".into());
+            }
+            if *name == key_name {
+                return Err("key mutation unsupported".into());
+            }
+            names.push(format!("\"{name}\""));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".to_string())
+                }
+                _ => {
+                    values.push(value.clone());
+                    slots.push(format!("?{}", values.len()));
+                }
+            }
+        }
+        let columns = d
+            .columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let setters = names
+            .iter()
+            .zip(&slots)
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        values.push(TransportValue::Text(Some(id.clone())));
+        let sql = format!(
+            "UPDATE \"{}\".\"{}\" SET {setters} WHERE \"{key_name}\"=?{} RETURNING {columns}",
+            d.schema,
+            d.table,
+            values.len()
+        );
+        let c = self.database.connect()?;
+        c.execute("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            let triggers = c.typed_query(
+                "SELECT name FROM public.sqlite_schema WHERE type='trigger' AND tbl_name=?1",
+                &[TransportValue::Text(Some(d.table.as_bytes().to_vec()))],
+                &[TransportKind::Text],
+                1,
+            )?;
+            if !triggers.is_empty() {
+                return Err("trigger-free table required".into());
+            }
+            let rows = c.typed_query(&sql, &values, &d.result_formats, 1)?;
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            if rows.len() != 1 {
+                return Err("typed update cardinality".into());
+            }
+            M::from_row(&rows[0])
+                .map(Some)
+                .map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.execute("COMMIT")?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.execute("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+}

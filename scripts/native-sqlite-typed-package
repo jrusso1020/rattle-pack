@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    actual=sorted(line.split()[1].rstrip(',') for line in axioms.splitlines() if line.startswith('axiom '))
    expected=json.loads((example/'premises.json').read_text())
    assert actual==expected,(actual,expected)
-   with sqlite3.connect(work/'persistent.db') as connection:connection.executescript("CREATE TABLE ordinary(id INTEGER PRIMARY KEY);INSERT INTO ordinary VALUES(17);CREATE TABLE blobs(id INTEGER PRIMARY KEY,payload BLOB,label TEXT);CREATE TABLE wrong_blobs(id INTEGER PRIMARY KEY,payload BLOB DEFAULT 'wrong');")
+   with sqlite3.connect(work/'persistent.db') as connection:connection.executescript("CREATE TABLE typed_mutations(id INTEGER PRIMARY KEY,payload BLOB,label TEXT);CREATE TABLE ordinary(id INTEGER PRIMARY KEY);INSERT INTO ordinary VALUES(17);CREATE TABLE blobs(id INTEGER PRIMARY KEY,payload BLOB,label TEXT);CREATE TABLE wrong_blobs(id INTEGER PRIMARY KEY,payload BLOB DEFAULT 'wrong');")
    subprocess.run([str(binary),str(work/'persistent.db'),'create'],check=True)
    with sqlite3.connect(work/'persistent.db') as connection:connection.execute("INSERT INTO wrong_blobs VALUES(2,'wrong')")
    subprocess.run([str(binary),str(work/'persistent.db'),'verify'],check=True)
@@ -71,7 +71,8 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
   rows=connection.execute('SELECT typeof(payload),length(payload),hex(payload),label FROM blobs ORDER BY id').fetchall()
   assert rows==[('blob',4,'00FF8000',r'\x00ff'),('blob',0,'',r'\x00ff'),('null',None,'',r'\x00ff')],rows
   assert connection.execute('SELECT count(*) FROM wrong_blobs').fetchone()==(0,)
+  assert connection.execute('SELECT typeof(payload),length(payload),hex(payload),label FROM typed_mutations').fetchall()==[('blob',4,'00FF8000',r'\x00ff')]
  assert source==subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
  assert inventory=={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in inventory}
- (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage']},indent=2))
+ (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update']},indent=2))
  (report/'package-acceptance.txt').write_text('PASS analysis/full conditional build/exact audited premises/two-process ordinary-read and typed-insert persistence\nsource archive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')

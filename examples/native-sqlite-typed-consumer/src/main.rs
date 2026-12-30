@@ -1,3 +1,4 @@
+mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
 use pack_db::{Database, PageLimit};
 use pack_sqlite::Sqlite;
@@ -74,6 +75,13 @@ fn main() {
                 &Binary::new(&[]).unwrap()
             )
             .is_err());
+        typed_updates::verify(|id| {
+            typed.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        });
         return;
     }
     let db = TypedSqlite::open(path).unwrap();
@@ -118,4 +126,16 @@ fn main() {
         )
         .unwrap();
     assert!(db.insert(duplicate).is_err());
+    typed.insert(typed_updates::initial()).unwrap();
+    typed_updates::check(
+        |u| typed.update_with_key(u, typed_updates::BinaryMutation::id().unwrap()),
+        |id| {
+            typed.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        },
+        |u| typed.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
+    );
 }

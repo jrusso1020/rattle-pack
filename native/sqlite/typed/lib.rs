@@ -145,6 +145,167 @@ impl TypedSqlite {
             }
         }
     }
+    pub fn update_with_key<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        let table = M::table().map_err(|_| "table")?;
+        let (schema, table_name, columns, key_name) =
+            table.key_read_metadata(&key).map_err(|_| "key")?;
+        if schema != "public" || key_name != "id" {
+            return Err("unsupported update key".into());
+        }
+        let statement = change.statement().map_err(|_| "invalid update")?;
+        let d = statement.descriptor().ok_or("unsupported update options")?;
+        if d.kind != WriteKind::Update
+            || d.schema != schema
+            || d.table != table_name
+            || d.columns != columns
+            || d.increment.is_some()
+            || d.equalities.len() != 1
+            || d.equalities[0].0 != key_name
+            || d.transport_equalities.len() != 1
+            || d.transport_equalities[0].0 != key_name
+            || d.transport_assignments.is_empty()
+            || d.transport_assignments.len() != d.assignments.len()
+            || d.columns.len() != d.result_formats.len()
+        {
+            return Err("unsupported update shape".into());
+        }
+        let id = d.equalities[0].1.clone();
+        if Id::parse(&id).ok_or("Id")?.to_bind_bytes() != id
+            || d.transport_equalities[0].1 != TransportValue::Text(Some(id.clone()))
+        {
+            return Err("invalid Id transport".into());
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut slots = Vec::new();
+        let mut args = Vec::new();
+        for ((name, value), (old_name, old)) in d.transport_assignments.iter().zip(&d.assignments) {
+            if matches!(value,TransportValue::Binary(Some(b)) if b.len()>4095) {
+                return Err("binary limit".into());
+            }
+            if name != old_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid transport")?
+                    != *old
+            {
+                return Err("invalid transport".into());
+            }
+            if *name == key_name {
+                return Err("key mutation unsupported".into());
+            }
+            names.push(format!("\"{name}\""));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".into())
+                }
+                TransportValue::Text(Some(b)) => {
+                    args.push(Value::Text(Some(b)));
+                    slots.push(format!("?{}", args.len()));
+                }
+                TransportValue::Binary(Some(b)) => {
+                    if b.len() > 4095 {
+                        return Err("binary limit".into());
+                    }
+                    args.push(Value::Blob(Some(b)));
+                    slots.push(format!("?{}", args.len()));
+                }
+            }
+        }
+        let returning = d
+            .columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.push(Value::Text(Some(&id)));
+        let sets = names
+            .iter()
+            .zip(&slots)
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "UPDATE main.\"{}\" SET {sets} WHERE \"{key_name}\"=?{} RETURNING {returning}",
+            d.table,
+            args.len()
+        );
+        let fs = d
+            .result_formats
+            .iter()
+            .map(|f| {
+                if *f == TransportKind::Binary {
+                    Format::Blob
+                } else {
+                    Format::Text
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
+        control(&mut c, "BEGIN IMMEDIATE")?;
+        let result = (|| {
+            let triggers = c.blob_query(
+                "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1",
+                &[Value::Text(Some(d.table.as_bytes()))],
+                &[Format::Text],
+                1,
+            )?;
+            if triggers != vec![vec![Some(b"0".to_vec())]] {
+                return Err("trigger-free table required".into());
+            }
+            let mut rows = c.blob_query(&sql, &args, &fs, 1)?;
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            if rows.len() != 1 {
+                return Err("cardinality".into());
+            }
+            let mut row = rows.pop().ok_or("cardinality")?;
+            if row.len() != fs.len() {
+                return Err("result shape".into());
+            }
+            let mut total = 0usize;
+            for (v, f) in row.iter().zip(&fs) {
+                if let Some(b) = v {
+                    let n = match f {
+                        Format::Blob => b
+                            .len()
+                            .checked_mul(2)
+                            .and_then(|n| n.checked_add(2))
+                            .ok_or("result size")?,
+                        Format::Text => b.len(),
+                    };
+                    total = total.checked_add(n).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+            }
+            for (v, f) in row.iter_mut().zip(fs) {
+                if let (Some(b), Format::Blob) = (v, f) {
+                    *b = Binary::new(b).map_err(|_| "binary result")?.to_bind_bytes();
+                }
+            }
+            M::from_row(&row)
+                .map(Some)
+                .map_err(|_| String::from("decode"))
+        })();
+        match result {
+            Ok(model) => {
+                control(&mut c, "COMMIT")?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = control(&mut c, "ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     pub fn find<M: Model, T: BindValue>(
         &self,
         table: Table<M>,

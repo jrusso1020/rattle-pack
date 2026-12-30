@@ -178,6 +178,181 @@ impl TypedMysql {
         }
     }
 
+    pub fn update_with_key<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        let table = M::table().map_err(|e| format!("{e:?}"))?;
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        let statement = change.statement().map_err(|e| format!("{e:?}"))?;
+        let d = statement.descriptor().ok_or("unsupported update options")?;
+        if schema != "public"
+            || key_name != "id"
+            || d.schema != schema
+            || d.table != name
+            || d.columns != columns
+            || d.kind != WriteKind::Update
+            || d.generated_id
+            || d.increment.is_some()
+            || d.equalities.len() != 1
+            || d.equalities[0].0 != key_name
+            || d.transport_equalities.len() != 1
+            || d.transport_equalities[0].0 != key_name
+            || d.assignments.is_empty()
+            || d.assignments.len() != d.transport_assignments.len()
+            || d.result_formats.len() != columns.len()
+        {
+            return Err("unsupported update shape".into());
+        }
+        let mut params = Vec::new();
+        let mut names = Vec::new();
+        let mut slots: Vec<String> = Vec::new();
+        let id = d.equalities[0].1.clone();
+        let parsed = Id::parse(&id).ok_or("invalid Id")?;
+        if parsed.to_bind_bytes() != id
+            || d.transport_equalities[0].1 != TransportValue::Text(Some(id.clone()))
+        {
+            return Err("invalid Id transport".into());
+        }
+        for ((n, value), (old_name, old)) in d.transport_assignments.iter().zip(&d.assignments) {
+            if matches!(value,TransportValue::Text(Some(b)) if b.len()>8192) {
+                return Err("text limit".into());
+            }
+            if matches!(value,TransportValue::Binary(Some(b)) if b.len()>4095) {
+                return Err("binary limit".into());
+            }
+            if n != old_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid transport")?
+                    != *old
+            {
+                return Err("invalid transport".into());
+            }
+            if *n == key_name {
+                return Err("key mutation unsupported".into());
+            }
+            names.push(format!("`{n}`"));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".into())
+                }
+                TransportValue::Text(Some(v)) => {
+                    params.push(RawParam::Text(Some(v.clone())));
+                    slots.push("?".into());
+                }
+                TransportValue::Binary(Some(v)) => {
+                    if v.len() > 4095 {
+                        return Err("binary limit".into());
+                    }
+                    params.push(RawParam::Blob(Some(v.clone())));
+                    slots.push("?".into());
+                }
+            }
+        }
+        if params.len() > 16 {
+            return Err("parameter cap".into());
+        }
+
+        if params.len() >= 16 {
+            return Err("parameter cap".into());
+        }
+        params.push(RawParam::Text(Some(id.clone())));
+        let assignments = names
+            .iter()
+            .zip(&slots)
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("UPDATE `{schema}`.`{name}` SET {assignments} WHERE `{key_name}`=?");
+        let lock = format!(
+            "SELECT `{key_name}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? LIMIT 2 FOR UPDATE"
+        );
+        if lock.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        if sql.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            if format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE")
+                .len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+            if format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE")
+                .len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+        }
+        let mut c = Connection::open(self.port as u32).ok_or("open")?;
+        c.ctl(0)?;
+        let result = (|| {
+            let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
+            if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
+            if c.text("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata)?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.text("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata)?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
+            if c.text("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata)?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
+            if !c.locked_exists(&lock, &id)? {
+                return Ok(None);
+            }
+            c.execute_raw(&sql, &params)?;
+            let mut row = Vec::new();
+            let mut total = 0usize;
+            for (column, kind) in columns.iter().zip(&d.result_formats) {
+                let read = format!(
+                    "SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE"
+                );
+                let value = match kind {
+                    TransportKind::Text => {
+                        let probe=format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=? FOR UPDATE");
+                        if probe.len() > 8192 {
+                            return Err("SQL limit".into());
+                        }
+                        match c.text(&probe, &[Some(id.as_slice())])? {
+                            Some(v) if v == b"1" => None,
+                            Some(v) if v == b"0" => c.text(&read, &[Some(id.as_slice())])?,
+                            _ => return Err("NULL probe".into()),
+                        }
+                    }
+                    TransportKind::Binary => c
+                        .blob_scalar(&read, &[RawParam::Text(Some(id.clone()))])?
+                        .map(|b| Binary::new(&b).map(|v| v.to_bind_bytes()))
+                        .transpose()
+                        .map_err(|_| "binary result")?,
+                };
+                if *column == key_name && value.as_ref() != Some(&id) {
+                    return Err("identity readback mismatch".into());
+                }
+                if let Some(v) = &value {
+                    total = total.checked_add(v.len()).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+                row.push(value);
+            }
+            M::from_row(&row).map(Some).map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.ctl(1)?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.ctl(2);
+                Err(e)
+            }
+        }
+    }
+
     pub fn find<M: Entity>(
         &self,
         table: Table<M>,

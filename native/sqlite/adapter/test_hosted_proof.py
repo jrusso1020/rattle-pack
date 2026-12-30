@@ -16,7 +16,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(h.swap_allowance('1'),16*h.GIB)
 
     def test_typed_receipt_rejects_missing_stale_or_partial(self):
-        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage']}
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update']}
         h.validate_typed_receipt(good,['head','tree'],{'x':'hash'},['exact'])
         for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('status','diagnostic')]:
             candidate=dict(good);candidate[key]=bad

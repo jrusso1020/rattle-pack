@@ -2,7 +2,7 @@
 import os,pathlib,subprocess,json,hashlib,shutil
 OLD=['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']
 PREMISES=sorted(['pack_mysql_native::boundary::'+n for n in OLD]+['pack_mysql_typed::boundary::'+n for n in OLD]+['pack_mysql_typed::blob_boundary::'+n for n in ['mn_bind_blob','mn_blob']])
-CHECKS=['analysis','authenticated_model_cache','conditional_build','exact_20_premises','native_typed_create','native_typed_verify','physical_sql','readback_failure_rollback','primary_key_metadata','typed_key_read','typed_key_read_missing_and_errors','typed_key_read_reopen','cargo_public_find_writer_lock']
+CHECKS=['analysis','authenticated_model_cache','conditional_build','exact_20_premises','native_typed_create','native_typed_verify','physical_sql','readback_failure_rollback','primary_key_metadata','typed_key_read','typed_key_read_missing_and_errors','typed_key_read_reopen','cargo_public_find_writer_lock','typed_binary_update']
 def enabled(value):
  if value not in ('','1'):raise ValueError('invalid typed INSERT mode')
  return value=='1'
@@ -31,9 +31,9 @@ def after_phase(phase,repo,report,work,vendor,flags,watch,log):
  binary=client/'bazel-bin/consumer';axioms=pathlib.Path(str(binary)+'.verdict.axioms').read_text();actual=sorted(line.split()[1].rstrip(',') for line in axioms.splitlines() if line.startswith('axiom '));(dest/'actual.axioms').write_text(axioms)
  if actual!=PREMISES:raise RuntimeError('typed INSERT actual premises differ')
  for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
- sql="SELECT id,IFNULL(CAST(OCTET_LENGTH(payload) AS CHAR),'NULL'),IFNULL(HEX(payload),'NULL'),HEX(label),stamp,IFNULL(HEX(note),'NULL'),IFNULL(CAST(OCTET_LENGTH(note) AS CHAR),'NULL') FROM public.typed_blobs ORDER BY id;SELECT COUNT(*) FROM public.typed_wrong;SELECT COUNT(*) FROM public.typed_decode;SELECT COUNT(*) FROM public.typed_no_key;SELECT COUNT(*) FROM public.typed_text_key;SELECT id,HEX(payload) FROM public.typed_read_wrong;SELECT id,HEX(payload) FROM public.typed_read_decode"
+ sql="SELECT id,IFNULL(CAST(OCTET_LENGTH(payload) AS CHAR),'NULL'),IFNULL(HEX(payload),'NULL'),HEX(label),stamp,IFNULL(HEX(note),'NULL'),IFNULL(CAST(OCTET_LENGTH(note) AS CHAR),'NULL') FROM public.typed_blobs ORDER BY id;SELECT COUNT(*) FROM public.typed_wrong;SELECT COUNT(*) FROM public.typed_decode;SELECT COUNT(*) FROM public.typed_no_key;SELECT COUNT(*) FROM public.typed_text_key;SELECT id,HEX(payload) FROM public.typed_read_wrong;SELECT id,HEX(payload) FROM public.typed_read_decode;SELECT id,OCTET_LENGTH(payload),HEX(payload),HEX(label) FROM public.typed_mutations"
  physical=subprocess.check_output(['docker','exec',os.environ['MYSQL_CONTAINER'],'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','-e',sql],text=True,timeout=30);(dest/'physical-sql.txt').write_text(physical)
- if physical!='1\t4\t00FF8000\t5C7830306666\t19\tNULL\tNULL\n2\t0\t\t66616C6C6261636B\t19\t\t0\n3\tNULL\tNULL\t66616C6C6261636B\t19\t6E6F7465646566\t7\n0\n0\n0\n0\n8\t77726F6E67\n8\t000102\n':raise RuntimeError('typed INSERT physical result differs')
+ if physical!='1\t4\t00FF8000\t5C7830306666\t19\tNULL\tNULL\n2\t0\t\t66616C6C6261636B\t19\t\t0\n3\tNULL\tNULL\t66616C6C6261636B\t19\t6E6F7465646566\t7\n0\n0\n0\n0\n8\t77726F6E67\n8\t000102\n1\t4\t00FF8000\t5C7830306666\n':raise RuntimeError('typed INSERT physical result differs')
  # No toolchain install or network fallback: this exact runtime check is required.
  toolchain=pathlib.Path(os.environ.get('MYSQL_TYPED_TOOLCHAIN',''))
  if not toolchain.is_absolute():raise RuntimeError('existing pinned Rust toolchain path required')
@@ -45,4 +45,6 @@ def after_phase(phase,repo,report,work,vendor,flags,watch,log):
  if not include.is_absolute() or not lib.is_absolute() or not (include/'mysql.h').is_file() or not (lib/'libmariadb.so.3').is_file():raise RuntimeError('existing Connector/C layout required')
  env=dict(os.environ,RUSTC=str(rustc),CARGO_HOME=str(work/'typed-cargo-home'),CARGO_TARGET_DIR=str(work/'typed-cargo-target'),CARGO_PROFILE_DEV_DEBUG='0',CARGO_INCREMENTAL='0',MYSQL_INCLUDE_DIR=str(include),MYSQL_LIB_DIR=str(lib))
  subprocess.run([str(cargo),'test','--offline','--manifest-path',str(repo/'experiments/mysql/Cargo.toml'),'--test','typed_insert','--','--exact','explicit_key_defaults_binary_readback_and_rollback'],cwd=repo,env=env,check=True,stdout=log,stderr=subprocess.STDOUT,timeout=120)
+ after_cargo=subprocess.check_output(['docker','exec',os.environ['MYSQL_CONTAINER'],'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','-e',sql],text=True,timeout=30)
+ if after_cargo!=physical:raise RuntimeError('Cargo update changed native fixture final state')
  unchanged();value={'kind':'typed_insert','status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':CHECKS};validate(value,source,inventory);(dest/'receipt.json').write_text(json.dumps(value,sort_keys=True))
