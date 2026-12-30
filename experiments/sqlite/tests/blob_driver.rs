@@ -174,6 +174,66 @@ fn explicit_driver_blob_storage_and_reopen() {
     assert_eq!(storage[1][1], Some(b"0".to_vec()));
     assert_eq!(storage[2][0], Some(b"null".to_vec()));
     assert_eq!(storage[2][1], None);
+    let reopened = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+    for (id, expected) in [
+        (5, Some(vec![0, 255, 128, 0])),
+        (6, Some(vec![])),
+        (7, None),
+    ] {
+        let row = reopened
+            .find(
+                RejectedBlob::table().unwrap(),
+                RejectedBlob::id().unwrap(),
+                &Id::new(id).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.payload, expected.map(|v| Binary::new(&v).unwrap()));
+        assert_eq!(row.label, Text::parse(br"\x00ff", 8).unwrap());
+    }
+    assert!(reopened
+        .find(
+            RejectedBlob::table().unwrap(),
+            pack_db::Column::<RejectedBlob, Id>::mapped("application_key", "id").unwrap(),
+            &Id::new(5).unwrap()
+        )
+        .unwrap()
+        .is_some());
+    assert!(reopened
+        .find(
+            RejectedBlob::table().unwrap(),
+            RejectedBlob::id().unwrap(),
+            &Id::new(99).unwrap()
+        )
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reopened
+            .find(
+                RejectedBlob::table().unwrap(),
+                RejectedBlob::label().unwrap(),
+                &Text::parse(br"\x00ff", 8).unwrap()
+            )
+            .err()
+            .unwrap(),
+        "multiple models for key"
+    );
+    assert!(reopened
+        .find(
+            RejectedBlob::table().unwrap(),
+            RejectedBlob::payload().unwrap(),
+            &Binary::new(&[]).unwrap()
+        )
+        .is_err());
+    c.execute("INSERT INTO wrong_blobs(id,payload) VALUES(2,'not blob')")
+        .unwrap();
+    assert!(reopened
+        .find(
+            WrongBlob::table().unwrap(),
+            WrongBlob::id().unwrap(),
+            &Id::new(2).unwrap()
+        )
+        .is_err());
     drop(c);
     std::fs::remove_file(path).unwrap();
 }

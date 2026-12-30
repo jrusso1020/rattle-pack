@@ -1,18 +1,82 @@
-use pack_db::{model,Id,Text,Binary};
-use pack_sqlite_typed::TypedSqlite;
+use pack_db::{model, Binary, Id, Text};
+use pack_db::{Database, PageLimit};
 use pack_sqlite::Sqlite;
-use pack_db::{Database,PageLimit};
-model!{pub struct Ordinary("ordinary"){pub id:Id}}
-model!{pub struct RejectedBlob("blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8)}}
-model!{pub struct WrongBlob("wrong_blobs"){pub id:Id,pub payload:Option<Binary>(8)}}
-fn main(){let path=std::env::args().nth(1).unwrap();
-    let mode=std::env::args().nth(2).unwrap();
-    let legacy=Sqlite::open(path.clone()).unwrap();
-    let rows=legacy.all(Ordinary::select(PageLimit::new(1).unwrap()).unwrap()).unwrap();
-    assert_eq!(rows.len(),1);assert_eq!(rows[0].id,Id::new(17).unwrap());
-    assert!(mode=="create"||mode=="verify");
-    if mode=="verify" {return;}
-    let db=TypedSqlite::open(path).unwrap();
+use pack_sqlite_typed::TypedSqlite;
+model! {pub struct Ordinary("ordinary"){pub id:Id}}
+model! {pub struct RejectedBlob("blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8)}}
+model! {pub struct WrongBlob("wrong_blobs"){pub id:Id,pub payload:Option<Binary>(8)}}
+fn main() {
+    let path = std::env::args().nth(1).unwrap();
+    let mode = std::env::args().nth(2).unwrap();
+    let legacy = Sqlite::open(path.clone()).unwrap();
+    let rows = legacy
+        .all(Ordinary::select(PageLimit::new(1).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, Id::new(17).unwrap());
+    assert!(mode == "create" || mode == "verify");
+    let typed = TypedSqlite::open(path.clone()).unwrap();
+    if mode == "verify" {
+        for (id, expected) in [
+            (5, Some(vec![0, 255, 128, 0])),
+            (6, Some(vec![])),
+            (7, None),
+        ] {
+            let row = typed
+                .find(
+                    RejectedBlob::table().unwrap(),
+                    RejectedBlob::id().unwrap(),
+                    &Id::new(id).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.payload, expected.map(|v| Binary::new(&v).unwrap()));
+            assert_eq!(row.label, Text::parse(br"\x00ff", 8).unwrap());
+        }
+        assert!(typed
+            .find(
+                RejectedBlob::table().unwrap(),
+                RejectedBlob::id().unwrap(),
+                &Id::new(99).unwrap()
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            typed
+                .find(
+                    RejectedBlob::table().unwrap(),
+                    RejectedBlob::label().unwrap(),
+                    &Text::parse(&[92, 120, 48, 48, 102, 102], 8).unwrap()
+                )
+                .err()
+                .unwrap(),
+            "multiple models for key"
+        );
+        assert!(typed
+            .find(
+                WrongBlob::table().unwrap(),
+                WrongBlob::id().unwrap(),
+                &Id::new(2).unwrap()
+            )
+            .is_err());
+        assert!(typed
+            .find(
+                RejectedBlob::table().unwrap(),
+                pack_db::Column::<RejectedBlob, Id>::mapped("application_key", "id").unwrap(),
+                &Id::new(5).unwrap()
+            )
+            .unwrap()
+            .is_some());
+        assert!(typed
+            .find(
+                RejectedBlob::table().unwrap(),
+                RejectedBlob::payload().unwrap(),
+                &Binary::new(&[]).unwrap()
+            )
+            .is_err());
+        return;
+    }
+    let db = TypedSqlite::open(path).unwrap();
     for (id, raw) in [
         (5, Some(vec![0, 255, 128, 0])),
         (6, Some(vec![])),
