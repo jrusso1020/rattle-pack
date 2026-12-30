@@ -17,6 +17,9 @@ impl TypedMysql {
         if port == 0 {
             return Err("invalid port".into());
         }
+        if port == 0 {
+            return Err("invalid port".into());
+        }
         Connection::open(port as u32).ok_or("open")?;
         Ok(Self { port })
     }
@@ -105,12 +108,29 @@ impl TypedMysql {
             names.join(","),
             slots.join(",")
         );
+        if sql.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            if format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=?")
+                .len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+            if format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?").len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+        }
         let mut c = Connection::open(self.port as u32).ok_or("open")?;
         c.ctl(0)?;
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
             if c.text("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata)?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.text("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata)?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
             if c.text("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata)?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
             c.execute_raw(&sql, &params)?;
             let mut row = Vec::new();
@@ -119,7 +139,17 @@ impl TypedMysql {
                 let read =
                     format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?");
                 let value = match kind {
-                    TransportKind::Text => c.text(&read, &[Some(id.as_slice())])?,
+                    TransportKind::Text => {
+                        let probe=format!("SELECT (`{column}` IS NULL) FROM `{schema}`.`{name}` WHERE `{key_name}`=?");
+                        if probe.len() > 8192 {
+                            return Err("SQL limit".into());
+                        }
+                        match c.text(&probe, &[Some(id.as_slice())])? {
+                            Some(v) if v == b"1" => None,
+                            Some(v) if v == b"0" => c.text(&read, &[Some(id.as_slice())])?,
+                            _ => return Err("NULL probe".into()),
+                        }
+                    }
                     TransportKind::Binary => c
                         .blob_scalar(&read, &[RawParam::Text(Some(id.clone()))])?
                         .map(|b| Binary::new(&b).map(|v| v.to_bind_bytes()))
@@ -161,6 +191,9 @@ impl Connection {
         }
     }
     fn bind_raw(&mut self, sql: &str, p: &[RawParam]) -> Result<(), String> {
+        if sql.len() > 8192 {
+            return Err("SQL limit".into());
+        }
         if p.len() > 16 {
             return Err("parameter cap".into());
         }
@@ -206,7 +239,6 @@ impl Connection {
                 out.truncate(n);
                 Ok(Some(out))
             }
-            4 => Ok(None),
             _ => Err("scalar".into()),
         }
     }

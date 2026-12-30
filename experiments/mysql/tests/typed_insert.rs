@@ -1,14 +1,40 @@
 use pack_db::{model, Binary, Id, Text};
 use pack_mysql_client::{Connection, TypedMysql};
-model! {pub struct BlobRow("typed_blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8),pub stamp:Id}}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note(Vec<u8>);
+impl pack_db::CastValue for Note {
+    fn cast_bytes(b: &[u8]) -> Result<Self, pack_db::FieldCode> {
+        if b.len() > 8 {
+            return Err(pack_db::FieldCode::TooLong);
+        }
+        if b.contains(&0) || std::str::from_utf8(b).is_err() {
+            return Err(pack_db::FieldCode::InvalidText);
+        }
+        Ok(Self(b.to_vec()))
+    }
+}
+impl pack_db::BindValue for Note {
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        self.0.clone()
+    }
+}
+impl pack_db::CustomField for Note {}
+model! {pub struct BlobRow("typed_blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8),pub stamp:Id,pub note:Option<Note>}}
 model! {pub struct Wrong("typed_wrong"){pub id:Id,pub payload:Option<Binary>(8)}}
 model! {pub struct Decode("typed_decode"){pub id:Id,pub payload:Option<Binary>(2)}}
 model! {pub struct NoKey("typed_no_key"){pub id:Id,pub payload:Option<Binary>(8)}}
+model! {pub struct TextKey("typed_text_key"){pub id:Id,pub payload:Option<Binary>(8)}}
 #[test]
 fn explicit_key_defaults_binary_readback_and_rollback() {
+    assert!(TypedMysql::open(0).is_err());
     let port = std::env::var("MYSQL_TEST_PORT").unwrap().parse().unwrap();
     let mut c = Connection::open(port).unwrap();
-    for sql in ["CREATE TABLE typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19) ENGINE=InnoDB","CREATE TABLE typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT 'wrong') ENGINE=InnoDB","CREATE TABLE typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB","CREATE TABLE typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB"]{c.execute(sql,&[]).unwrap();}
+    for sql in ["CREATE TABLE typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB","CREATE TABLE typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT 'wrong') ENGINE=InnoDB","CREATE TABLE typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB","CREATE TABLE typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB"]{c.execute(sql,&[]).unwrap();}
+    c.execute(
+        "CREATE TABLE typed_text_key(id VARCHAR(32) PRIMARY KEY,payload BLOB) ENGINE=InnoDB",
+        &[],
+    )
+    .unwrap();
     let db = TypedMysql::open(port).unwrap();
     for (id, raw) in [
         (1, Some(vec![0, 255, 128, 0])),
@@ -35,9 +61,22 @@ fn explicit_key_defaults_binary_readback_and_rollback() {
         } else {
             change
         };
+        let change = match id {
+            1 => change.set_null(BlobRow::note().unwrap()).unwrap(),
+            2 => change.set(BlobRow::note().unwrap(), &Note(vec![])).unwrap(),
+            _ => change,
+        };
         let row = db.insert_with_key(change, BlobRow::id().unwrap()).unwrap();
         assert_eq!(row.id, Id::new(id).unwrap());
         assert_eq!(row.payload, raw.map(|b| Binary::new(&b).unwrap()));
+        assert_eq!(
+            row.note,
+            match id {
+                1 => None,
+                2 => Some(Note(vec![])),
+                _ => Some(Note(b"notedef".to_vec())),
+            }
+        );
         assert_eq!(row.stamp, Id::new(19).unwrap());
         assert_eq!(
             row.label,
@@ -74,9 +113,24 @@ fn explicit_key_defaults_binary_readback_and_rollback() {
             .unwrap(),
         "single-column id primary key required"
     );
+    let bad = TextKey::insert()
+        .unwrap()
+        .set(TextKey::id().unwrap(), &Id::new(7).unwrap())
+        .unwrap();
+    assert_eq!(
+        db.insert_with_key(bad, TextKey::id().unwrap())
+            .err()
+            .unwrap(),
+        "signed BIGINT id column required"
+    );
     drop(c);
     let mut c = Connection::open(port).unwrap();
-    for table in ["typed_wrong", "typed_decode", "typed_no_key"] {
+    for table in [
+        "typed_wrong",
+        "typed_decode",
+        "typed_no_key",
+        "typed_text_key",
+    ] {
         assert_eq!(
             c.scalar(&format!("SELECT COUNT(*) FROM {table}"), &[])
                 .unwrap(),

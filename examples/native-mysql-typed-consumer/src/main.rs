@@ -1,12 +1,33 @@
 use pack_db::*;
 use pack_mysql_native::Mysql;
 use pack_mysql_typed::TypedMysql;
-model! {pub struct BlobRow("typed_blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8),pub stamp:Id}}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note(Vec<u8>);
+impl pack_db::CastValue for Note {
+    fn cast_bytes(b: &[u8]) -> Result<Self, pack_db::FieldCode> {
+        if b.len() > 8 {
+            return Err(pack_db::FieldCode::TooLong);
+        }
+        if b.contains(&0) || std::str::from_utf8(b).is_err() {
+            return Err(pack_db::FieldCode::InvalidText);
+        }
+        Ok(Self(b.to_vec()))
+    }
+}
+impl pack_db::BindValue for Note {
+    fn to_bind_bytes(&self) -> Vec<u8> {
+        self.0.clone()
+    }
+}
+impl pack_db::CustomField for Note {}
+model! {pub struct BlobRow("typed_blobs"){pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8),pub stamp:Id,pub note:Option<Note>}}
 model! {pub struct Wrong("typed_wrong"){pub id:Id,pub payload:Option<Binary>(8)}}
 model! {pub struct Decode("typed_decode"){pub id:Id,pub payload:Option<Binary>(2)}}
 model! {pub struct NoKey("typed_no_key"){pub id:Id,pub payload:Option<Binary>(8)}}
+model! {pub struct TextKey("typed_text_key"){pub id:Id,pub payload:Option<Binary>(8)}}
 
 fn main() {
+    assert!(TypedMysql::open(0).is_err());
     let port = std::env::args().nth(1).unwrap().parse::<u16>().unwrap();
     let mode = std::env::args().nth(2).unwrap();
     assert!(mode == "create" || mode == "verify");
@@ -37,9 +58,22 @@ fn main() {
             } else {
                 change
             };
+            let change = match id {
+                1 => change.set_null(BlobRow::note().unwrap()).unwrap(),
+                2 => change.set(BlobRow::note().unwrap(), &Note(vec![])).unwrap(),
+                _ => change,
+            };
             let row = db.insert_with_key(change, BlobRow::id().unwrap()).unwrap();
             assert_eq!(row.id, Id::new(id).unwrap());
             assert_eq!(row.payload, raw.map(|b| Binary::new(&b).unwrap()));
+            assert_eq!(
+                row.note,
+                match id {
+                    1 => None,
+                    2 => Some(Note(vec![])),
+                    _ => Some(Note(b"notedef".to_vec())),
+                }
+            );
             assert_eq!(row.stamp, Id::new(19).unwrap());
             assert_eq!(
                 row.label,
@@ -76,6 +110,16 @@ fn main() {
                 .unwrap(),
             "single-column id primary key required"
         );
+        let bad = TextKey::insert()
+            .unwrap()
+            .set(TextKey::id().unwrap(), &Id::new(7).unwrap())
+            .unwrap();
+        assert_eq!(
+            db.insert_with_key(bad, TextKey::id().unwrap())
+                .err()
+                .unwrap(),
+            "signed BIGINT id column required"
+        );
     }
     let old = Mysql::open(port).unwrap();
     assert_eq!(
@@ -87,7 +131,12 @@ fn main() {
             vec![Some(b"3".to_vec())]
         ]
     );
-    for table in ["typed_wrong", "typed_decode", "typed_no_key"] {
+    for table in [
+        "typed_wrong",
+        "typed_decode",
+        "typed_no_key",
+        "typed_text_key",
+    ] {
         assert!(old
             .select(&format!("SELECT id FROM public.{table}"), &[], 1)
             .unwrap()

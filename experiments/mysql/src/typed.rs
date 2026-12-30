@@ -93,12 +93,23 @@ impl TypedMysql {
             names.join(","),
             slots.join(",")
         );
+        if sql.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            if format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?").len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+        }
         let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
         c.control(0).map_err(|e| format!("{e:?}"))?;
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
             if c.scalar("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
             if c.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
             c.execute_raw(&sql, &params).map_err(|e| format!("{e:?}"))?;
             let mut row = Vec::new();
@@ -106,6 +117,9 @@ impl TypedMysql {
             for (column, kind) in columns.iter().zip(&d.result_formats) {
                 let read =
                     format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?");
+                if read.len() > 8192 {
+                    return Err("SQL limit".into());
+                }
                 let value = match kind {
                     TransportKind::Text => c
                         .scalar(&read, &[Some(id.as_slice())])

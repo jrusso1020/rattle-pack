@@ -10,3 +10,9 @@ Declared19 combined premises are an allowlist, not a passed formal verdict.
 Compiler/link diagnostics passed; package analysis/proof/runtime remain pending.
 Exact owner branch mysql/native-typed-insert uses the unchanged existing main guard
 and requires its nested typed receipt. No extra jobs/caps/unproved fallback.
+
+Corrective admission requires an actual signed BIGINT id column (VARCHAR and
+unsigned keys are unsupported), port >0, and SQL <=8192 bytes. Nullable Text in
+the native wrapper uses a same-transaction keyed IS NULL probe, then the unchanged
+strict scalar operation only for a non-NULL cell; no old ABI status is widened.
+The mixed fixture checks Binary and Text NULL/empty/default independently.

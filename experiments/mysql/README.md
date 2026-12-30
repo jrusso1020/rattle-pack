@@ -223,3 +223,9 @@ owner branch mysql/native-typed-insert additionally appends native package/cache
 19-premise/create/verify/physical/rollback acceptance to the existing main guard.
 Aggregate requires a fifth nested receipt there; old routes still require four.
 All old phases and 12GiB/16GiB-swap/3900s limits remain; proof fit is unmeasured.
+
+Corrective admission requires an actual signed BIGINT id column (VARCHAR and
+unsigned keys are unsupported), port >0, and SQL <=8192 bytes. Nullable Text in
+the native wrapper uses a same-transaction keyed IS NULL probe, then the unchanged
+strict scalar operation only for a non-NULL cell; no old ABI status is widened.
+The mixed fixture checks Binary and Text NULL/empty/default independently.
