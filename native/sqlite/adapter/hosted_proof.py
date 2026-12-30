@@ -49,6 +49,7 @@ def command(unit, report, repo, rattle, work):
             '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=SQLITE_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_PACKAGE_ACCEPTANCE',''),
+            '--setenv=SQLITE_TYPED_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE',''),
             '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''), '--setenv=SQLITE_REQUIRE_MAIN_SEED='+os.environ.get('SQLITE_REQUIRE_MAIN_SEED',''),
             '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
@@ -84,6 +85,10 @@ def run_driver_acceptance(report):
     validate_driver_receipt(json.loads((destination/'receipt.json').read_text()),source,inputs)
     return 0
 
+def validate_typed_receipt(value,source,inventory,premises):
+    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':premises,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage']}
+    if value!=expected:raise RuntimeError('missing, stale or incomplete typed package receipt')
+
 def inside(report):
     (report/'ready').write_text('waiting for verified hard caps\n')
     deadline = time.monotonic()+45
@@ -91,8 +96,20 @@ def inside(report):
         if time.monotonic()>deadline: raise RuntimeError('preflight gate timed out')
         time.sleep(.1)
     command = [sys.executable,'scripts/native-sqlite-package'] if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') == '1' else [sys.executable,'native/sqlite/adapter/run.py']
+    typed = os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE', '')
+    if typed not in ('', '1'): raise RuntimeError('invalid typed package mode')
+    if typed == '1':
+        if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') != '1': raise RuntimeError('typed package requires package bounds')
+        if (report/'typed-receipt.json').exists(): raise RuntimeError('fresh typed receipt required')
+        command = [sys.executable, 'scripts/native-sqlite-typed-package']
     result = subprocess.run(command)
     code=result.returncode
+    if typed=='1' and code==0:
+        repo=pathlib.Path(__file__).resolve().parents[3]
+        names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+        inventory={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in names if n}
+        premises=json.loads((repo/'examples/native-sqlite-typed-consumer/premises.json').read_text())
+        validate_typed_receipt(json.loads((report/'typed-receipt.json').read_text()),source_revision(repo),inventory,premises)
     if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':
         (report/'adapter-result.json').write_text(json.dumps({'returncode':code}))
         if code==0:code=run_driver_acceptance(report)

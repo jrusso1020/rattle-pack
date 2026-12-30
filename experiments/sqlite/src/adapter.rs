@@ -245,3 +245,99 @@ impl MigrationSession for SqliteSession {
         Ok(())
     }
 }
+
+/// Explicit plain typed inserts; legacy Database dispatch stays unchanged.
+pub struct TypedSqlite {
+    database: Sqlite,
+}
+impl Sqlite {
+    pub fn typed(&self) -> TypedSqlite {
+        TypedSqlite {
+            database: Sqlite {
+                path: self.path.clone(),
+            },
+        }
+    }
+}
+impl TypedSqlite {
+    pub fn open(path: impl Into<String>) -> Result<Self, String> {
+        Ok(Self {
+            database: Sqlite::open(path)?,
+        })
+    }
+    pub fn insert<M: Model>(&self, change: Insert<M>) -> Result<M, String> {
+        let statement = change.statement().map_err(|e| format!("{e:?}"))?;
+        let d = statement
+            .descriptor()
+            .ok_or("unsupported typed insert options")?;
+        if d.schema != "public"
+            || d.increment.is_some()
+            || !d.equalities.is_empty()
+            || !d.transport_equalities.is_empty()
+            || d.kind != WriteKind::Insert
+            || d.transport_assignments.is_empty()
+            || d.transport_assignments.len() != d.assignments.len()
+            || d.columns.len() != d.result_formats.len()
+        {
+            return Err("unsupported typed insert structure".into());
+        }
+        let mut values = Vec::new();
+        let mut names = Vec::new();
+        let mut slots = Vec::new();
+        for ((name, value), (legacy_name, legacy)) in
+            d.transport_assignments.iter().zip(&d.assignments)
+        {
+            if name != legacy_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid typed assignment")?
+                    != *legacy
+            {
+                return Err("invalid typed assignment".into());
+            }
+            names.push(format!("\"{name}\""));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".to_string())
+                }
+                _ => {
+                    values.push(value.clone());
+                    slots.push(format!("?{}", values.len()));
+                }
+            }
+        }
+        let columns = d
+            .columns
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO \"{}\".\"{}\" ({}) VALUES ({}) RETURNING {columns}",
+            d.schema,
+            d.table,
+            names.join(", "),
+            slots.join(", ")
+        );
+        let c = self.database.connect()?;
+        c.execute("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            let rows = c.typed_query(&sql, &values, &d.result_formats, 1)?;
+            if rows.len() != 1 {
+                return Err("typed insert cardinality".into());
+            }
+            M::from_row(&rows[0]).map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.execute("COMMIT")?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.execute("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+}
