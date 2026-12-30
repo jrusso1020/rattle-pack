@@ -39,6 +39,7 @@ def command(unit, report, repo, rattle, work):
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=MYSQL_PROOF_PHASE='+os.environ['MYSQL_PROOF_PHASE'],
             '--setenv=MYSQL_TEST_PORT='+os.environ['MYSQL_TEST_PORT'],
+            '--setenv=MYSQL_CONTAINER='+os.environ.get('MYSQL_CONTAINER',''),
             '--setenv=MYSQL_RAW_RATTLE_HOME='+os.environ.get('MYSQL_RAW_RATTLE_HOME',''),
             '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''),
             '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),

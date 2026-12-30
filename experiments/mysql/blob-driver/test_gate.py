@@ -7,6 +7,14 @@ class Checks(unittest.TestCase):
   for k,v in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['theorem']),('status','diagnostic')]:
    bad=dict(good);bad[k]=v
    with self.assertRaises(RuntimeError):gate.validate(bad,['head','tree'],{'x':'hash'})
+ def test_physical_sql_refuses_corrupt_metadata_or_null(self):
+  expected='1\t4\t00FF8000\n2\t0\t\n3\tNULL\tNULL\nraw_blobs\tblob\tNULL\nraw_large\tblob\tNULL\n4096\n0\n2\n5C7830306666\t6\n'
+  with tempfile.TemporaryDirectory() as d,patch.dict(gate.os.environ,{'MYSQL_CONTAINER':'pack-native-mysql-fixture'}):
+   p=pathlib.Path(d)
+   with patch.object(gate.subprocess,'check_output',return_value=expected):gate.physical_sql(p)
+   for bad in [expected.replace('raw_blobs\tblob','raw_blobs\ttext'),expected.replace('3\tNULL\tNULL','3\t0\t')]:
+    with patch.object(gate.subprocess,'check_output',return_value=bad):
+     with self.assertRaises(RuntimeError):gate.physical_sql(p)
  def test_native_layout_refuses_missing_steps(self):
   with tempfile.TemporaryDirectory() as d:
    p=pathlib.Path(d)

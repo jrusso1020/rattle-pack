@@ -14,7 +14,19 @@ with tempfile.TemporaryDirectory() as directory:
         folder=root/phase;folder.mkdir()
         value={'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']),'modes':['create','verify'],'status':'passed'}
         (folder/'receipt.json').write_text(json.dumps(value))
+    raw_spec=importlib.util.spec_from_file_location('raw_gate',native.parent/'blob-driver/gate.py');raw=importlib.util.module_from_spec(raw_spec);raw_spec.loader.exec_module(raw)
+    nested=root/'main/raw-blob/receipt.json';nested.parent.mkdir()
+    raw_value={'status':'passed','source':source,'inventory':inventory,'premises':raw.PREMISES,'checks':raw.CHECKS}
+    nested.write_text(json.dumps(raw_value))
     validate(root,source,inventory,'success')
+    for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['theorem']),('status','diagnostic')]:
+        value=dict(raw_value);value[key]=bad;nested.write_text(json.dumps(value))
+        try:validate(root,source,inventory,'success');raise AssertionError('bad nested raw receipt admitted')
+        except ValueError:pass
+    nested.unlink()
+    try:validate(root,source,inventory,'success');raise AssertionError('missing nested raw receipt admitted')
+    except ValueError:pass
+    nested.write_text(json.dumps(raw_value))
     for result in ('failure','cancelled',None):
         try:validate(root,source,inventory,result);raise AssertionError('matrix failure admitted')
         except ValueError:pass

@@ -6,3 +6,17 @@ receipt only afterward. No unproved fallback or runtime-success claim is made
 from proof-only evidence. Local native engine execution remains pending because
 the compatible additional runtime download was denied; Cargo real-engine evidence
 is separate. The old nine-premise model boundary is unchanged.
+
+Both native processes now reject an actual 4096-byte result and a two-row scalar
+query. After verify, an independent mysql CLI checks exact HEX, OCTET_LENGTH,
+NULL, BLOB column metadata, oversized fixture size, rollback absence and duplicate
+fixture count. Final receipt creation follows these checks and source revalidation.
+The aggregate requires that nested main receipt and all three original receipts.
+
+The main job reuses one full pinned layout for Bazel and native verification.
+Read-only measurements found a 1,212,013,077-byte compressed layer, native bin/toolchain components measured at 111,876,706 and 3,214,596,366 bytes,
+a roughly 548 MiB checked archive, and 3,158,681,600 bytes unpacked from checked.tar.gz
+for Bazel. The 32 GiB initial disk refusal budget conservatively covers 9 GiB of
+tooling/unpack, 16 GiB swap and 6 GiB reserve; it is not a measured peak. Existing
+swap reserve checks remain, followed by an actual 6 GiB post-swap free-space check.
+Layout bytes and post-swap disk state are recorded; proof caps remain unchanged.

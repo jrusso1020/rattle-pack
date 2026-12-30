@@ -41,4 +41,4 @@ for mode in ['create','verify']:
  subprocess.run([str(report/'consumer.verdict'),str(port),mode],check=True,timeout=30)
 assert source==subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
 assert inventory=={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in inventory}
-(report/'receipt.json').write_text(json.dumps({'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['theorem','typing','conditional_verdict','native_engine_create','native_engine_verify']},sort_keys=True)+'\n')
+(report/'native-evidence.json').write_text(json.dumps({'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['theorem','typing','conditional_verdict','native_engine_create','native_engine_verify','oversized_result_rejected','duplicate_rows_rejected']},sort_keys=True)+'\n')
