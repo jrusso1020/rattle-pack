@@ -1,0 +1,161 @@
+//! Explicit insert-only model path, separate from legacy generic dispatch.
+use crate::{raw_blob::RawParam, Connection};
+use pack_db::*;
+pub struct TypedMysql {
+    port: u16,
+}
+impl TypedMysql {
+    pub fn open(port: u16) -> Result<Self, String> {
+        Connection::open(port).map_err(|e| format!("{e:?}"))?;
+        Ok(Self { port })
+    }
+    pub fn insert_with_key<M: Entity>(
+        &self,
+        change: Insert<M>,
+        key: Column<M, Id>,
+    ) -> Result<M, String> {
+        let table = M::table().map_err(|e| format!("{e:?}"))?;
+        let (schema, name, columns, key_name) = table
+            .key_read_metadata(&key)
+            .map_err(|e| format!("{e:?}"))?;
+        let statement = change.statement().map_err(|e| format!("{e:?}"))?;
+        let d = statement.descriptor().ok_or("unsupported insert options")?;
+        if schema != "public"
+            || key_name != "id"
+            || d.schema != schema
+            || d.table != name
+            || d.columns != columns
+            || d.kind != WriteKind::Insert
+            || d.generated_id
+            || d.increment.is_some()
+            || !d.equalities.is_empty()
+            || !d.transport_equalities.is_empty()
+            || d.assignments.is_empty()
+            || d.assignments.len() != d.transport_assignments.len()
+            || d.result_formats.len() != columns.len()
+        {
+            return Err("unsupported insert shape".into());
+        }
+        let mut params = Vec::new();
+        let mut names = Vec::new();
+        let mut slots: Vec<String> = Vec::new();
+        let mut identity = None;
+        for ((n, value), (old_name, old)) in d.transport_assignments.iter().zip(&d.assignments) {
+            if matches!(value,TransportValue::Text(Some(b)) if b.len()>8192)
+                || matches!(value,TransportValue::Binary(Some(b)) if b.len()>4095)
+            {
+                return Err("binding limit".into());
+            }
+            if n != old_name
+                || value
+                    .clone()
+                    .into_text(TextEncoding::PostgresBinaryHex)
+                    .map_err(|_| "invalid transport")?
+                    != *old
+            {
+                return Err("invalid transport".into());
+            }
+            if *n == key_name {
+                if let TransportValue::Text(Some(bytes)) = value {
+                    let id = Id::parse(bytes).ok_or("invalid Id")?;
+                    if id.to_bind_bytes() != *bytes {
+                        return Err("noncanonical Id".into());
+                    }
+                    identity = Some(bytes.clone());
+                } else {
+                    return Err("explicit nonbinary Id required".into());
+                }
+            }
+            names.push(format!("`{n}`"));
+            match value {
+                TransportValue::Text(None) | TransportValue::Binary(None) => {
+                    slots.push("NULL".into())
+                }
+                TransportValue::Text(Some(v)) => {
+                    params.push(RawParam::Text(Some(v.clone())));
+                    slots.push("?".into());
+                }
+                TransportValue::Binary(Some(v)) => {
+                    if v.len() > 4095 {
+                        return Err("binary limit".into());
+                    }
+                    params.push(RawParam::Blob(Some(v.clone())));
+                    slots.push("?".into());
+                }
+            }
+        }
+        if params.len() > 16 {
+            return Err("parameter cap".into());
+        }
+        let id = identity.ok_or("explicit Id assignment required")?;
+        let sql = format!(
+            "INSERT INTO `{schema}`.`{name}` ({}) VALUES ({})",
+            names.join(","),
+            slots.join(",")
+        );
+        if sql.len() > 8192 {
+            return Err("SQL limit".into());
+        }
+        for column in columns {
+            if format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?").len()
+                > 8192
+            {
+                return Err("SQL limit".into());
+            }
+        }
+        let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+        c.control(0).map_err(|e| format!("{e:?}"))?;
+        let result = (|| {
+            let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
+            if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
+            if c.scalar("SELECT CONCAT(COUNT(*),':',COALESCE(MIN(COLUMN_NAME),'')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND INDEX_NAME='PRIMARY'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1:id".to_vec()){return Err("single-column id primary key required".into());}
+            if c.scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='id' AND DATA_TYPE='bigint' AND COLUMN_TYPE NOT LIKE '%unsigned%'",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"1".to_vec()){return Err("signed BIGINT id column required".into());}
+            if c.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=? AND EVENT_OBJECT_TABLE=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"0".to_vec()){return Err("trigger-free table required".into());}
+            c.execute_raw(&sql, &params).map_err(|e| format!("{e:?}"))?;
+            let mut row = Vec::new();
+            let mut total = 0usize;
+            for (column, kind) in columns.iter().zip(&d.result_formats) {
+                let read =
+                    format!("SELECT `{column}` FROM `{schema}`.`{name}` WHERE `{key_name}`=?");
+                if read.len() > 8192 {
+                    return Err("SQL limit".into());
+                }
+                let value = match kind {
+                    TransportKind::Text => c
+                        .scalar(&read, &[Some(id.as_slice())])
+                        .map_err(|e| format!("{e:?}"))?,
+                    TransportKind::Binary => c
+                        .blob_scalar(&read, &[RawParam::Text(Some(id.clone()))])
+                        .map_err(|e| format!("{e:?}"))?
+                        .map(|b| Binary::new(&b).map(|v| v.to_bind_bytes()))
+                        .transpose()
+                        .map_err(|_| "binary result")?,
+                };
+                if *column == key_name && value.as_ref() != Some(&id) {
+                    return Err("identity readback mismatch".into());
+                }
+                if *kind == TransportKind::Text && value.as_ref().is_some_and(|v| v.len() > 8192) {
+                    return Err("text result cap".into());
+                }
+                if let Some(v) = &value {
+                    total = total.checked_add(v.len()).ok_or("result size")?;
+                    if total > 1048576 {
+                        return Err("result cap".into());
+                    }
+                }
+                row.push(value);
+            }
+            M::from_row(&row).map_err(|e| format!("{e:?}"))
+        })();
+        match result {
+            Ok(model) => {
+                c.control(1).map_err(|e| format!("{e:?}"))?;
+                Ok(model)
+            }
+            Err(e) => {
+                let _ = c.control(2);
+                Err(e)
+            }
+        }
+    }
+}

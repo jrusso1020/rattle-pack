@@ -309,3 +309,5 @@ mod plan;
 pub use adapter::{Mysql, MysqlSession};
 
 pub mod raw_blob;
+mod typed;
+pub use typed::TypedMysql;

@@ -46,3 +46,7 @@ rattle_library(
     deps = ["//crates/db:pack_db", "@rattle//library/std"],
     tags = ["manual"],
 )
+
+# Opt-in explicit keyed typed insert; shared registry C image.
+genrule(name="typed_sources",srcs=["typed/lib.rs","boundary.rt","//experiments/mysql/blob-driver:blob_boundary.rt"],outs=["typed_generated/lib.rs","typed_generated/boundary.rt","typed_generated/blob_boundary.rt"],cmd="cp $(location typed/lib.rs) $(location typed_generated/lib.rs); cp $(location boundary.rt) $(location typed_generated/boundary.rt); cp $(location //experiments/mysql/blob-driver:blob_boundary.rt) $(location typed_generated/blob_boundary.rt)")
+rattle_library(name="pack_mysql_typed",visibility=["//visibility:public"],root="typed_generated/lib.rs",srcs=[":typed_sources"],cc_deps=[":registry"],crate_edition="2021",large=True,tags=["manual"],deps=["//crates/db:pack_db","@rattle//library/std"])

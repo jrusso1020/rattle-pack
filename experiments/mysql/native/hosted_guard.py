@@ -29,6 +29,7 @@ def check_headroom(group, root=CGROOT, info=None):
                 raise RuntimeError('insufficient effective ancestor headroom: '+str(parent/limit))
 
 def command(unit, report, repo, rattle, work):
+    if os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','') not in ('','1'):raise RuntimeError('fixed typed INSERT mode required')
     if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
     if os.getuid() == 0: raise RuntimeError('compiler must run as nonroot runner user')
     return ['sudo','-n','systemd-run','--no-ask-password','--wait','--pipe','--unit='+unit,
@@ -38,6 +39,7 @@ def command(unit, report, repo, rattle, work):
             '--property=RuntimeMaxSec=3900','--property=KillMode=control-group','--property=OOMPolicy=kill','--property=TimeoutStopSec=10',
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=MYSQL_PROOF_PHASE='+os.environ['MYSQL_PROOF_PHASE'],
+            '--setenv=MYSQL_TYPED_INSERT_ACCEPTANCE='+os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE',''),
             '--setenv=MYSQL_TEST_PORT='+os.environ['MYSQL_TEST_PORT'],
             '--setenv=MYSQL_CONTAINER='+os.environ.get('MYSQL_CONTAINER',''),
             '--setenv=MYSQL_RAW_RATTLE_HOME='+os.environ.get('MYSQL_RAW_RATTLE_HOME',''),

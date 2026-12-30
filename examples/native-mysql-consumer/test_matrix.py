@@ -19,6 +19,20 @@ with tempfile.TemporaryDirectory() as directory:
     raw_value={'status':'passed','source':source,'inventory':inventory,'premises':raw.PREMISES,'checks':raw.CHECKS}
     nested.write_text(json.dumps(raw_value))
     validate(root,source,inventory,'success')
+    typed_spec=importlib.util.spec_from_file_location('typed_gate',native.parent/'typed_gate.py');typed=importlib.util.module_from_spec(typed_spec);typed_spec.loader.exec_module(typed)
+    typed_path=root/'main/typed-insert/receipt.json';typed_path.parent.mkdir()
+    typed_value={'kind':'typed_insert','status':'passed','source':source,'inventory':inventory,'premises':typed.PREMISES,'checks':typed.CHECKS};typed_path.write_text(json.dumps(typed_value))
+    validate(root,source,inventory,'success',True)
+    try:validate(root,source,inventory,'success');raise AssertionError('unexpected typed receipt admitted on old route')
+    except ValueError:pass
+    for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['analysis'])]:
+        value=dict(typed_value);value[key]=bad;typed_path.write_text(json.dumps(value))
+        try:validate(root,source,inventory,'success',True);raise AssertionError('bad typed receipt admitted')
+        except ValueError:pass
+    typed_path.unlink()
+    try:validate(root,source,inventory,'success',True);raise AssertionError('missing typed receipt admitted')
+    except ValueError:pass
+
     for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['theorem']),('status','diagnostic')]:
         value=dict(raw_value);value[key]=bad;nested.write_text(json.dumps(value))
         try:validate(root,source,inventory,'success');raise AssertionError('bad nested raw receipt admitted')
