@@ -207,13 +207,17 @@ fn explicit_driver_blob_storage_and_reopen() {
         )
         .unwrap()
         .is_none());
-    assert!(reopened
-        .find(
-            RejectedBlob::table().unwrap(),
-            RejectedBlob::label().unwrap(),
-            &Text::parse(br"\x00ff", 8).unwrap()
-        )
-        .is_err());
+    assert_eq!(
+        reopened
+            .find(
+                RejectedBlob::table().unwrap(),
+                RejectedBlob::label().unwrap(),
+                &Text::parse(br"\x00ff", 8).unwrap()
+            )
+            .err()
+            .unwrap(),
+        "multiple models for key"
+    );
     assert!(reopened
         .find(
             RejectedBlob::table().unwrap(),

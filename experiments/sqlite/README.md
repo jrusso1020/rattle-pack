@@ -140,7 +140,7 @@ ordinary trigger semantics and does not promise post-AFTER-trigger final values.
 
 This wrapper does not shadow `Database::all`, implement generic Binary reads,
 or enable Binary predicates, joins or preloads. The legacy API still rejects
-Binary on SQLite/MySQL. Shared model/query/write sources are unchanged. Native
+Binary on SQLite/MySQL. Legacy execution bodies remain byte-identical; one additive Table metadata getter is shared. Native
 support is a separate opt-in target with its own conditional foreign-contract
 boundary; its status must be assessed independently from Cargo runtime tests.
 

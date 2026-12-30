@@ -41,13 +41,17 @@ fn main() {
             )
             .unwrap()
             .is_none());
-        assert!(typed
-            .find(
-                RejectedBlob::table().unwrap(),
-                RejectedBlob::label().unwrap(),
-                &Text::parse(&[92, 120, 48, 48, 102, 102], 8).unwrap()
-            )
-            .is_err());
+        assert_eq!(
+            typed
+                .find(
+                    RejectedBlob::table().unwrap(),
+                    RejectedBlob::label().unwrap(),
+                    &Text::parse(&[92, 120, 48, 48, 102, 102], 8).unwrap()
+                )
+                .err()
+                .unwrap(),
+            "multiple models for key"
+        );
         assert!(typed
             .find(
                 WrongBlob::table().unwrap(),
