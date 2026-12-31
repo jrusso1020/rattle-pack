@@ -57,6 +57,47 @@ where
             .map_err(error)?;
         Ok(query)
     };
+    let mut selected_parents = Family::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    selected_parents
+        .order_by(&Family::id().map_err(error)?, Order::Asc)
+        .map_err(error)?;
+    let loaded = db
+        .all(selected_parents.preload(Family::children().map_err(error)?, query()?))
+        .map_err(error)?;
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|group| group.record.id.get())
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|group| group
+                .children
+                .iter()
+                .map(|child| child.id.get())
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![vec![], vec![2, 4], vec![]]
+    );
+    assert_eq!(loaded[1].children[0].value, None);
+    assert_eq!(loaded[1].children[1].value, Some(id(7)));
+    for group in loaded {
+        for child in group.children {
+            assert_eq!(child.family, Some(group.record.id));
+            assert_eq!(child.scope, id(9));
+        }
+    }
+    let mut empty_parents = Family::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    empty_parents
+        .filter(Family::id().map_err(error)?.gt(&id(99)))
+        .map_err(error)?;
+    assert!(db
+        .all(empty_parents.preload(Family::children().map_err(error)?, query()?))
+        .map_err(error)?
+        .is_empty());
     let groups = db
         .children_many(&relation, &parents, query()?)
         .map_err(error)?;
@@ -116,6 +157,44 @@ where
                 .collect::<Vec<_>>(),
             expected
         );
+        let mut selected = Family::select(PageLimit::new(8).unwrap()).map_err(error)?;
+        selected
+            .order_by(&Family::id().map_err(error)?, Order::Desc)
+            .map_err(error)?;
+        let mut children = Child::select(PageLimit::new(limit).unwrap()).map_err(error)?;
+        children
+            .filter(Child::scope().map_err(error)?.eq(&id(8)))
+            .map_err(error)?;
+        children
+            .order_by(&Child::id().map_err(error)?, Order::Asc)
+            .map_err(error)?;
+        let loaded = db
+            .all(selected.preload(Family::children().map_err(error)?, children))
+            .map_err(error)?;
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|group| group.record.id.get())
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|group| group
+                    .children
+                    .iter()
+                    .map(|child| child.id.get())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for group in loaded {
+            for child in group.children {
+                assert_eq!(child.family, Some(group.record.id));
+                assert_eq!(child.scope, id(8));
+            }
+        }
         for group in groups {
             for row in group.rows {
                 assert_eq!(row.family, Some(group.parent));

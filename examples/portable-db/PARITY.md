@@ -388,3 +388,32 @@ their existing behavior. Ordinary ordering follows each backend's native NULL
 placement and collation; this slice promises neither cross-engine collation nor
 identical NULL sort placement. Explicit NULL-order modifiers remain unsupported
 on MySQL and reject before I/O.
+
+### Named conflict targets and the next bounded read slice
+
+Named upsert parity is not delivered. `Conflict`/unique-key metadata retains the
+explicit `(supplier, sku)` target for PostgreSQL/SQLite ON CONFLICT SQL. The plain
+MySQL descriptor deliberately rejects any conflict policy before rendering or
+connection I/O. A supplier-reference UNIQUE collision, e.g. existing
+`(1, bolt, ref-A, 100)` and incoming `(1, washer, ref-A, 999)`, must error and leave
+rows unchanged after reopen. Likewise an incoming target matching one row while
+its replacement reference collides with a distinct row must not mutate either.
+MySQL ON DUPLICATE KEY acts on any unique index and is not equivalent; a precheck
+is race-prone. Supporting this contract needs a separately reviewed atomic
+algorithm, physical key/collation validation and error/deadlock policy. The focused
+descriptor regression preserves rejection for matching, wrong-target and
+distinct-row-collision input shapes; it is not real-engine upsert acceptance.
+
+Instead, the existing unranked single-level `Select::preload` now admits MySQL's
+bounded IN path, already used by `children_many`. The common association app
+checks parent order, empty/multiple child groups, scoped nullable children,
+deterministic child order and an empty parent result after process reopen.
+This is a parent SELECT followed by a child SELECT; Database calls do not promise
+a single snapshot. A caller-provided Session keeps its existing transaction
+semantics without adding an isolation guarantee. Child limits are global, not
+per-parent. Ranked per-parent MySQL/SQLite preloads still reject before child I/O,
+after a legitimate parent read; no whole-plan zero-I/O claim is made.
+
+Remaining priorities are ranked/recursive preload acceptance, broader join
+projection/aggregate semantics, then targeted upserts and separately scoped bulk,
+savepoint/migration and streaming work. Existing proof budgets remain unchanged.

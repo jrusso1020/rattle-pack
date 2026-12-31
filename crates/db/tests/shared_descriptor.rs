@@ -1,4 +1,6 @@
-use pack_db::{model, BuildError, Dialect, FetchError, Id, Order, PageLimit, ReadQuery, WriteKind};
+use pack_db::{
+    model, BuildError, Dialect, FetchError, Id, Order, PageLimit, ReadQuery, Text, WriteKind,
+};
 
 model! {
     pub struct Item("items") {
@@ -609,5 +611,33 @@ fn direct_association_preload_preflights_target_before_link_io() -> Result<(), B
         Err(pack_db::PreloadError::Build(BuildError::UnsupportedDialect))
     ));
     assert_eq!(calls, 0);
+    Ok(())
+}
+
+model! { struct SupplierItem("supplier_items") { id: Id, supplier: Id, sku: Text(8), reference: Text(8) => "supplier_ref", price: Id } }
+#[test]
+fn named_composite_upsert_is_not_a_plain_mysql_descriptor() -> Result<(), BuildError> {
+    for (sku, reference, price) in [
+        (b"bolt".as_slice(), b"ref-A".as_slice(), 100),
+        (b"washer", b"ref-A", 999),
+        (b"bolt", b"ref-B", 999),
+    ] {
+        let policy = pack_db::Conflict::on(SupplierItem::supplier()?)
+            .and(SupplierItem::sku()?)?
+            .replace(SupplierItem::reference()?)?
+            .replace(SupplierItem::price()?)?;
+        let statement = SupplierItem::insert()?
+            .set(SupplierItem::id()?, &Id::new(3).unwrap())?
+            .set(SupplierItem::supplier()?, &Id::new(1).unwrap())?
+            .set(SupplierItem::sku()?, &pack_db::Text::parse(sku, 8).unwrap())?
+            .set(
+                SupplierItem::reference()?,
+                &pack_db::Text::parse(reference, 8).unwrap(),
+            )?
+            .set(SupplierItem::price()?, &Id::new(price).unwrap())?
+            .on_conflict(policy)?
+            .statement()?;
+        assert!(statement.descriptor().is_none());
+    }
     Ok(())
 }

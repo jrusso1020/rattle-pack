@@ -1,7 +1,7 @@
 """Exact independently proved main scenarios; never a combined-program verdict."""
 import json,shutil
 SCENARIOS=('crud','pages','history','association','join')
-COVERAGE={'join':'inner/left/bound-on-before-where/order/nullable-child/unmatched/reopen','association':'batch/group-order/empty/duplicate/bound/no-io/single-parent/zero/multiple/nullable-owner/nullable-value/bound-scope/deterministic-order/reopen','crud':'CRUD/no-op/transaction-rollback/raw-COMMIT-rejection/duplicate-poison/reopen','pages':'bound-filter/deterministic-keyset-pages/reopen','history':'version-edit/history/stale/missing/MAX/append-failure/rollback/races/reopen'}
+COVERAGE={'join':'inner/left/bound-on-before-where/order/nullable-child/unmatched/reopen','association':'unranked-preload/parent-groups/scope/null/order/empty/batch/group-order/empty/duplicate/bound/no-io/single-parent/zero/multiple/nullable-owner/nullable-value/bound-scope/deterministic-order/reopen','crud':'CRUD/no-op/transaction-rollback/raw-COMMIT-rejection/duplicate-poison/reopen','pages':'bound-filter/deterministic-keyset-pages/reopen','history':'version-edit/history/stale/missing/MAX/append-failure/rollback/races/reopen'}
 PREMISES=sorted('pack_mysql_native::boundary::'+n for n in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
 def receipt(name,source,inventory):
  if name not in SCENARIOS:raise ValueError('unexpected scenario')
