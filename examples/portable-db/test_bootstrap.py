@@ -1,5 +1,5 @@
 """Static trigger DDL uses text protocol; failed setup must stop acceptance."""
-import subprocess, unittest
+import pathlib, subprocess, unittest
 from check import bootstrap_mysql
 class Bootstrap(unittest.TestCase):
     def test_static_ddl_uses_cli_text_protocol(self):
@@ -10,7 +10,20 @@ class Bootstrap(unittest.TestCase):
         self.assertIn('--database=public',command)
         self.assertIn('CREATE TRIGGER generated_side',options['input'])
         statements='\n'.join(line for line in options['input'].splitlines() if not line.startswith('--'))
-        self.assertEqual(statements.count(';'),9)
+        self.assertEqual(statements.count(';'),13)
+        association = [
+            'CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY)',
+            'CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL)',
+            'INSERT INTO public.portable_families VALUES(1),(2),(3)',
+            'INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9)',
+        ]
+        actual=[statement.strip() for statement in statements.split(';') if statement.strip()]
+        self.assertEqual(actual[-4:],association)
+        workflow=(pathlib.Path(__file__).resolve().parents[2]/'.github/workflows/native-mysql.yml').read_text()
+        ready=workflow.index('          test "$ready" = true')
+        for statement in association:
+            self.assertEqual(workflow.count(statement),1)
+            self.assertGreater(workflow.index(statement),ready)
         self.assertTrue(options['check'])
         self.assertEqual(options['timeout'],20)
     def test_sql_failure_and_timeout_are_fatal(self):
