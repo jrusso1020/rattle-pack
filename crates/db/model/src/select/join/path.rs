@@ -410,16 +410,35 @@ impl<P: Project<S>, S> ReadQuery for PathFields<P, S> {
             if width != 0 {
                 sql.extend_from_slice(b", ");
             }
-            fields(&mut sql, &slot.prefix, &slot.names);
+            if dialect == Dialect::Mysql {
+                mysql_fields(&mut sql, &slot.prefix, &slot.names);
+            } else {
+                fields(&mut sql, &slot.prefix, &slot.names);
+            }
             width += slot.names.len();
         }
-        let mut from = FromSql::new(root, dialect);
+        let mut from = if dialect == Dialect::Mysql {
+            FromSql::new_mysql(root)
+        } else {
+            FromSql::new(root, dialect)
+        };
         self.path.render(&mut from, &self.slots);
         from.finish(root);
         sql.extend_from_slice(&from.sql);
-        order(&mut sql, &self.slots);
+        if let Some(error) = from.error {
+            return Err(error.into());
+        }
+        if dialect == Dialect::Mysql {
+            mysql_order(&mut sql, &self.slots)?;
+        } else {
+            order(&mut sql, &self.slots);
+        }
         sql.extend_from_slice(b" LIMIT ");
-        verified::append_placeholder(&mut sql, from.sqlite, from.number);
+        if dialect == Dialect::Mysql {
+            sql.push(b'?');
+        } else {
+            verified::append_placeholder(&mut sql, from.sqlite, from.number);
+        }
         from.values.push(Param::Limit(root.limit).to_bytes());
         let sql = std::str::from_utf8(&sql).expect("JOIN syntax is ASCII");
         fetch_decoded(sql, from.values, root.max_rows(), execute, |raw| {
@@ -457,4 +476,25 @@ fn order(sql: &mut Vec<u8>, slots: &[Slot]) {
             direction.render(sql);
         }
     }
+}
+
+fn mysql_order(sql: &mut Vec<u8>, slots: &[Slot]) -> Result<(), BuildError> {
+    let mut first = true;
+    for slot in slots {
+        for &(name, sort) in &slot.orderings {
+            if sort.bytewise || sort.direction.nulls_first().is_some() {
+                return Err(BuildError::UnsupportedDialect);
+            }
+            sql.extend_from_slice(if first { b" ORDER BY " } else { b", " });
+            first = false;
+            sql.extend_from_slice(&slot.prefix);
+            mysql_quoted(sql, name);
+            sql.extend_from_slice(if sort.direction.descending() {
+                b" DESC"
+            } else {
+                b" ASC"
+            });
+        }
+    }
+    Ok(())
 }

@@ -90,5 +90,5 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
    from phase_policy import coverage_for
    unchanged();scenario_policy.validate_all(report/'scenarios',source,inventory)
    (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':scenario_policy.PREMISES,'modes':['create','verify'],'status':'passed'},sort_keys=True))
-   (report/'acceptance.txt').write_text('PASS four independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
+   (report/'acceptance.txt').write_text('PASS five independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
  (report.parent/'acceptance.txt').write_text('PASS selected phase independent conditional consumers/create/reopen; no combined proof claim\n')

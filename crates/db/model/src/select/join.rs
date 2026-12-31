@@ -77,6 +77,8 @@ pub struct FromSql {
     values: Vec<Vec<u8>>,
     number: u8,
     sqlite: bool,
+    mysql: bool,
+    error: Option<BuildError>,
 }
 
 impl FromSql {
@@ -89,7 +91,18 @@ impl FromSql {
             values: vec![],
             number: 1,
             sqlite: dialect == Dialect::Sqlite,
+            mysql: false,
+            error: None,
         }
+    }
+
+    fn new_mysql<L: Model>(source: &Select<L>) -> Self {
+        let mut from = Self::new(source, Dialect::Mysql);
+        from.mysql = true;
+        from.sql = b" FROM ".to_vec();
+        mysql_table(&mut from.sql, &source.table);
+        from.sql.extend_from_slice(b" AS l");
+        from
     }
 
     fn append<R: Model>(
@@ -105,7 +118,11 @@ impl FromSql {
         } else {
             b" INNER JOIN "
         });
-        table(sql, &clause.target);
+        if self.mysql {
+            mysql_table(sql, &clause.target);
+        } else {
+            table(sql, &clause.target);
+        }
         sql.extend_from_slice(b" AS ");
         sql.extend_from_slice(&prefix[..prefix.len() - 1]);
         sql.extend_from_slice(b" ON ");
@@ -114,14 +131,31 @@ impl FromSql {
                 sql.extend_from_slice(b" AND ");
             }
             sql.extend_from_slice(parent);
-            quoted(sql, part.left);
+            if self.mysql {
+                mysql_quoted(sql, part.left);
+            } else {
+                quoted(sql, part.left);
+            }
             sql.extend_from_slice(b" = ");
             sql.extend_from_slice(prefix);
-            quoted(sql, part.right);
+            if self.mysql {
+                mysql_quoted(sql, part.right);
+            } else {
+                quoted(sql, part.right);
+            }
         }
         for condition in &clause.conditions {
             sql.extend_from_slice(b" AND ");
-            condition.render_qualified(sql, self.sqlite, &mut self.number, prefix);
+            if self.mysql {
+                match condition
+                    .mysql_qualified(std::str::from_utf8(prefix).expect("generated JOIN alias"))
+                {
+                    Ok(text) => sql.extend_from_slice(text.as_bytes()),
+                    Err(error) => self.error = Some(error),
+                }
+            } else {
+                condition.render_qualified(sql, self.sqlite, &mut self.number, prefix);
+            }
             self.values.extend(condition.bindings.iter().cloned());
         }
     }
@@ -130,7 +164,14 @@ impl FromSql {
         for (index, filter) in source.filters.iter().enumerate() {
             self.sql
                 .extend_from_slice(if index == 0 { b" WHERE " } else { b" AND " });
-            filter.render_qualified(&mut self.sql, self.sqlite, &mut self.number, b"l.");
+            if self.mysql {
+                match filter.mysql_qualified("l.") {
+                    Ok(text) => self.sql.extend_from_slice(text.as_bytes()),
+                    Err(error) => self.error = Some(error),
+                }
+            } else {
+                filter.render_qualified(&mut self.sql, self.sqlite, &mut self.number, b"l.");
+            }
             self.values.extend(filter.bindings.iter().cloned());
         }
     }
@@ -249,5 +290,25 @@ pub(super) fn offset(error: RowError, start: usize) -> RowError {
             column: absolute(column),
             code,
         },
+    }
+}
+
+fn mysql_quoted(sql: &mut Vec<u8>, name: &str) {
+    sql.push(b'`');
+    sql.extend_from_slice(name.as_bytes());
+    sql.push(b'`');
+}
+fn mysql_table<M: Model>(sql: &mut Vec<u8>, table: &Table<M>) {
+    mysql_quoted(sql, table.schema);
+    sql.push(b'.');
+    mysql_quoted(sql, table.name);
+}
+fn mysql_fields(sql: &mut Vec<u8>, prefix: &[u8], columns: &[&str]) {
+    for (index, name) in columns.iter().enumerate() {
+        if index > 0 {
+            sql.extend_from_slice(b", ");
+        }
+        sql.extend_from_slice(prefix);
+        mysql_quoted(sql, name);
     }
 }
