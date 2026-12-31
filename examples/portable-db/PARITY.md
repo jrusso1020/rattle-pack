@@ -351,3 +351,17 @@ then targeted upserts. Nested writes, bulk operations, migrations/savepoints and
 streaming/pooling each require separate engine-specific acceptance. In particular,
 MySQL ON DUPLICATE KEY is not a declared-target upsert: a different unique supplier
 reference collision must fail without mutation, including after reopen.
+
+### Batched children acceptance
+
+`Database::children_many` already uses the bounded has-many IN path enabled by
+the single-parent MySQL renderer correction. The common fixture now exercises
+this existing API on all three engines: parent input order, empty groups, ordered
+multiple children, nullable owner/value, scoped bindings, empty input, duplicate
+parents and the combined filter-binding budget. Empty/duplicate/over-budget
+checks also assert that the adapter callback is never invoked. The limit remains
+a global child-page limit, not a per-parent limit; nested ranked preloads are
+outside this slice. No shared implementation, ABI or premise change is needed.
+The same source runs in independent process-reopen acceptance and exact receipts
+require its batch coverage. Fresh PostgreSQL/MySQL runtime and native conditional
+proof results remain hosted checks; unchanged aggregate budget fit is unmeasured.

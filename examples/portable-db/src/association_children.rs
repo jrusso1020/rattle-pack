@@ -1,4 +1,4 @@
-use pack_db::{associations, model, Database, Id, Order, PageLimit};
+use pack_db::{associations, model, Database, Id, Order, PageLimit, PreloadError, RawRows};
 model! { pub struct Family("portable_families") { pub id: Id } }
 model! { pub struct Child("portable_children") { pub id: Id, pub family: Option<Id>, pub scope: Id, pub value: Option<Id> } }
 associations! { has_many Family::children(id) => Child::parent(family?); }
@@ -41,5 +41,90 @@ where
             assert_eq!(rows[1].value, Some(id(7)));
         }
     }
+    let relation = Family::children().map_err(error)?;
+    let parents = [
+        Family { id: id(3) },
+        Family { id: id(2) },
+        Family { id: id(1) },
+    ];
+    let query = || -> Result<_, String> {
+        let mut query = Child::select(PageLimit::new(8).unwrap()).map_err(error)?;
+        query
+            .filter(Child::scope().map_err(error)?.eq(&id(9)))
+            .map_err(error)?;
+        query
+            .order_by(&Child::id().map_err(error)?, Order::Asc)
+            .map_err(error)?;
+        Ok(query)
+    };
+    let groups = db
+        .children_many(&relation, &parents, query()?)
+        .map_err(error)?;
+    assert_eq!(groups.len(), 3);
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| group.parent.get())
+            .collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+    assert!(groups[0].rows.is_empty());
+    assert!(groups[2].rows.is_empty());
+    assert_eq!(
+        groups[1]
+            .rows
+            .iter()
+            .map(|row| row.id.get())
+            .collect::<Vec<_>>(),
+        vec![2, 4]
+    );
+    assert_eq!(groups[1].rows[0].value, None);
+    assert_eq!(groups[1].rows[1].value, Some(id(7)));
+    for row in &groups[1].rows {
+        assert_eq!(row.family, Some(id(2)));
+        assert_eq!(row.scope, id(9));
+    }
+    assert!(db
+        .children_many(&relation, &[], query()?)
+        .map_err(error)?
+        .is_empty());
+    assert!(matches!(
+        db.children_many(
+            &relation,
+            &[Family { id: id(2) }, Family { id: id(2) }],
+            query()?
+        ),
+        Err(PreloadError::DuplicateRequestedParent { index: 1 })
+    ));
+    let excessive: Vec<_> = (1..=15).map(|n| Family { id: id(n) }).collect();
+    let bounded = || -> Result<_, String> {
+        let mut selected = query()?;
+        selected.with_dialect(db.dialect());
+        Ok(selected)
+    };
+    assert!(relation
+        .preload_many(&[], bounded()?, |_, _, _| -> Result<RawRows, ()> {
+            panic!("empty batch performed I/O")
+        })
+        .unwrap()
+        .is_empty());
+    assert!(matches!(
+        relation.preload_many(
+            &[Family { id: id(2) }, Family { id: id(2) }],
+            bounded()?,
+            |_, _, _| -> Result<RawRows, ()> { panic!("duplicate batch performed I/O") }
+        ),
+        Err(PreloadError::DuplicateRequestedParent { index: 1 })
+    ));
+    assert!(matches!(
+        relation.preload_many(&excessive, bounded()?, |_, _, _| -> Result<RawRows, ()> {
+            panic!("over-budget batch performed I/O")
+        }),
+        Err(PreloadError::Build(_))
+    ));
+    assert!(matches!(
+        db.children_many(&relation, &excessive, query()?),
+        Err(PreloadError::Build(_))
+    ));
     Ok(())
 }

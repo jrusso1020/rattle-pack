@@ -1,7 +1,7 @@
 """Exact-source runtime receipts, independent of native proof results."""
 import hashlib, json, pathlib, subprocess
 ENGINES = ('sqlite', 'pg', 'mysql')
-COVERAGE = ['association-single-parent-zero-multi-null-scope-order-reopen','date-default', 'date-null', 'date-bounds', 'date-edit', 'date-rollback', 'date-reopen','decimal-exact-pair','decimal-default-null','decimal-bounds','decimal-edit-rollback','decimal-id-reopen','time-microsecond','time-default-null','time-bounds','time-edit-rollback','time-reopen']
+COVERAGE = ['batched_children_group_order_null_scope_empty_duplicate_bound_reopen','association-single-parent-zero-multi-null-scope-order-reopen','date-default', 'date-null', 'date-bounds', 'date-edit', 'date-rollback', 'date-reopen','decimal-exact-pair','decimal-default-null','decimal-bounds','decimal-edit-rollback','decimal-id-reopen','time-microsecond','time-default-null','time-bounds','time-edit-rollback','time-reopen']
 def identity(root):
     def git(*args): return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
     subprocess.run(['git','diff','--quiet','HEAD'],cwd=root,check=True)
