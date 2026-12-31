@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn pm_control(p: *mut c_void, action: c_int) -> c_int;
     fn pm_open(port: c_uint) -> *mut c_void;
     fn pm_close(p: *mut c_void);
+    fn pm_tx_active(p: *mut c_void) -> c_int;
     fn pm_prepare(p: *mut c_void, s: *const u8, n: c_ulong) -> *mut c_void;
     fn pm_finalize(p: *mut c_void);
     fn pm_params(p: *mut c_void) -> c_uint;
@@ -161,6 +162,13 @@ impl Connection {
             Ok(())
         } else {
             Err(Error::Execute)
+        }
+    }
+    fn tx_active(&mut self) -> Result<bool, Error> {
+        match unsafe { pm_tx_active(self.raw.as_ptr()) } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(Error::Unusable),
         }
     }
     pub fn begin(&mut self) -> Result<Transaction<'_>, Error> {
@@ -310,4 +318,4 @@ pub use adapter::{Mysql, MysqlSession};
 
 pub mod raw_blob;
 mod typed;
-pub use typed::TypedMysql;
+pub use typed::{TypedMysql, TypedMysqlTransaction};

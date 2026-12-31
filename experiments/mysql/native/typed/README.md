@@ -40,3 +40,31 @@ storage checks and existing Cargo checks under unchanged caps. Actual MySQL
 runtime and new formal-package fit remain pending; local SQLite and compilation
 evidence does not establish them. No arbitrary predicates, version updates,
 upsert conflict emulation or generated-key changes are introduced.
+
+## Owned typed transaction (experimental)
+`typed.begin()` owns one thread-affine connection. insert_with_key/update_with_key/
+find reuse per-table InnoDB, signed BIGINT primary-key and trigger-free checks.
+Current locking reads and decode stay on that connection. Commit/rollback consume
+the guard; Drop rolls back. Poison precedes every operation and clears only after
+operation AND refreshed state succeed. No raw SQL, nesting, savepoints, isolation
+selection or concurrent DDL guarantee is added.
+
+One new typed-only premise tx_boundary::mn_tx_active returns1active/0inactive/2error.
+Its bounded contract does not prove C/SQL semantics. Trusted C disables reconnect,
+finalizes the previous owned statement/reset metadata, runs constant DO 0 through
+normal OK parsing, then checks SERVER_STATUS_IN_TRANS. mysql_ping does NOT refresh
+that cached flag in Connector/C. Source audit: MariaDB Connector/C3.3 mariadb_lib.c
+mysql_ping/ma_simple_command/mthd_my_send_cmd/ma_net_safe_read versus
+mthd_my_read_query_result/ma_read_ok_packet; MySQL8.4.13 sql_do.cc and sql_parse.cc
+SQLCOM_DO has no implicit-commit flag; constant0 has no tables/functions.
+https://github.com/mariadb-corporation/mariadb-connector-c/blob/3.3/libmariadb/mariadb_lib.c
+https://github.com/mysql/mysql-server/blob/mysql-8.4.13/sql/sql_do.cc
+https://github.com/mysql/mysql-server/blob/mysql-8.4.13/sql/sql_parse.cc
+Old9 contracts/raw10 consumer unchanged; typed conditional acceptance audits21.
+
+Shared public Cargo/native app uses seeded UPDATE/read/INSERT commit, explicit
+rollback, duplicate/decode failure poison and Drop. NativeIDs1..4/Cargo11..14 avoid
+interference. Required existing hosted gate checks real state transitions, stale
+status, KILL/no reconnect/uncommitted rollback, separate-process model reopen and
+physicalSQL. Local stubs/compile are NOT real engine/formal passes; those remain
+normalCI pending. Existing12GiB/16GiBswap/3900aggregate/legacy3roots unchanged.

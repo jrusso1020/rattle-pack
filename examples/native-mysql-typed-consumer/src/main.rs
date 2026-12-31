@@ -1,3 +1,4 @@
+mod mysql_typed_transactions;
 mod typed_updates;
 use pack_db::*;
 use pack_mysql_native::Mysql;
@@ -36,6 +37,7 @@ fn main() {
     assert!(mode == "create" || mode == "verify");
     if mode == "create" {
         let db = TypedMysql::open(port).unwrap();
+        mysql_typed_transactions::check(&db, false);
         db.insert_with_key(
             typed_updates::initial(),
             typed_updates::BinaryMutation::id().unwrap(),
@@ -236,4 +238,5 @@ fn main() {
             &id,
         )
     });
+    mysql_typed_transactions::verify(&typed, false);
 }

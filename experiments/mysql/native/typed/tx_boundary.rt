@@ -1,0 +1,3 @@
+unsafe extern "C" {
+ #[total] pub(crate) safe fn mn_tx_active(id:u64)->u32 ensures {result ≤ 2};
+}
