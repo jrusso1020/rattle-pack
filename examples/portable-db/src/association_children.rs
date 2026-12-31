@@ -84,6 +84,45 @@ where
         assert_eq!(row.family, Some(id(2)));
         assert_eq!(row.scope, id(9));
     }
+    for (limit, expected) in [
+        (8, vec![vec![9], vec![8], vec![]]),
+        (1, vec![vec![], vec![8], vec![]]),
+    ] {
+        let mut scoped = Child::select(PageLimit::new(limit).unwrap()).map_err(error)?;
+        scoped
+            .filter(Child::scope().map_err(error)?.eq(&id(8)))
+            .map_err(error)?;
+        scoped
+            .order_by(&Child::id().map_err(error)?, Order::Asc)
+            .map_err(error)?;
+        let groups = db
+            .children_many(&relation, &parents, scoped)
+            .map_err(error)?;
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group.parent.get())
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group
+                    .rows
+                    .iter()
+                    .map(|row| row.id.get())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for group in groups {
+            for row in group.rows {
+                assert_eq!(row.family, Some(group.parent));
+                assert_eq!(row.scope, id(8));
+            }
+        }
+    }
     assert!(db
         .children_many(&relation, &[], query()?)
         .map_err(error)?
