@@ -1,3 +1,4 @@
+mod typed_updates;
 use pack_db::*;
 use pack_mysql_native::Mysql;
 use pack_mysql_typed::TypedMysql;
@@ -35,6 +36,23 @@ fn main() {
     assert!(mode == "create" || mode == "verify");
     if mode == "create" {
         let db = TypedMysql::open(port).unwrap();
+        db.insert_with_key(
+            typed_updates::initial(),
+            typed_updates::BinaryMutation::id().unwrap(),
+        )
+        .unwrap();
+        typed_updates::check(
+            |u| db.update_with_key(u, typed_updates::BinaryMutation::id().unwrap()),
+            |id| {
+                db.find(
+                    typed_updates::BinaryMutation::table().unwrap(),
+                    typed_updates::BinaryMutation::id().unwrap(),
+                    &id,
+                )
+            },
+            |u| db.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
+        );
+
         for (id, raw) in [
             (1, Some(vec![0, 255, 128, 0])),
             (2, Some(vec![])),
@@ -211,4 +229,11 @@ fn main() {
             &Id::new(8).unwrap()
         )
         .is_err());
+    typed_updates::verify(|id| {
+        typed.find(
+            typed_updates::BinaryMutation::table().unwrap(),
+            typed_updates::BinaryMutation::id().unwrap(),
+            &id,
+        )
+    });
 }

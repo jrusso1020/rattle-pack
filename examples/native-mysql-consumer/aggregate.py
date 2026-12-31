@@ -1,11 +1,12 @@
 """Require exact current-source receipts for every independent fixed phase."""
 import pathlib,json,subprocess,hashlib,os,sys,importlib.util
 from phase_policy import PHASES,coverage_for
+import scenario_policy
 
 def validate(root,source,inventory,result,typed_insert=False):
     if result!='success':raise ValueError('matrix did not succeed')
     found=list(root.rglob('receipt.json'))
-    if len(found)!=(5 if typed_insert else 4):raise ValueError('missing or duplicate receipts')
+    if len(found)!=(8 if typed_insert else 7):raise ValueError('missing or duplicate receipts')
     seen=set();nested=[];main=None
     for path in found:
         value=json.loads(path.read_text());phase=value.get('phase')
@@ -19,6 +20,8 @@ def validate(root,source,inventory,result,typed_insert=False):
             raise ValueError('stale or incomplete receipt: '+phase)
     if seen!=set(PHASES):raise ValueError('incomplete phase inventory')
     required={main/'raw-blob'/'receipt.json'}
+    required.update(main/'scenarios'/name/'receipt.json' for name in scenario_policy.SCENARIOS)
+    scenario_policy.validate_all(main/'scenarios',source,inventory)
     if typed_insert:required.add(main/'typed-insert'/'receipt.json')
     if {p for p,v in nested}!=required:raise ValueError('missing or misplaced nested receipt')
     values=dict(nested)

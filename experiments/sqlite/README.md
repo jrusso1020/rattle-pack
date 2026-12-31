@@ -159,3 +159,11 @@ updates or arbitrary SQL. The sole shared change is an additive metadata getter;
 legacy execution bodies are byte-identical. Its source digest is reviewed, but
 normal native proof and cold PostgreSQL proof gates are still required; runtime
 checks and a matching manifest do not establish proof fit.
+
+Typed UPDATE physical admission requires a single canonical INTEGER PRIMARY KEY
+rowid alias. TEXT/INT keys, compound keys, DESC-indexed primary keys, duplicate
+non-primary IDs and WITHOUT ROWID tables are rejected. Other UNIQUE indexes are
+permitted. Metadata explicitly targets the public attached schema used by DML;
+trigger table names are matched with ASCII NOCASE, like SQLite identifiers.
+Mixed-case mutating-trigger and wrong-schema rejection tests verify unchanged
+physical values after a separate reopen. No broader key-shape support is claimed.

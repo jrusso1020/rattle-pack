@@ -1,5 +1,6 @@
 load("@rattle//bazel:rules.bzl","rattle_binary")
-rattle_binary(
+genrule(name="update_sources",srcs=["src/main.rs","@rattle_pack//examples/portable-db:src/typed_updates.rs"],outs=["generated/main.rs","generated/typed_updates.rs"],cmd="cp $(location src/main.rs) $(location generated/main.rs); cp $(location @rattle_pack//examples/portable-db:src/typed_updates.rs) $(location generated/typed_updates.rs)")
+rattle_binary(root="generated/main.rs",srcs=[":update_sources"],
  name="consumer",crate_edition="2021",foreign_stack=524288,
  cc_deps=[],
  axioms=['pack_sqlite::boundary::ps_bind', 'pack_sqlite::boundary::ps_close', 'pack_sqlite::boundary::ps_copy', 'pack_sqlite::boundary::ps_finalize', 'pack_sqlite::boundary::ps_in_transaction', 'pack_sqlite::boundary::ps_open', 'pack_sqlite::boundary::ps_prepare', 'pack_sqlite::boundary::ps_script', 'pack_sqlite::boundary::ps_shape', 'pack_sqlite::boundary::ps_step', 'pack_sqlite_typed::blob_boundary::ps_bind_blob', 'pack_sqlite_typed::blob_boundary::ps_copy_blob', 'pack_sqlite_typed::boundary::ps_bind', 'pack_sqlite_typed::boundary::ps_close', 'pack_sqlite_typed::boundary::ps_copy', 'pack_sqlite_typed::boundary::ps_finalize', 'pack_sqlite_typed::boundary::ps_open', 'pack_sqlite_typed::boundary::ps_prepare', 'pack_sqlite_typed::boundary::ps_shape', 'pack_sqlite_typed::boundary::ps_step'],

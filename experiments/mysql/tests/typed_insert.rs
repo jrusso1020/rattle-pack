@@ -1,3 +1,5 @@
+#[path = "../../../examples/portable-db/src/typed_updates.rs"]
+mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
 use pack_mysql_client::{Connection, TypedMysql};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,4 +316,43 @@ fn explicit_key_defaults_binary_readback_and_rollback() {
         )
         .unwrap();
     assert!(Binary::new(&vec![0; 4096]).is_err());
+    c.execute("CREATE TABLE IF NOT EXISTS typed_mutations(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8)) ENGINE=InnoDB",&[]).unwrap();
+    if c.rows("SELECT id FROM typed_mutations", &[], 2)
+        .unwrap()
+        .is_empty()
+    {
+        reopened
+            .insert_with_key(
+                typed_updates::initial(),
+                typed_updates::BinaryMutation::id().unwrap(),
+            )
+            .unwrap();
+    } else {
+        typed_updates::verify(|id| {
+            reopened.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        });
+    }
+    typed_updates::check(
+        |u| reopened.update_with_key(u, typed_updates::BinaryMutation::id().unwrap()),
+        |id| {
+            reopened.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        },
+        |u| reopened.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
+    );
+    let fresh = TypedMysql::open(port).unwrap();
+    typed_updates::verify(|id| {
+        fresh.find(
+            typed_updates::BinaryMutation::table().unwrap(),
+            typed_updates::BinaryMutation::id().unwrap(),
+            &id,
+        )
+    });
 }

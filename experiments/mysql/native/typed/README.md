@@ -22,3 +22,21 @@ Only a validated zero-row probe returns None. Metadata/transport/decode errors d
 not become missing. The existing mn_rows contract is now used in this namespace;
 there are no new foreign signatures. The separate verification process checks
 real typed model lookup, missing and error distinctions when the full gate runs.
+
+
+Explicit typed Binary UPDATE (experimental):
+`update_with_key(Model::update(Model::id()?, &id)?.set(...)? , Model::id()?)`
+returns `Result<Option<Model>, String>`. Only one canonical non-Binary Id equality
+is admitted. Key mutation, additional guards/scopes, static expressions and version
+increments are rejected; this is not an optimistic-write or upsert API. Stable,
+trigger-free schema is required. MySQL locks the actual key before mutation and
+uses current per-column reads through model decode in that same transaction;
+no-op changes still return the matched model. SQLite uses bounded UPDATE RETURNING
+and rolls back cardinality/decode failure. Both decode before commit; a valid
+missing key returns None. Shared model/legacy query bodies and foreign contracts
+are unchanged. Exact owner branch mysql/native-typed-binary-update requires both
+existing native package gates, shared create/update/reopen fixture, physical
+storage checks and existing Cargo checks under unchanged caps. Actual MySQL
+runtime and new formal-package fit remain pending; local SQLite and compilation
+evidence does not establish them. No arbitrary predicates, version updates,
+upsert conflict emulation or generated-key changes are introduced.

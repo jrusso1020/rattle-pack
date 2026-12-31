@@ -1,9 +1,25 @@
 """Lean guard checks; no system service or native proof is launched."""
-import importlib.util, json, pathlib, tempfile, unittest, subprocess, textwrap
+import ast, shutil, importlib.util, json, pathlib, tempfile, unittest, subprocess, textwrap
 from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('hosted_proof',pathlib.Path(__file__).with_name('hosted_proof.py'))
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 class Guard(unittest.TestCase):
+    def test_fresh_typed_client_requires_archived_update_policy(self):
+        root=pathlib.Path(__file__).resolve().parents[3]
+        tree=ast.parse((root/'scripts/native-sqlite-typed-package').read_text())
+        copies=[n for n in ast.walk(tree) if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute) and isinstance(n.value.func.value,ast.Name) and n.value.func.value.id=='shutil' and n.value.func.attr in ('copytree','copy2') and n.value.args and isinstance(n.value.args[0],ast.BinOp) and isinstance(n.value.args[0].left,ast.Name) and n.value.args[0].left.id=='example']
+        copies.sort(key=lambda n:n.lineno)
+        self.assertEqual([n.value.args[0].right.value for n in copies],['src','BUILD.bazel','update_policy.py'])
+        packaging=compile(ast.fix_missing_locations(ast.Module(body=copies,type_ignores=[])),'actual-client-packaging','exec')
+        with tempfile.TemporaryDirectory() as directory:
+            base=pathlib.Path(directory);example=base/'archived-vendor';example.mkdir();(example/'src').mkdir();(example/'src/main.rs').write_text('main');(example/'BUILD.bazel').write_text('build')
+            policy=(root/'examples/native-sqlite-typed-consumer/update_policy.py').read_bytes();(example/'update_policy.py').write_bytes(policy)
+            client=base/'fresh-client';client.mkdir();exec(packaging,{'example':example,'client':client,'shutil':shutil})
+            self.assertEqual((client/'update_policy.py').read_bytes(),policy)
+            (example/'update_policy.py').unlink();client=base/'missing-client';client.mkdir()
+            with self.assertRaises(FileNotFoundError):exec(packaging,{'example':example,'client':client,'shutil':shutil})
+            with self.assertRaises(RuntimeError):h.validate_typed_receipt(None,['head','tree'],{'policy':'hash'},['exact'])
+
     def test_typed_lane_keeps_existing_package_bounds_and_owner_scope(self):
         root=pathlib.Path(__file__).resolve().parents[3]
         workflow=(root/'.github/workflows/native-sqlite-typed-package.yml').read_text()
@@ -16,7 +32,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(h.swap_allowance('1'),16*h.GIB)
 
     def test_typed_receipt_rejects_missing_stale_or_partial(self):
-        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage']}
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission']}
         h.validate_typed_receipt(good,['head','tree'],{'x':'hash'},['exact'])
         for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('status','diagnostic')]:
             candidate=dict(good);candidate[key]=bad

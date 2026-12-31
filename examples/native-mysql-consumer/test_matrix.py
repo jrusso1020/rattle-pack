@@ -1,7 +1,8 @@
-import tempfile,pathlib,json,copy,importlib.util,os
+import subprocess,sys,tempfile,pathlib,json,copy,importlib.util,os
 from unittest.mock import patch
 from aggregate import validate
 from phase_policy import PHASES,coverage_for
+import scenario_policy
 native=pathlib.Path(__file__).resolve().parents[2]/'experiments/mysql/native'
 spec=importlib.util.spec_from_file_location('guard',native/'hosted_guard.py');guard=importlib.util.module_from_spec(spec);spec.loader.exec_module(guard)
 for bad in ('','all','unknown'):
@@ -14,6 +15,9 @@ with tempfile.TemporaryDirectory() as directory:
         folder=root/phase;folder.mkdir()
         value={'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']),'modes':['create','verify'],'status':'passed'}
         (folder/'receipt.json').write_text(json.dumps(value))
+    for name in scenario_policy.SCENARIOS:
+        folder=root/'main/scenarios'/name;folder.mkdir(parents=True)
+        (folder/'receipt.json').write_text(json.dumps(scenario_policy.receipt(name,source,inventory)))
     raw_spec=importlib.util.spec_from_file_location('raw_gate',native.parent/'blob-driver/gate.py');raw=importlib.util.module_from_spec(raw_spec);raw_spec.loader.exec_module(raw)
     nested=root/'main/raw-blob/receipt.json';nested.parent.mkdir()
     raw_value={'status':'passed','source':source,'inventory':inventory,'premises':raw.PREMISES,'checks':raw.CHECKS}
@@ -53,3 +57,5 @@ with tempfile.TemporaryDirectory() as directory:
     try:validate(root,source,inventory,'success');raise AssertionError('missing receipt admitted')
     except ValueError:pass
 print('PASS fixed phase refusal and aggregate missing/stale/failure negatives')
+
+subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('test_scenarios.py'))],check=True)

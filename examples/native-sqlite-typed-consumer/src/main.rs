@@ -1,3 +1,4 @@
+mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
 use pack_db::{Database, PageLimit};
 use pack_sqlite::Sqlite;
@@ -14,6 +15,23 @@ fn main() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, Id::new(17).unwrap());
+    if mode == "reject-update" {
+        let typed = TypedSqlite::open(path.clone()).unwrap();
+        let change = typed_updates::BinaryMutation::update(
+            typed_updates::BinaryMutation::id().unwrap(),
+            &Id::new(1).unwrap(),
+        )
+        .unwrap()
+        .set(
+            typed_updates::BinaryMutation::payload().unwrap(),
+            &Binary::new(&[]).unwrap(),
+        )
+        .unwrap();
+        assert!(typed
+            .update_with_key(change, typed_updates::BinaryMutation::id().unwrap())
+            .is_err());
+        return;
+    }
     assert!(mode == "create" || mode == "verify");
     let typed = TypedSqlite::open(path.clone()).unwrap();
     if mode == "verify" {
@@ -74,6 +92,13 @@ fn main() {
                 &Binary::new(&[]).unwrap()
             )
             .is_err());
+        typed_updates::verify(|id| {
+            typed.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        });
         return;
     }
     let db = TypedSqlite::open(path).unwrap();
@@ -118,4 +143,16 @@ fn main() {
         )
         .unwrap();
     assert!(db.insert(duplicate).is_err());
+    typed.insert(typed_updates::initial()).unwrap();
+    typed_updates::check(
+        |u| typed.update_with_key(u, typed_updates::BinaryMutation::id().unwrap()),
+        |id| {
+            typed.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        },
+        |u| typed.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
+    );
 }

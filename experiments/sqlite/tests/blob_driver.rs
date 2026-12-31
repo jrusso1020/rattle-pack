@@ -1,3 +1,5 @@
+#[path = "../../../examples/portable-db/src/typed_updates.rs"]
+mod typed_updates;
 use pack_db::{model, Database, Id, PageLimit, Text};
 model! {pub struct RejectedBlob("blobs") {pub id:Id,pub payload:Option<Binary>(8),pub label:Text(8)}}
 use pack_db::{Binary, BindValue, TransportKind, TransportValue};
@@ -234,6 +236,116 @@ fn explicit_driver_blob_storage_and_reopen() {
             &Id::new(2).unwrap()
         )
         .is_err());
+    c.execute("CREATE TABLE typed_mutations(id INTEGER PRIMARY KEY,payload BLOB,label TEXT)")
+        .unwrap();
+    let typed = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+    typed.insert(typed_updates::initial()).unwrap();
+    typed_updates::check(
+        |u| typed.update_with_key(u, typed_updates::BinaryMutation::id().unwrap()),
+        |id| {
+            typed.find(
+                typed_updates::BinaryMutation::table().unwrap(),
+                typed_updates::BinaryMutation::id().unwrap(),
+                &id,
+            )
+        },
+        |u| typed.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
+    );
+    let fresh = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+    typed_updates::verify(|id| {
+        fresh.find(
+            typed_updates::BinaryMutation::table().unwrap(),
+            typed_updates::BinaryMutation::id().unwrap(),
+            &id,
+        )
+    });
+    c.execute(
+        "CREATE TRIGGER forbid_typed_update AFTER UPDATE ON typed_mutations BEGIN SELECT 1; END",
+    )
+    .unwrap();
+    let guarded = typed_updates::BinaryMutation::update(
+        typed_updates::BinaryMutation::id().unwrap(),
+        &Id::new(1).unwrap(),
+    )
+    .unwrap()
+    .set_null(typed_updates::BinaryMutation::payload().unwrap())
+    .unwrap();
+    assert!(typed
+        .update_with_key(guarded, typed_updates::BinaryMutation::id().unwrap())
+        .is_err());
+    c.execute("DROP TRIGGER forbid_typed_update").unwrap();
+    typed_updates::verify(|id| {
+        fresh.find(
+            typed_updates::BinaryMutation::table().unwrap(),
+            typed_updates::BinaryMutation::id().unwrap(),
+            &id,
+        )
+    });
     drop(c);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn typed_update_casefold_and_physical_key_admission() {
+    let schemas=[
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER PRIMARY KEY,payload BLOB,label TEXT);CREATE TRIGGER mixed_case_after AFTER UPDATE ON TyPeD_MuTaTiOnS BEGIN UPDATE TyPeD_MuTaTiOnS SET label='mutated' WHERE id=NEW.id; END;INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','original')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id TEXT COLLATE NOCASE PRIMARY KEY,payload BLOB,label TEXT);INSERT INTO TyPeD_MuTaTiOnS VALUES('1',x'00FF8000','original')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER,payload BLOB,label TEXT);INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','first'),(1,x'00FF8000','second')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER,part INTEGER,payload BLOB,label TEXT,PRIMARY KEY(id,part));INSERT INTO TyPeD_MuTaTiOnS VALUES(1,1,x'00FF8000','original')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER PRIMARY KEY DESC,payload BLOB,label TEXT);INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','original')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INT PRIMARY KEY,payload BLOB,label TEXT);INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','original')",
+        "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER PRIMARY KEY,payload BLOB,label TEXT) WITHOUT ROWID;INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','original')",
+    ];
+    for (i, schema) in schemas.iter().enumerate() {
+        let path =
+            std::env::temp_dir().join(format!("typed-update-policy-{}-{i}.db", std::process::id()));
+        let c = Connection::open(path.to_str().unwrap()).unwrap();
+        // Connection.execute is one statement; split the fixed bootstrap except the trigger body.
+        if i == 0 {
+            c.execute(
+                "CREATE TABLE TyPeD_MuTaTiOnS(id INTEGER PRIMARY KEY,payload BLOB,label TEXT)",
+            )
+            .unwrap();
+            c.execute("CREATE TRIGGER mixed_case_after AFTER UPDATE ON TyPeD_MuTaTiOnS BEGIN UPDATE TyPeD_MuTaTiOnS SET label='mutated' WHERE id=NEW.id; END").unwrap();
+            c.execute("INSERT INTO TyPeD_MuTaTiOnS VALUES(1,x'00FF8000','original')")
+                .unwrap();
+        } else {
+            for sql in schema.split(';') {
+                c.execute(sql).unwrap();
+            }
+        }
+        let before = c
+            .query(
+                "SELECT id,hex(payload),label FROM TyPeD_MuTaTiOnS ORDER BY id",
+                &[],
+                3,
+            )
+            .unwrap();
+        drop(c);
+        let typed = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+        let change = typed_updates::BinaryMutation::update(
+            typed_updates::BinaryMutation::id().unwrap(),
+            &Id::new(1).unwrap(),
+        )
+        .unwrap()
+        .set_null(typed_updates::BinaryMutation::payload().unwrap())
+        .unwrap();
+        let result = typed.update_with_key(change, typed_updates::BinaryMutation::id().unwrap());
+        drop(typed);
+        let reopened = Connection::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened
+                .query(
+                    "SELECT id,hex(payload),label FROM TyPeD_MuTaTiOnS ORDER BY id",
+                    &[],
+                    3
+                )
+                .unwrap(),
+            before,
+            "physical state changed for case {i}"
+        );
+        assert!(result.is_err(), "schema/trigger admitted for case {i}");
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
 }
