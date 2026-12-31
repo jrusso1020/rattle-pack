@@ -1,3 +1,6 @@
+extern crate pack_sqlite as pack_sqlite_typed;
+#[path = "../../../examples/portable-db/src/typed_transactions.rs"]
+mod typed_transactions;
 #[path = "../../../examples/portable-db/src/typed_updates.rs"]
 mod typed_updates;
 use pack_db::{model, Database, Id, PageLimit, Text};
@@ -281,6 +284,33 @@ fn explicit_driver_blob_storage_and_reopen() {
             &id,
         )
     });
+    c.execute("CREATE TABLE typed_transactions(id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK,payload BLOB,label TEXT)")
+        .unwrap();
+    typed_transactions::check(&typed);
+    let mut ended = typed.begin().unwrap();
+    let clear = typed_transactions::TxRecord::update(
+        typed_transactions::TxRecord::id().unwrap(),
+        &Id::new(1).unwrap(),
+    )
+    .unwrap()
+    .set_null(typed_transactions::TxRecord::payload().unwrap())
+    .unwrap();
+    ended
+        .update_with_key(clear, typed_transactions::TxRecord::id().unwrap())
+        .unwrap()
+        .unwrap();
+    let duplicate = typed_transactions::TxRecord::insert()
+        .unwrap()
+        .set(
+            typed_transactions::TxRecord::id().unwrap(),
+            &Id::new(2).unwrap(),
+        )
+        .unwrap();
+    assert!(ended.insert(duplicate).is_err());
+    ended.rollback().unwrap();
+
+    let reopened = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+    typed_transactions::verify(&reopened);
     drop(c);
     std::fs::remove_file(path).unwrap();
 }

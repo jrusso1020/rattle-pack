@@ -266,6 +266,13 @@ impl TypedSqlite {
         })
     }
     pub fn insert<M: Model>(&self, change: Insert<M>) -> Result<M, String> {
+        self.insert_on(change, None)
+    }
+    fn insert_on<M: Model>(
+        &self,
+        change: Insert<M>,
+        provided: Option<&Connection>,
+    ) -> Result<M, String> {
         let statement = change.statement().map_err(|e| format!("{e:?}"))?;
         let d = statement
             .descriptor()
@@ -320,8 +327,17 @@ impl TypedSqlite {
             names.join(", "),
             slots.join(", ")
         );
-        let c = self.database.connect()?;
-        c.execute("BEGIN IMMEDIATE")?;
+        let owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = self.database.connect()?;
+                &owned
+            }
+        };
+        if provided.is_none() {
+            c.execute("BEGIN IMMEDIATE")?;
+        }
         let result = (|| {
             let rows = c.typed_query(&sql, &values, &d.result_formats, 1)?;
             if rows.len() != 1 {
@@ -329,6 +345,9 @@ impl TypedSqlite {
             }
             M::from_row(&rows[0]).map_err(|e| format!("{e:?}"))
         })();
+        if provided.is_some() {
+            return result;
+        }
         match result {
             Ok(model) => {
                 c.execute("COMMIT")?;
@@ -349,6 +368,15 @@ impl TypedSqlite {
         table: Table<M>,
         key: Column<M, T>,
         value: &T,
+    ) -> Result<Option<M>, String> {
+        self.find_on(table, key, value, None)
+    }
+    fn find_on<M: Model, T: BindValue>(
+        &self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+        provided: Option<&Connection>,
     ) -> Result<Option<M>, String> {
         let (schema, name, columns, key_name) = table
             .key_read_metadata(&key)
@@ -381,10 +409,15 @@ impl TypedSqlite {
             .iter()
             .map(|n| M::field_transport_kind(n))
             .collect::<Vec<_>>();
-        let mut rows = self
-            .database
-            .connect()?
-            .typed_query(&sql, &[typed], &formats, 2)?;
+        let owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = self.database.connect()?;
+                &owned
+            }
+        };
+        let mut rows = c.typed_query(&sql, &[typed], &formats, 2)?;
         if rows.len() > 1 {
             return Err("multiple models for key".into());
         }
@@ -400,6 +433,14 @@ impl TypedSqlite {
         &self,
         change: Update<M>,
         key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.update_on(change, key, None)
+    }
+    fn update_on<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+        provided: Option<&Connection>,
     ) -> Result<Option<M>, String> {
         let table = M::table().map_err(|e| format!("{e:?}"))?;
         let (schema, name, columns, key_name) = table
@@ -484,8 +525,17 @@ impl TypedSqlite {
             d.table,
             values.len()
         );
-        let c = self.database.connect()?;
-        c.execute("BEGIN IMMEDIATE")?;
+        let owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = self.database.connect()?;
+                &owned
+            }
+        };
+        if provided.is_none() {
+            c.execute("BEGIN IMMEDIATE")?;
+        }
         let result = (|| {
             let triggers = c.typed_query(
                 "SELECT name FROM public.sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE",
@@ -539,6 +589,9 @@ impl TypedSqlite {
                 .map(Some)
                 .map_err(|e| format!("{e:?}"))
         })();
+        if provided.is_some() {
+            return result;
+        }
         match result {
             Ok(model) => {
                 c.execute("COMMIT")?;
@@ -548,6 +601,86 @@ impl TypedSqlite {
                 let _ = c.execute("ROLLBACK");
                 Err(e)
             }
+        }
+    }
+}
+
+/// One owned typed connection; no raw SQL, nesting or savepoints.
+pub struct TypedSqliteTransaction {
+    database: TypedSqlite,
+    connection: Connection,
+    poisoned: bool,
+    finished: bool,
+}
+impl TypedSqlite {
+    pub fn begin(&self) -> Result<TypedSqliteTransaction, String> {
+        let connection = self.database.connect()?;
+        connection.execute("BEGIN IMMEDIATE")?;
+        Ok(TypedSqliteTransaction {
+            database: TypedSqlite {
+                database: Sqlite {
+                    path: self.database.path.clone(),
+                },
+            },
+            connection,
+            poisoned: false,
+            finished: false,
+        })
+    }
+}
+impl TypedSqliteTransaction {
+    fn run<T>(
+        &mut self,
+        op: impl FnOnce(&TypedSqlite, &Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.poisoned || self.finished {
+            return Err("typed transaction poisoned or finished".into());
+        }
+        self.poisoned = true;
+        let result = op(&self.database, &self.connection);
+        if result.is_ok() {
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn insert<M: Model>(&mut self, change: Insert<M>) -> Result<M, String> {
+        self.run(|db, c| db.insert_on(change, Some(c)))
+    }
+    pub fn update_with_key<M: Entity>(
+        &mut self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.run(|db, c| db.update_on(change, key, Some(c)))
+    }
+    pub fn find<M: Model, T: BindValue>(
+        &mut self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+    ) -> Result<Option<M>, String> {
+        self.run(|db, c| db.find_on(table, key, value, Some(c)))
+    }
+    pub fn commit(mut self) -> Result<(), String> {
+        if self.poisoned {
+            return Err("typed transaction poisoned".into());
+        }
+        self.connection.execute("COMMIT")?;
+        self.finished = true;
+        Ok(())
+    }
+    pub fn rollback(mut self) -> Result<(), String> {
+        if self.connection.in_transaction() {
+            self.connection.execute("ROLLBACK")?;
+        }
+        self.finished = true;
+        Ok(())
+    }
+}
+impl Drop for TypedSqliteTransaction {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.connection.execute("ROLLBACK");
         }
     }
 }

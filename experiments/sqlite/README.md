@@ -167,3 +167,31 @@ permitted. Metadata explicitly targets the public attached schema used by DML;
 trigger table names are matched with ASCII NOCASE, like SQLite identifiers.
 Mixed-case mutating-trigger and wrong-schema rejection tests verify unchanged
 physical values after a separate reopen. No broader key-shape support is claimed.
+
+## Explicit owned typed transaction (SQLite-first, experimental)
+
+`let mut tx = typed.begin()?;` opens one connection with BEGIN IMMEDIATE. Its
+`insert`, `update_with_key` and `find` reuse existing validated operations on that
+connection, including reads of uncommitted writes. `commit(self)` and
+`rollback(self)` consume the guard; Drop rolls back. Any operation error poisons
+subsequent operations and commit even if caught. No raw SQL is exposed. Standalone
+validation and transaction boundaries remain; standalone find stays nontransactional.
+No nesting, savepoints, isolation-selection or concurrency guarantee is added.
+Existing key/trigger/result limits apply. MySQL typed transaction composition is
+deferred; individually atomic operations stay unchanged. PostgreSQL already has
+owned shared Session/WriteSession begin/commit/rollback and callback transactions;
+PG and shared traits are untouched.
+
+One identical public SQLite app fixture covers two mutations with an intervening
+read, commit, explicit rollback, caught second failure, Drop and decode rollback.
+A separate process and physical SQL verify persisted state. Compile/runtime
+evidence does not replace required conditional package proofs or hosted fit.
+
+The success fixture seeds a row before BEGIN, then performs UPDATE, an intervening
+read of the new value, and INSERT before commit. After an engine-triggered rollback,
+Cargo explicit rollback matches SqliteSession by checking existing local active
+state and succeeding if already ended. The native guard has no transaction-state
+foreign contract in its audited surface: explicit rollback may return an error if
+the engine already rolled back. The guard is consumed and its connection closes;
+poison still rejects further operations and commit. No additional ABI or premise
+is introduced to hide this difference.

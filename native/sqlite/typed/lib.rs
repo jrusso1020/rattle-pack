@@ -28,7 +28,26 @@ impl TypedSqlite {
         drop(Connection::open(path.as_bytes()).ok_or("open")?);
         Ok(Self { path })
     }
+    pub fn begin(&self) -> Result<TypedSqliteTransaction, String> {
+        let mut connection = Connection::open(self.path.as_bytes()).ok_or("open")?;
+        control(&mut connection, "BEGIN IMMEDIATE")?;
+        Ok(TypedSqliteTransaction {
+            database: TypedSqlite {
+                path: self.path.clone(),
+            },
+            connection,
+            poisoned: false,
+            finished: false,
+        })
+    }
     pub fn insert<M: Model>(&self, change: Insert<M>) -> Result<M, String> {
+        self.insert_inner(change, None)
+    }
+    fn insert_inner<M: Model>(
+        &self,
+        change: Insert<M>,
+        provided: Option<&mut Connection>,
+    ) -> Result<M, String> {
         let statement = change.statement().map_err(|_| "invalid insert")?;
         let d = statement.descriptor().ok_or("unsupported insert options")?;
         if d.kind != WriteKind::Insert
@@ -99,8 +118,19 @@ impl TypedSqlite {
                 }
             })
             .collect::<Vec<_>>();
-        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
-        control(&mut c, "BEGIN IMMEDIATE")?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.path.as_bytes()).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
+        if standalone {
+            control(c, "BEGIN IMMEDIATE")?;
+        }
         let result = (|| {
             let mut rows = c.blob_query(&sql, &args, &fs, 1)?;
             if rows.len() != 1 {
@@ -136,11 +166,15 @@ impl TypedSqlite {
         })();
         match result {
             Ok(model) => {
-                control(&mut c, "COMMIT")?;
+                if standalone {
+                    control(c, "COMMIT")?;
+                }
                 Ok(model)
             }
             Err(e) => {
-                let _ = control(&mut c, "ROLLBACK");
+                if standalone {
+                    let _ = control(c, "ROLLBACK");
+                }
                 Err(e)
             }
         }
@@ -149,6 +183,14 @@ impl TypedSqlite {
         &self,
         change: Update<M>,
         key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.update_with_key_inner(change, key, None)
+    }
+    fn update_with_key_inner<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let table = M::table().map_err(|_| "table")?;
         let (schema, table_name, columns, key_name) =
@@ -245,10 +287,21 @@ impl TypedSqlite {
                 }
             })
             .collect::<Vec<_>>();
-        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
-        control(&mut c, "BEGIN IMMEDIATE")?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.path.as_bytes()).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
+        if standalone {
+            control(c, "BEGIN IMMEDIATE")?;
+        }
         let result = (|| {
-            require_rowid_key(&mut c, d.table)?;
+            require_rowid_key(c, d.table)?;
             let triggers = c.blob_query(
                 "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE",
                 &[Value::Text(Some(d.table.as_bytes()))],
@@ -297,11 +350,15 @@ impl TypedSqlite {
         })();
         match result {
             Ok(model) => {
-                control(&mut c, "COMMIT")?;
+                if standalone {
+                    control(c, "COMMIT")?;
+                }
                 Ok(model)
             }
             Err(e) => {
-                let _ = control(&mut c, "ROLLBACK");
+                if standalone {
+                    let _ = control(c, "ROLLBACK");
+                }
                 Err(e)
             }
         }
@@ -312,6 +369,15 @@ impl TypedSqlite {
         table: Table<M>,
         key: Column<M, T>,
         value: &T,
+    ) -> Result<Option<M>, String> {
+        self.find_inner(table, key, value, None)
+    }
+    fn find_inner<M: Model, T: BindValue>(
+        &self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let (schema, name, columns, key_name) = table
             .key_read_metadata(&key)
@@ -357,7 +423,16 @@ impl TypedSqlite {
                 }
             })
             .collect::<Vec<_>>();
-        let mut c = Connection::open(self.path.as_bytes()).ok_or("open")?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.path.as_bytes()).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
         let mut rows = c.blob_query(&sql, &[Value::Text(Some(raw))], &fs, 2)?;
         if rows.len() > 1 {
             return Err("multiple models for key".into());
@@ -413,4 +488,84 @@ fn require_rowid_key(c: &mut Connection, table: &str) -> Result<(), String> {
   bytes.truncate(copied);if bytes!=expected||boundary::ps_step(stmt.id)!=3{return Err("canonical INTEGER primary key required".into());}
  }
     Ok(())
+}
+
+pub struct TypedSqliteTransaction {
+    database: TypedSqlite,
+    connection: Connection,
+    poisoned: bool,
+    finished: bool,
+}
+impl TypedSqliteTransaction {
+    fn usable(&self) -> Result<(), String> {
+        if self.poisoned || self.finished {
+            Err("unusable transaction".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn insert<M: Model>(&mut self, change: Insert<M>) -> Result<M, String> {
+        self.usable()?;
+        self.poisoned = true;
+        let result = self
+            .database
+            .insert_inner(change, Some(&mut self.connection));
+        if result.is_ok() {
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn update_with_key<M: Entity>(
+        &mut self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.usable()?;
+        self.poisoned = true;
+        let result = self
+            .database
+            .update_with_key_inner(change, key, Some(&mut self.connection));
+        if result.is_ok() {
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn find<M: Model, T: BindValue>(
+        &mut self,
+        table: Table<M>,
+        key: Column<M, T>,
+        value: &T,
+    ) -> Result<Option<M>, String> {
+        self.usable()?;
+        self.poisoned = true;
+        let result = self
+            .database
+            .find_inner(table, key, value, Some(&mut self.connection));
+        if result.is_ok() {
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn commit(mut self) -> Result<(), String> {
+        self.usable()?;
+        control(&mut self.connection, "COMMIT")?;
+        self.finished = true;
+        Ok(())
+    }
+    pub fn rollback(mut self) -> Result<(), String> {
+        if self.finished {
+            return Err("finished transaction".into());
+        }
+        control(&mut self.connection, "ROLLBACK")?;
+        self.finished = true;
+        Ok(())
+    }
+}
+impl Drop for TypedSqliteTransaction {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = control(&mut self.connection, "ROLLBACK");
+            self.finished = true;
+        }
+    }
 }

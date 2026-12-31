@@ -1,3 +1,4 @@
+mod typed_transactions;
 mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
 use pack_db::{Database, PageLimit};
@@ -99,6 +100,7 @@ fn main() {
                 &id,
             )
         });
+        typed_transactions::verify(&typed);
         return;
     }
     let db = TypedSqlite::open(path).unwrap();
@@ -155,4 +157,5 @@ fn main() {
         },
         |u| typed.update_with_key(u, typed_updates::NarrowMutation::id().unwrap()),
     );
+    typed_transactions::check(&typed);
 }

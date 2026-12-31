@@ -482,7 +482,7 @@ mod file_tests {
 }
 
 mod adapter;
-pub use adapter::{Sqlite, SqliteSession, TypedSqlite};
+pub use adapter::{Sqlite, SqliteSession, TypedSqlite, TypedSqliteTransaction};
 mod schema;
 pub use schema::SqliteSchema;
 impl Connection {
