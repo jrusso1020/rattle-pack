@@ -2,3 +2,5 @@
 exports_files(["src/ticket_pages.rs", "src/ticket_edits.rs", "src/scalar_values.rs", "src/decimal_values.rs", "src/generated_values.rs"], visibility = ["//visibility:public"])
 
 exports_files(["src/typed_updates.rs"],visibility=["//visibility:public"])
+
+exports_files(["src/typed_transactions.rs"],visibility=["//visibility:public"])

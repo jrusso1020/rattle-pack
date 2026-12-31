@@ -1,5 +1,5 @@
 load("@rattle//bazel:rules.bzl","rattle_binary")
-genrule(name="update_sources",srcs=["src/main.rs","@rattle_pack//examples/portable-db:src/typed_updates.rs"],outs=["generated/main.rs","generated/typed_updates.rs"],cmd="cp $(location src/main.rs) $(location generated/main.rs); cp $(location @rattle_pack//examples/portable-db:src/typed_updates.rs) $(location generated/typed_updates.rs)")
+genrule(name="update_sources",srcs=["src/main.rs","@rattle_pack//examples/portable-db:src/typed_updates.rs","@rattle_pack//examples/portable-db:src/typed_transactions.rs"],outs=["generated/main.rs","generated/typed_updates.rs","generated/typed_transactions.rs"],cmd="cp $(location src/main.rs) $(location generated/main.rs); cp $(location @rattle_pack//examples/portable-db:src/typed_updates.rs) $(location generated/typed_updates.rs); cp $(location @rattle_pack//examples/portable-db:src/typed_transactions.rs) $(location generated/typed_transactions.rs)")
 rattle_binary(root="generated/main.rs",srcs=[":update_sources"],
  name="consumer",crate_edition="2021",foreign_stack=524288,
  cc_deps=[],

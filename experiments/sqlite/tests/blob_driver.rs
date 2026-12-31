@@ -1,3 +1,6 @@
+extern crate pack_sqlite as pack_sqlite_typed;
+#[path = "../../../examples/portable-db/src/typed_transactions.rs"]
+mod typed_transactions;
 #[path = "../../../examples/portable-db/src/typed_updates.rs"]
 mod typed_updates;
 use pack_db::{model, Database, Id, PageLimit, Text};
@@ -281,6 +284,11 @@ fn explicit_driver_blob_storage_and_reopen() {
             &id,
         )
     });
+    c.execute("CREATE TABLE typed_transactions(id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK,payload BLOB,label TEXT)")
+        .unwrap();
+    typed_transactions::check(&typed);
+    let reopened = pack_sqlite::TypedSqlite::open(path.to_str().unwrap()).unwrap();
+    typed_transactions::verify(&reopened);
     drop(c);
     std::fs::remove_file(path).unwrap();
 }
