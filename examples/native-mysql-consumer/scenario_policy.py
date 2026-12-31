@@ -1,0 +1,27 @@
+"""Exact independently proved main scenarios; never a combined-program verdict."""
+import json,shutil
+SCENARIOS=('crud','pages','history')
+COVERAGE={'crud':'CRUD/no-op/transaction-rollback/raw-COMMIT-rejection/duplicate-poison/reopen','pages':'bound-filter/deterministic-keyset-pages/reopen','history':'version-edit/history/stale/missing/MAX/append-failure/rollback/races/reopen'}
+PREMISES=sorted('pack_mysql_native::boundary::'+n for n in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
+def receipt(name,source,inventory):
+ if name not in SCENARIOS:raise ValueError('unexpected scenario')
+ return {'scenario':name,'source':source,'inventory':inventory,'coverage':COVERAGE[name],'premises':PREMISES,'modes':['create','verify'],'checks':['analysis','authenticated_model_cache','conditional_build','actual_nine_premises'],'status':'passed'}
+def validate_all(root,source,inventory):
+ paths=list(root.rglob('receipt.json'))
+ expected={root/name/'receipt.json' for name in SCENARIOS}
+ if len(paths)!=len(SCENARIOS) or set(paths)!=expected:raise ValueError('missing, duplicate or unexpected main scenario receipt')
+ for name in SCENARIOS:
+  if json.loads((root/name/'receipt.json').read_text())!=receipt(name,source,inventory):raise ValueError('stale or incomplete scenario: '+name)
+
+def package(example,client,name):
+ if name not in SCENARIOS:raise ValueError('unexpected scenario')
+ client.mkdir();(client/'src').mkdir()
+ shutil.copy2(example/'MODULE.bazel',client/'MODULE.bazel')
+ shutil.copy2(example/('src/'+name+'.rs'),client/'src/main.rs')
+ shutil.copy2(example/('BUILD.'+name),client/'BUILD.bazel')
+
+def validate_graph(name,closure):
+ if name not in SCENARIOS:raise ValueError('unexpected scenario')
+ present={helper for helper in ('ticket_pages','ticket_edits') if any((path=='examples/portable-db/src/'+helper+'.rs' or path.endswith('/examples/portable-db/src/'+helper+'.rs')) for path in closure['source_inputs'])}
+ expected={'pages':{'ticket_pages'},'history':{'ticket_edits'},'crud':set()}[name]
+ if present!=expected:raise ValueError('scenario source closure includes missing or unrelated helper')
