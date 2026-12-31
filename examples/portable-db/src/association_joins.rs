@@ -15,7 +15,7 @@ where
     let root = || -> Result<_, String> {
         let mut query = JoinFamily::select(PageLimit::new(8).unwrap()).map_err(error)?;
         query
-            .filter(JoinFamily::id().map_err(error)?.lt(&id(4)))
+            .filter(JoinFamily::id().map_err(error)?.gt(&id(1)))
             .map_err(error)?;
         query
             .order_by(&JoinFamily::id().map_err(error)?, Order::Asc)
@@ -52,7 +52,7 @@ where
         rows.iter()
             .map(|(p, c)| (p.id.get(), c.as_ref().map(|c| c.id.get())))
             .collect::<Vec<_>>(),
-        vec![(1, None), (2, Some(2)), (2, Some(4)), (3, None)]
+        vec![(2, Some(2)), (2, Some(4)), (3, None)]
     );
     for (parent, child) in rows {
         if let Some(child) = child {

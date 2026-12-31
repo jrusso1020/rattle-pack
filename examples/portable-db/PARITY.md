@@ -381,3 +381,10 @@ It is not a proof of a combined five-scenario program. No Binary join capability
 aggregate/window semantics, nested join path or per-parent pagination guarantee
 is added by this acceptance slice. Fresh PostgreSQL/MySQL runtime, conditional
 proof success and aggregate budget fit require the exact hosted gates.
+
+MySQL ordinary join reads admit at most two model slots; longer paths reject
+before I/O. PostgreSQL/SQLite paths, joined pagination and grouped queries retain
+their existing behavior. Ordinary ordering follows each backend's native NULL
+placement and collation; this slice promises neither cross-engine collation nor
+identical NULL sort placement. Explicit NULL-order modifiers remain unsupported
+on MySQL and reject before I/O.

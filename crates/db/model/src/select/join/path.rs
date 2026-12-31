@@ -400,6 +400,9 @@ impl<P: Project<S>, S> ReadQuery for PathFields<P, S> {
         F: FnMut(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
         self.path.validate_transport(dialect)?;
+        if dialect == Dialect::Mysql && self.slots.len() > 2 {
+            return Err(BuildError::UnsupportedDialect.into());
+        }
         if dialect != Dialect::Postgres && self.slots.iter().any(|slot| slot.binary) {
             return Err(BuildError::UnsupportedDialect.into());
         }

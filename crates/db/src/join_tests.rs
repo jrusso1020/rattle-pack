@@ -1071,3 +1071,17 @@ fn mysql_join_rejects_unsupported_on_and_null_order_before_io() -> Result<(), Bu
     ));
     Ok(())
 }
+
+#[test]
+fn mysql_nested_join_is_rejected_before_io() -> Result<(), BuildError> {
+    let nested = Author::select(two())?
+        .left_join(Author::books()?)?
+        .left_join(Book::author()?)?;
+    assert!(matches!(
+        nested.run::<(), _>(Dialect::Mysql, |_, _, _| panic!(
+            "nested MySQL join performed I/O"
+        )),
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+    Ok(())
+}
