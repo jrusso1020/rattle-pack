@@ -261,8 +261,14 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
             )
         } else if matches!(filter, ParentFilter::Singular) {
             query.fetch_singular(&[self.foreign_column.name], ids.len(), execute)
-        } else {
+        } else if query.dialect() != Dialect::Mysql {
             query.fetch(execute)
+        } else {
+            let dialect = query.dialect();
+            let mut execute = Some(execute);
+            super::ReadQuery::run(query, dialect, |sql, values, max| {
+                execute.take().expect("single SELECT association read")(sql, values, max)
+            })
         }
         .map_err(PreloadError::Fetch)?;
         for (row, child) in children.into_iter().enumerate() {

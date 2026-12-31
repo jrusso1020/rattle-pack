@@ -326,3 +326,28 @@ aligned with actual bindings; static Binary expressions retain a separate
 capability flag. Direct two-stage association loads validate both queries before
 link I/O. Internal path/preload preflight defaults conservatively allow only the
 legacy PostgreSQL path when an implementation has no explicit capability check.
+
+### Single-parent associations
+
+The common `association_children` consumer uses the existing `Database::children`
+API and a declared nullable-owner has-many association on PostgreSQL, SQLite and
+MySQL. It checks an empty parent, multiple children, NULL child values, excluded
+NULL-owner rows, a bound child scope and deterministic child-ID ordering. The
+same read-only assertions run after reopening the database in another process.
+MySQL needs its existing dialect renderer for this association path and bounded
+placeholder-only IN lists; no SQL rewriting or raw query fallback is used.
+PostgreSQL and SQLite keep their existing association fetch path.
+
+The MySQL native gate proves a fourth independent consumer with its own source
+closure and exact nine-premise verdict, then requires its exact-source receipt
+alongside the three existing scenarios. This is not a combined-program proof.
+The existing aggregate resource budget is unchanged; proof fit remains unmeasured.
+SQLite's existing fresh package consumer exercises the same association source.
+Local SQLite runtime and compiler results do not establish fresh PostgreSQL or
+MySQL runtime or conditional proof success; those remain required hosted gates.
+
+Remaining priorities: batched associations on MySQL, portable join rendering,
+then targeted upserts. Nested writes, bulk operations, migrations/savepoints and
+streaming/pooling each require separate engine-specific acceptance. In particular,
+MySQL ON DUPLICATE KEY is not a declared-target upsert: a different unique supplier
+reference collision must fail without mutation, including after reopen.

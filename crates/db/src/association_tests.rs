@@ -2302,3 +2302,30 @@ fn optional_join_counts_rows_even_when_the_owner_is_the_same() -> Result<(), Bui
     ));
     Ok(())
 }
+
+#[test]
+fn single_parent_association_preserves_selected_dialect_and_binding_order() -> Result<(), BuildError>
+{
+    for dialect in [
+        super::Dialect::Postgres,
+        super::Dialect::Sqlite,
+        super::Dialect::Mysql,
+    ] {
+        let mut query = Book::select(PageLimit::new(8).unwrap())?;
+        query.with_dialect(dialect);
+        query.filter(Book::owner()?.eq(&id(9)))?;
+        Member::books()?.preload(&Member { id: id(3) }, query, |sql, values, cap| {
+            assert_eq!(cap, 8);
+            assert_eq!(values, [b"9".as_slice(), b"3".as_slice(), b"8".as_slice()]);
+            if dialect == super::Dialect::Mysql {
+                assert_eq!(sql, "SELECT `holder_id` FROM `public`.`books` WHERE `holder_id` = ? AND `holder_id` IN (?) LIMIT ?");
+            } else if dialect == super::Dialect::Sqlite {
+                assert!(sql.contains(" IN (?2)"), "{sql}");
+            } else {
+                assert!(sql.contains(" IN ($2)"), "{sql}");
+            }
+            Ok::<_, ()>(vec![])
+        }).unwrap();
+    }
+    Ok(())
+}

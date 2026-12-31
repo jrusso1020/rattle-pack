@@ -6,7 +6,7 @@ import scenario_policy
 def validate(root,source,inventory,result,typed_insert=False):
     if result!='success':raise ValueError('matrix did not succeed')
     found=list(root.rglob('receipt.json'))
-    if len(found)!=(8 if typed_insert else 7):raise ValueError('missing or duplicate receipts')
+    if len(found)!=(len(PHASES)+len(scenario_policy.SCENARIOS)+1+int(typed_insert)):raise ValueError('missing or duplicate receipts')
     seen=set();nested=[];main=None
     for path in found:
         value=json.loads(path.read_text());phase=value.get('phase')

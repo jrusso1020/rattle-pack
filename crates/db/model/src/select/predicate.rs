@@ -1034,6 +1034,13 @@ impl Expression {
             Self::False => Ok(String::from("FALSE")),
             Self::Test {
                 column,
+                op: Operator::In,
+                slots,
+            } if *slots > 0 && *slots <= 16 => {
+                Ok(format!("`{column}` IN ({})", vec!["?"; *slots].join(", ")))
+            }
+            Self::Test {
+                column,
                 op,
                 slots: 1,
             } => {
