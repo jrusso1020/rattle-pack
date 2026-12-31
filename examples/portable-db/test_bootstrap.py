@@ -10,15 +10,17 @@ class Bootstrap(unittest.TestCase):
         self.assertIn('--database=public',command)
         self.assertIn('CREATE TRIGGER generated_side',options['input'])
         statements='\n'.join(line for line in options['input'].splitlines() if not line.startswith('--'))
-        self.assertEqual(statements.count(';'),13)
+        self.assertEqual(statements.count(';'),15)
         association = [
+            'CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL)',
+            'INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7)',
             'CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY)',
             'CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL)',
             'INSERT INTO public.portable_families VALUES(1),(2),(3)',
             'INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9)',
         ]
         actual=[statement.strip() for statement in statements.split(';') if statement.strip()]
-        self.assertEqual(actual[-4:],association)
+        self.assertEqual(actual[-6:],association)
         workflow=(pathlib.Path(__file__).resolve().parents[2]/'.github/workflows/native-mysql.yml').read_text()
         ready=workflow.index('          test "$ready" = true')
         for statement in association:
