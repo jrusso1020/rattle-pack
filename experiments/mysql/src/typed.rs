@@ -14,6 +14,14 @@ impl TypedMysql {
         change: Insert<M>,
         key: Column<M, Id>,
     ) -> Result<M, String> {
+        self.insert_on(change, key, None)
+    }
+    fn insert_on<M: Entity>(
+        &self,
+        change: Insert<M>,
+        key: Column<M, Id>,
+        provided: Option<&mut Connection>,
+    ) -> Result<M, String> {
         let table = M::table().map_err(|e| format!("{e:?}"))?;
         let (schema, name, columns, key_name) = table
             .key_read_metadata(&key)
@@ -103,8 +111,18 @@ impl TypedMysql {
                 return Err("SQL limit".into());
             }
         }
-        let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
-        c.control(0).map_err(|e| format!("{e:?}"))?;
+        let owns = provided.is_none();
+        let mut owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+                &mut owned
+            }
+        };
+        if owns {
+            c.control(0).map_err(|e| format!("{e:?}"))?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -147,6 +165,9 @@ impl TypedMysql {
             }
             M::from_row(&row).map_err(|e| format!("{e:?}"))
         })();
+        if !owns {
+            return result;
+        }
         match result {
             Ok(model) => {
                 c.control(1).map_err(|e| format!("{e:?}"))?;
@@ -167,6 +188,15 @@ impl TypedMysql {
         table: Table<M>,
         key: Column<M, Id>,
         value: &Id,
+    ) -> Result<Option<M>, String> {
+        self.find_on(table, key, value, None)
+    }
+    fn find_on<M: Entity>(
+        &self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let (schema, name, columns, key_name) = table
             .key_read_metadata(&key)
@@ -199,8 +229,18 @@ impl TypedMysql {
                 return Err("SQL limit".into());
             }
         }
-        let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
-        c.control(0).map_err(|e| format!("{e:?}"))?;
+        let owns = provided.is_none();
+        let mut owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+                &mut owned
+            }
+        };
+        if owns {
+            c.control(0).map_err(|e| format!("{e:?}"))?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -251,6 +291,9 @@ impl TypedMysql {
             }
             M::from_row(&row).map(Some).map_err(|e| format!("{e:?}"))
         })();
+        if !owns {
+            return result;
+        }
         match result {
             Ok(model) => {
                 c.control(2).map_err(|e| format!("{e:?}"))?;
@@ -269,6 +312,14 @@ impl TypedMysql {
         &self,
         change: Update<M>,
         key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.update_on(change, key, None)
+    }
+    fn update_on<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let table = M::table().map_err(|e| format!("{e:?}"))?;
         let (schema, name, columns, key_name) = table
@@ -368,8 +419,18 @@ impl TypedMysql {
                 return Err("SQL limit".into());
             }
         }
-        let mut c = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
-        c.control(0).map_err(|e| format!("{e:?}"))?;
+        let owns = provided.is_none();
+        let mut owned;
+        let c = match provided {
+            Some(c) => c,
+            None => {
+                owned = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+                &mut owned
+            }
+        };
+        if owns {
+            c.control(0).map_err(|e| format!("{e:?}"))?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata).map_err(|e|format!("{e:?}"))?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -422,6 +483,9 @@ impl TypedMysql {
             }
             M::from_row(&row).map(Some).map_err(|e| format!("{e:?}"))
         })();
+        if !owns {
+            return result;
+        }
         match result {
             Ok(model) => {
                 c.control(1).map_err(|e| format!("{e:?}"))?;
@@ -431,6 +495,98 @@ impl TypedMysql {
                 let _ = c.control(2);
                 Err(e)
             }
+        }
+    }
+}
+
+/// Single-connection typed transaction, no raw SQL or nested scopes.
+pub struct TypedMysqlTransaction {
+    owner: TypedMysql,
+    connection: Connection,
+    poisoned: bool,
+    finished: bool,
+}
+impl TypedMysql {
+    pub fn begin(&self) -> Result<TypedMysqlTransaction, String> {
+        let mut connection = Connection::open(self.port).map_err(|e| format!("{e:?}"))?;
+        connection.control(0).map_err(|e| format!("{e:?}"))?;
+        if !connection.tx_active().map_err(|e| format!("{e:?}"))? {
+            return Err("transaction not active".into());
+        }
+        Ok(TypedMysqlTransaction {
+            owner: TypedMysql { port: self.port },
+            connection,
+            poisoned: false,
+            finished: false,
+        })
+    }
+}
+impl TypedMysqlTransaction {
+    fn run<T>(
+        &mut self,
+        op: impl FnOnce(&TypedMysql, &mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.poisoned || self.finished {
+            return Err("typed transaction poisoned or finished".into());
+        }
+        self.poisoned = true;
+        if !self.connection.tx_active().map_err(|e| format!("{e:?}"))? {
+            return Err("transaction no longer active".into());
+        }
+        let result = op(&self.owner, &mut self.connection);
+        if result.is_ok() {
+            if !self.connection.tx_active().map_err(|e| format!("{e:?}"))? {
+                return Err("transaction no longer active".into());
+            }
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn insert_with_key<M: Entity>(
+        &mut self,
+        change: Insert<M>,
+        key: Column<M, Id>,
+    ) -> Result<M, String> {
+        self.run(|db, c| db.insert_on(change, key, Some(c)))
+    }
+    pub fn update_with_key<M: Entity>(
+        &mut self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.run(|db, c| db.update_on(change, key, Some(c)))
+    }
+    pub fn find<M: Entity>(
+        &mut self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+    ) -> Result<Option<M>, String> {
+        self.run(|db, c| db.find_on(table, key, value, Some(c)))
+    }
+    pub fn commit(mut self) -> Result<(), String> {
+        if self.poisoned {
+            return Err("typed transaction poisoned".into());
+        }
+        if !self.connection.tx_active().map_err(|e| format!("{e:?}"))? {
+            return Err("transaction no longer active".into());
+        }
+        self.connection.control(1).map_err(|e| format!("{e:?}"))?;
+        self.finished = true;
+        Ok(())
+    }
+    pub fn rollback(mut self) -> Result<(), String> {
+        if self.connection.tx_active().map_err(|e| format!("{e:?}"))? {
+            self.connection.control(2).map_err(|e| format!("{e:?}"))?;
+        }
+        self.finished = true;
+        Ok(())
+    }
+}
+impl Drop for TypedMysqlTransaction {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.connection.control(2);
         }
     }
 }

@@ -1,3 +1,6 @@
+extern crate pack_mysql_client as pack_mysql_typed;
+#[path = "../../../examples/portable-db/src/mysql_typed_transactions.rs"]
+mod mysql_typed_transactions;
 #[path = "../../../examples/portable-db/src/typed_updates.rs"]
 mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
@@ -355,4 +358,8 @@ fn explicit_key_defaults_binary_readback_and_rollback() {
             &id,
         )
     });
+    c.execute("CREATE TABLE IF NOT EXISTS typed_mysql_transactions(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8)) ENGINE=InnoDB",&[]).unwrap();
+    mysql_typed_transactions::check(&reopened, true);
+    let final_db = TypedMysql::open(port).unwrap();
+    mysql_typed_transactions::verify(&final_db, true);
 }

@@ -4,3 +4,5 @@ exports_files(["src/ticket_pages.rs", "src/ticket_edits.rs", "src/scalar_values.
 exports_files(["src/typed_updates.rs"],visibility=["//visibility:public"])
 
 exports_files(["src/typed_transactions.rs"],visibility=["//visibility:public"])
+
+exports_files(["src/mysql_typed_transactions.rs"],visibility=["//visibility:public"])

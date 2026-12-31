@@ -7,8 +7,10 @@ typedef struct { MYSQL_STMT *stmt; MYSQL_BIND *params; unsigned long *lens; my_b
 void *pm_open(unsigned int port) {
  Conn *c=calloc(1,sizeof(*c)); if(!c)return NULL;
  c->db=mysql_init(NULL); if(!c->db){free(c);return NULL;}
+ my_bool reconnect=0; if(mysql_options(c->db,MYSQL_OPT_RECONNECT,&reconnect)){mysql_close(c->db);free(c);return NULL;}
  unsigned int timeout=5; mysql_options(c->db,MYSQL_OPT_CONNECT_TIMEOUT,&timeout);
  if(!mysql_real_connect(c->db,"127.0.0.1","root","","public",port,NULL,0)){mysql_close(c->db);free(c);return NULL;}
+ if(mysql_options(c->db,MYSQL_OPT_RECONNECT,&reconnect)){mysql_close(c->db);free(c);return NULL;}
  if(mysql_set_character_set(c->db,"utf8mb4")){mysql_close(c->db);free(c);return NULL;}
  return c;
 }
@@ -66,3 +68,9 @@ int pm_blob_scalar(void*p,unsigned char*out,unsigned long cap,unsigned long*len,
  if(mysql_stmt_fetch(s->stmt)!=MYSQL_NO_DATA){return 1;}
  return 0;
 }
+
+/* Typed-only DO 0 refreshes normal OK status; ping leaves cached flags.
+ * No tables/functions/reconnect. 1 active, 0 inactive, 2 error. */
+int pm_tx_active(void*p){Conn*c=p;if(!c||!c->db)return 2;
+ if(mysql_real_query(c->db,"DO 0",4)||mysql_field_count(c->db)!=0)return 2;
+ return(c->db->server_status&SERVER_STATUS_IN_TRANS)?1:0;}

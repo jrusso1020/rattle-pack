@@ -3,7 +3,8 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('typed_gate',pathlib.Path(__file__).with_name('typed_gate.py'));g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)
 class Checks(unittest.TestCase):
  def test_receipt_and_flag(self):
-  self.assertEqual(len(g.PREMISES),20)
+  self.assertEqual(len(g.PREMISES),21)
+  self.assertIn('pack_mysql_typed::tx_boundary::mn_tx_active',g.PREMISES)
   self.assertIn('pack_mysql_typed::boundary::mn_rows',g.PREMISES)
   value={'kind':'typed_insert','status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':g.PREMISES,'checks':g.CHECKS};g.validate(value,['head','tree'],{'x':'hash'})
   for k,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['analysis']),('status','diagnostic')]:

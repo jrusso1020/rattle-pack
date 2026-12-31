@@ -18,5 +18,6 @@
   "pack_mysql_typed::boundary::mn_open",
   "pack_mysql_typed::boundary::mn_prepare",
   "pack_mysql_typed::boundary::mn_rows",
-  "pack_mysql_typed::boundary::mn_scalar"
+  "pack_mysql_typed::boundary::mn_scalar",
+  "pack_mysql_typed::tx_boundary::mn_tx_active"
 ]

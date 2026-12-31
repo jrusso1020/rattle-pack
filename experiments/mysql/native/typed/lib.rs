@@ -1,6 +1,7 @@
 //! Explicit insert-only model path, separate from legacy generic dispatch.
 mod blob_boundary;
 mod boundary;
+mod tx_boundary;
 use blob_boundary::*;
 use boundary::*;
 enum RawParam {
@@ -20,10 +21,33 @@ impl TypedMysql {
         Connection::open(port as u32).ok_or("open")?;
         Ok(Self { port })
     }
+    pub fn begin(&self) -> Result<TypedMysqlTransaction, String> {
+        let mut connection = Connection::open(self.port as u32).ok_or("open")?;
+        connection.ctl(0)?;
+        if tx_boundary::mn_tx_active(connection.id) != 1 {
+            let _ = connection.ctl(2);
+            return Err("active transaction required".into());
+        }
+        Ok(TypedMysqlTransaction {
+            database: TypedMysql { port: self.port },
+            connection,
+            poisoned: false,
+            finished: false,
+            _thread: std::marker::PhantomData,
+        })
+    }
     pub fn insert_with_key<M: Entity>(
         &self,
         change: Insert<M>,
         key: Column<M, Id>,
+    ) -> Result<M, String> {
+        self.insert_with_key_inner(change, key, None)
+    }
+    fn insert_with_key_inner<M: Entity>(
+        &self,
+        change: Insert<M>,
+        key: Column<M, Id>,
+        provided: Option<&mut Connection>,
     ) -> Result<M, String> {
         let table = M::table().map_err(|e| format!("{e:?}"))?;
         let (schema, name, columns, key_name) = table
@@ -121,8 +145,19 @@ impl TypedMysql {
                 return Err("SQL limit".into());
             }
         }
-        let mut c = Connection::open(self.port as u32).ok_or("open")?;
-        c.ctl(0)?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.port as u32).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
+        if standalone {
+            c.ctl(0)?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -168,11 +203,15 @@ impl TypedMysql {
         })();
         match result {
             Ok(model) => {
-                c.ctl(1)?;
+                if standalone {
+                    c.ctl(1)?;
+                }
                 Ok(model)
             }
             Err(e) => {
-                let _ = c.ctl(2);
+                if standalone {
+                    let _ = c.ctl(2);
+                }
                 Err(e)
             }
         }
@@ -182,6 +221,14 @@ impl TypedMysql {
         &self,
         change: Update<M>,
         key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.update_with_key_inner(change, key, None)
+    }
+    fn update_with_key_inner<M: Entity>(
+        &self,
+        change: Update<M>,
+        key: Column<M, Id>,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let table = M::table().map_err(|e| format!("{e:?}"))?;
         let (schema, name, columns, key_name) = table
@@ -292,8 +339,19 @@ impl TypedMysql {
                 return Err("SQL limit".into());
             }
         }
-        let mut c = Connection::open(self.port as u32).ok_or("open")?;
-        c.ctl(0)?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.port as u32).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
+        if standalone {
+            c.ctl(0)?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -343,11 +401,15 @@ impl TypedMysql {
         })();
         match result {
             Ok(model) => {
-                c.ctl(1)?;
+                if standalone {
+                    c.ctl(1)?;
+                }
                 Ok(model)
             }
             Err(e) => {
-                let _ = c.ctl(2);
+                if standalone {
+                    let _ = c.ctl(2);
+                }
                 Err(e)
             }
         }
@@ -358,6 +420,15 @@ impl TypedMysql {
         table: Table<M>,
         key: Column<M, Id>,
         value: &Id,
+    ) -> Result<Option<M>, String> {
+        self.find_inner(table, key, value, None)
+    }
+    fn find_inner<M: Entity>(
+        &self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+        provided: Option<&mut Connection>,
     ) -> Result<Option<M>, String> {
         let (schema, name, columns, key_name) = table
             .key_read_metadata(&key)
@@ -389,8 +460,19 @@ impl TypedMysql {
             .iter()
             .map(|n| M::field_transport_kind(n))
             .collect::<Vec<_>>();
-        let mut c = Connection::open(self.port as u32).ok_or("open")?;
-        c.ctl(0)?;
+        let standalone = provided.is_none();
+        let mut owned = if standalone {
+            Some(Connection::open(self.port as u32).ok_or("open")?)
+        } else {
+            None
+        };
+        let c = match provided {
+            Some(c) => c,
+            None => owned.as_mut().ok_or("open")?,
+        };
+        if standalone {
+            c.ctl(0)?;
+        }
         let result = (|| {
             let metadata = [Some(schema.as_bytes()), Some(name.as_bytes())];
             if c.text("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",&metadata)?!=Some(b"InnoDB".to_vec()){return Err("InnoDB table required".into());}
@@ -439,11 +521,15 @@ impl TypedMysql {
         })();
         match result {
             Ok(model) => {
-                c.ctl(2)?;
+                if standalone {
+                    c.ctl(2)?;
+                }
                 Ok(model)
             }
             Err(e) => {
-                let _ = c.ctl(2);
+                if standalone {
+                    let _ = c.ctl(2);
+                }
                 Err(e)
             }
         }
@@ -563,6 +649,110 @@ impl Connection {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err("multiple models for key".into()),
+        }
+    }
+}
+
+pub struct TypedMysqlTransaction {
+    database: TypedMysql,
+    connection: Connection,
+    poisoned: bool,
+    finished: bool,
+    _thread: std::marker::PhantomData<*mut ()>,
+}
+impl TypedMysqlTransaction {
+    fn usable(&self) -> Result<(), String> {
+        if self.poisoned || self.finished {
+            Err("unusable transaction".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn active(&mut self) -> Result<(), String> {
+        if tx_boundary::mn_tx_active(self.connection.id) == 1 {
+            Ok(())
+        } else {
+            Err("active transaction required".into())
+        }
+    }
+    pub fn insert_with_key<M: Entity>(
+        &mut self,
+        change: Insert<M>,
+        key: Column<M, Id>,
+    ) -> Result<M, String> {
+        self.usable()?;
+        self.poisoned = true;
+        self.active()?;
+        let result = self
+            .database
+            .insert_with_key_inner(change, key, Some(&mut self.connection));
+        if result.is_ok() {
+            self.active()?;
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn update_with_key<M: Entity>(
+        &mut self,
+        change: Update<M>,
+        key: Column<M, Id>,
+    ) -> Result<Option<M>, String> {
+        self.usable()?;
+        self.poisoned = true;
+        self.active()?;
+        let result = self
+            .database
+            .update_with_key_inner(change, key, Some(&mut self.connection));
+        if result.is_ok() {
+            self.active()?;
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn find<M: Entity>(
+        &mut self,
+        table: Table<M>,
+        key: Column<M, Id>,
+        value: &Id,
+    ) -> Result<Option<M>, String> {
+        self.usable()?;
+        self.poisoned = true;
+        self.active()?;
+        let result = self
+            .database
+            .find_inner(table, key, value, Some(&mut self.connection));
+        if result.is_ok() {
+            self.active()?;
+            self.poisoned = false;
+        }
+        result
+    }
+    pub fn commit(mut self) -> Result<(), String> {
+        self.usable()?;
+        self.poisoned = true;
+        self.active()?;
+        self.connection.ctl(1)?;
+        self.finished = true;
+        Ok(())
+    }
+    pub fn rollback(mut self) -> Result<(), String> {
+        if self.finished {
+            return Err("finished transaction".into());
+        }
+        match tx_boundary::mn_tx_active(self.connection.id) {
+            1 => self.connection.ctl(2)?,
+            0 => {}
+            _ => return Err("transaction state unknown".into()),
+        };
+        self.finished = true;
+        Ok(())
+    }
+}
+impl Drop for TypedMysqlTransaction {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.connection.ctl(2);
+            self.finished = true;
         }
     }
 }

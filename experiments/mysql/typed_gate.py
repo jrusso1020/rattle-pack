@@ -1,8 +1,8 @@
 """Exact owner-branch typed INSERT acceptance within the existing main guard."""
 import os,pathlib,subprocess,json,hashlib,shutil
 OLD=['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']
-PREMISES=sorted(['pack_mysql_native::boundary::'+n for n in OLD]+['pack_mysql_typed::boundary::'+n for n in OLD]+['pack_mysql_typed::blob_boundary::'+n for n in ['mn_bind_blob','mn_blob']])
-CHECKS=['analysis','authenticated_model_cache','conditional_build','exact_20_premises','native_typed_create','native_typed_verify','physical_sql','readback_failure_rollback','primary_key_metadata','typed_key_read','typed_key_read_missing_and_errors','typed_key_read_reopen','cargo_public_find_writer_lock','typed_binary_update']
+PREMISES=sorted(['pack_mysql_typed::tx_boundary::mn_tx_active']+['pack_mysql_native::boundary::'+n for n in OLD]+['pack_mysql_typed::boundary::'+n for n in OLD]+['pack_mysql_typed::blob_boundary::'+n for n in ['mn_bind_blob','mn_blob']])
+CHECKS=['analysis','authenticated_model_cache','conditional_build','exact_21_premises','native_typed_create','native_typed_verify','physical_sql','readback_failure_rollback','primary_key_metadata','typed_key_read','typed_key_read_missing_and_errors','typed_key_read_reopen','cargo_public_find_writer_lock','typed_binary_update','typed_single_connection_transaction','typed_transaction_state_engine']
 def enabled(value):
  if value not in ('','1'):raise ValueError('invalid typed INSERT mode')
  return value=='1'
@@ -17,6 +17,9 @@ def after_phase(phase,repo,report,work,vendor,flags,watch,log):
  def unchanged():
   if source!=subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines() or any(hashlib.sha256((repo/n).read_bytes()).hexdigest()!=h for n,h in inventory.items()):raise RuntimeError('typed INSERT source changed')
  unchanged();example=vendor/'examples/native-mysql-typed-consumer'
+ include=pathlib.Path(os.environ['MYSQL_TYPED_INCLUDE_DIR']);lib=pathlib.Path(os.environ['MYSQL_TYPED_LIB_DIR']);probe=work/'typed-state-engine'
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(repo/'experiments/mysql/native/test_tx_state_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
+ subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
  if json.loads((example/'premises.json').read_text())!=PREMISES:raise RuntimeError('typed INSERT premise scope changed')
  client=work/'typed-insert-consumer';shutil.copytree(example,client);bazel=os.environ['BAZEL'];startup=['--batch','--output_base='+str(work/'typed-insert-output')]
  def query(name,kind,*args):
@@ -47,4 +50,8 @@ def after_phase(phase,repo,report,work,vendor,flags,watch,log):
  subprocess.run([str(cargo),'test','--offline','--manifest-path',str(repo/'experiments/mysql/Cargo.toml'),'--test','typed_insert','--','--exact','explicit_key_defaults_binary_readback_and_rollback'],cwd=repo,env=env,check=True,stdout=log,stderr=subprocess.STDOUT,timeout=120)
  after_cargo=subprocess.check_output(['docker','exec',os.environ['MYSQL_CONTAINER'],'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','-e',sql],text=True,timeout=30)
  if after_cargo!=physical:raise RuntimeError('Cargo update changed native fixture final state')
+ txsql='SELECT id,HEX(payload),HEX(label) FROM public.typed_mysql_transactions ORDER BY id'
+ txphysical=subprocess.check_output(['docker','exec',os.environ['MYSQL_CONTAINER'],'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','-e',txsql],text=True,timeout=30)
+ if txphysical!='1\t00FF8000\t5C7830306666\n2\t\t5C7830306666\n11\t00FF8000\t5C7830306666\n12\t\t5C7830306666\n':raise RuntimeError('typed transaction physical reopen differs')
+ (dest/'transaction-physical.txt').write_text(txphysical)
  unchanged();value={'kind':'typed_insert','status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':CHECKS};validate(value,source,inventory);(dest/'receipt.json').write_text(json.dumps(value,sort_keys=True))
