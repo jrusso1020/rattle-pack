@@ -2344,12 +2344,20 @@ fn mysql_unranked_preload_keeps_parent_groups_and_child_bindings() -> Result<(),
     children.filter(Book::owner()?.eq(&id(2)))?;
     let query = Member::select(PageLimit::new(8).unwrap())?.preload(Member::books()?, children);
     let mut calls = 0;
-    let rows=query.run(super::Dialect::Mysql,|sql,params,cap| {
-        calls+=1; assert_eq!(cap,8);
-        if calls==1 {assert_eq!(params,[b"8".as_slice()]);return Ok::<_,()>(vec![vec![Some(b"1".to_vec())],vec![Some(b"2".to_vec())],vec![Some(b"3".to_vec())]]);}
-        assert_eq!(sql,"SELECT `holder_id` FROM `public`.`books` WHERE `holder_id` = ? AND `holder_id` IN (?, ?, ?) LIMIT ?");
-        assert_eq!(params,[b"2".as_slice(),b"1".as_slice(),b"2".as_slice(),b"3".as_slice(),b"8".as_slice()]);
-        Ok(vec![vec![Some(b"2".to_vec())],vec![Some(b"2".to_vec())]])
+    let rows = query.run(super::Dialect::Mysql, |sql, params, cap| {
+        calls += 1;
+        assert_eq!(cap, 8);
+        if calls == 1 {
+            assert_eq!(params, [b"8".as_slice()]);
+            return Ok::<_, ()>(vec![
+                vec![Some(b"1".to_vec())],
+                vec![Some(b"2".to_vec())],
+                vec![Some(b"3".to_vec())]
+            ]);
+        }
+        assert_eq!(sql, "SELECT `holder_id` FROM `public`.`books` WHERE `holder_id` = ? AND `holder_id` IN (?, ?, ?) LIMIT ?");
+        assert_eq!(params, [b"2".as_slice(), b"1".as_slice(), b"2".as_slice(), b"3".as_slice(), b"8".as_slice()]);
+        Ok(vec![vec![Some(b"2".to_vec())], vec![Some(b"2".to_vec())]])
     }).unwrap();
     assert_eq!(calls, 2);
     assert_eq!(rows.len(), 3);
