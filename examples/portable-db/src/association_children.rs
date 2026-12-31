@@ -1,7 +1,8 @@
 use pack_db::{associations, model, Database, Id, Order, PageLimit, PreloadError, RawRows};
 model! { pub struct Family("portable_families") { pub id: Id } }
 model! { pub struct Child("portable_children") { pub id: Id, pub family: Option<Id>, pub scope: Id, pub value: Option<Id> } }
-associations! { has_many Family::children(id) => Child::parent(family?); }
+model! { pub struct Event("portable_child_events") { pub id: Id, pub child: Option<Id>, pub scope: Id, pub value: Option<Id> } }
+associations! { has_many Family::children(id) => Child::parent(family?); has_many Child::events(id) => Event::owner(child?); }
 fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
@@ -244,5 +245,60 @@ where
         db.children_many(&relation, &excessive, query()?),
         Err(PreloadError::Build(_))
     ));
+    let mut parents = Family::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    parents
+        .order_by(&Family::id().map_err(error)?, Order::Desc)
+        .map_err(error)?;
+    let mut children = Child::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    children
+        .filter(Child::scope().map_err(error)?.eq(&id(8)))
+        .map_err(error)?;
+    children
+        .order_by(&Child::id().map_err(error)?, Order::Asc)
+        .map_err(error)?;
+    let mut events = Event::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    events
+        .filter(Event::scope().map_err(error)?.eq(&id(7)))
+        .map_err(error)?;
+    events
+        .order_by(&Event::id().map_err(error)?, Order::Asc)
+        .map_err(error)?;
+    let query = parents.preload(
+        Family::children().map_err(error)?,
+        children.preload(Child::events().map_err(error)?, events),
+    );
+    let loaded = db.all(query).map_err(error)?;
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|group| group.record.id.get())
+            .collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+    assert!(loaded[2].children.is_empty());
+    for (group, child_id, event_ids) in [
+        (&loaded[0], 9, vec![200, 201]),
+        (&loaded[1], 8, vec![100, 101]),
+    ] {
+        assert_eq!(group.children.len(), 1);
+        let child = &group.children[0];
+        assert_eq!(child.record.id, id(child_id));
+        assert_eq!(child.record.family, Some(group.record.id));
+        assert_eq!(child.record.scope, id(8));
+        assert_eq!(
+            child
+                .children
+                .iter()
+                .map(|event| event.id.get())
+                .collect::<Vec<_>>(),
+            event_ids
+        );
+        for event in &child.children {
+            assert_eq!(event.child, Some(child.record.id));
+            assert_eq!(event.scope, id(7));
+        }
+    }
+    assert_eq!(loaded[0].children[0].children[0].value, None);
+    assert_eq!(loaded[1].children[0].children[1].value, None);
     Ok(())
 }

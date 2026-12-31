@@ -132,7 +132,7 @@ jobs:
             sleep .5
           done
           test "$ready" = true
-          docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);'
+          docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7);CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);'
           if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
             docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_large(id BIGINT PRIMARY KEY,payload BLOB);INSERT INTO public.raw_large VALUES(1,REPEAT(CHAR(0),4096));CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
           fi

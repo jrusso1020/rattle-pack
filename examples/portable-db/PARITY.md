@@ -417,3 +417,24 @@ after a legitimate parent read; no whole-plan zero-I/O claim is made.
 Remaining priorities are ranked/recursive preload acceptance, broader join
 projection/aggregate semantics, then targeted upserts and separately scoped bulk,
 savepoint/migration and streaming work. Existing proof budgets remain unchanged.
+
+### Ranked audit and two-level unranked preloads
+
+Portable per-parent top-N is not delivered. The PostgreSQL ranked renderer emits
+a nested SELECT with ROW_NUMBER/PARTITION BY, a quoted rank alias and PostgreSQL
+placeholder logic. MySQL's native guard intentionally rejects multiple SELECTs
+and function calls. A safe extension needs a structural dialect renderer, narrowly
+validated window grammar and a combined scope/parent/rank binding budget, in
+addition to the 64-row bound. Multiplying a global LIMIT by parent count would not
+implement per-parent top-N and is not used.
+
+Instead, the common app verifies existing unranked two-level preload composition:
+Family -> Child -> Event. Two populated frontiers are independently repartitioned
+into caller parent order, with bound scopes, deterministic unique-ID order,
+nullable event values, an empty parent and excluded NULL-owner/out-of-frontier
+rows. The same app runs after process reopen. No shared implementation or ABI
+change is needed. Each level has a global page cap; Database executes separate
+SELECTs and does not promise one snapshot. Existing caller Session semantics apply
+without any new isolation guarantee. Ranked SQL, deeper limits and cross-engine
+collation remain outside acceptance; hosted real PG/MySQL runtime, conditional
+proof results and unchanged aggregate budget fit remain required.
