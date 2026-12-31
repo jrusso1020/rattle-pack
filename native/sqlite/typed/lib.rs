@@ -506,11 +506,12 @@ impl TypedSqliteTransaction {
     }
     pub fn insert<M: Model>(&mut self, change: Insert<M>) -> Result<M, String> {
         self.usable()?;
+        self.poisoned = true;
         let result = self
             .database
             .insert_inner(change, Some(&mut self.connection));
-        if result.is_err() {
-            self.poisoned = true;
+        if result.is_ok() {
+            self.poisoned = false;
         }
         result
     }
@@ -520,11 +521,12 @@ impl TypedSqliteTransaction {
         key: Column<M, Id>,
     ) -> Result<Option<M>, String> {
         self.usable()?;
+        self.poisoned = true;
         let result = self
             .database
             .update_with_key_inner(change, key, Some(&mut self.connection));
-        if result.is_err() {
-            self.poisoned = true;
+        if result.is_ok() {
+            self.poisoned = false;
         }
         result
     }
@@ -535,11 +537,12 @@ impl TypedSqliteTransaction {
         value: &T,
     ) -> Result<Option<M>, String> {
         self.usable()?;
+        self.poisoned = true;
         let result = self
             .database
             .find_inner(table, key, value, Some(&mut self.connection));
-        if result.is_err() {
-            self.poisoned = true;
+        if result.is_ok() {
+            self.poisoned = false;
         }
         result
     }

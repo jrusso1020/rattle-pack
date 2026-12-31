@@ -47,8 +47,18 @@ pub fn verify(db: &TypedSqlite) {
     }
 }
 pub fn check(db: &TypedSqlite) {
+    db.insert(insert(1, &[])).unwrap();
     let mut tx = db.begin().unwrap();
-    tx.insert(insert(1, &[0, 255, 128, 0])).unwrap();
+    let change = TxRecord::update(TxRecord::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap()
+        .set(
+            TxRecord::payload().unwrap(),
+            &Binary::new(&[0, 255, 128, 0]).unwrap(),
+        )
+        .unwrap();
+    tx.update_with_key(change, TxRecord::id().unwrap())
+        .unwrap()
+        .unwrap();
     let row = tx
         .find(
             TxRecord::table().unwrap(),

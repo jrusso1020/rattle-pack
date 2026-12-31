@@ -186,3 +186,12 @@ One identical public SQLite app fixture covers two mutations with an intervening
 read, commit, explicit rollback, caught second failure, Drop and decode rollback.
 A separate process and physical SQL verify persisted state. Compile/runtime
 evidence does not replace required conditional package proofs or hosted fit.
+
+The success fixture seeds a row before BEGIN, then performs UPDATE, an intervening
+read of the new value, and INSERT before commit. After an engine-triggered rollback,
+Cargo explicit rollback matches SqliteSession by checking existing local active
+state and succeeding if already ended. The native guard has no transaction-state
+foreign contract in its audited surface: explicit rollback may return an error if
+the engine already rolled back. The guard is consumed and its connection closes;
+poison still rejects further operations and commit. No additional ABI or premise
+is introduced to hide this difference.

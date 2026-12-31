@@ -670,7 +670,9 @@ impl TypedSqliteTransaction {
         Ok(())
     }
     pub fn rollback(mut self) -> Result<(), String> {
-        self.connection.execute("ROLLBACK")?;
+        if self.connection.in_transaction() {
+            self.connection.execute("ROLLBACK")?;
+        }
         self.finished = true;
         Ok(())
     }
