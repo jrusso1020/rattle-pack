@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
  with tarfile.open(archive) as archived_source:archived_source.extractall(vendor,filter='data')
  client=work/'consumer';client.mkdir();example=vendor/'examples/native-sqlite-typed-consumer'
  import shutil
- shutil.copytree(example/'src',client/'src');shutil.copy2(example/'BUILD.bazel',client/'BUILD.bazel')
+ shutil.copytree(example/'src',client/'src');shutil.copy2(example/'BUILD.bazel',client/'BUILD.bazel');shutil.copy2(example/'update_policy.py',client/'update_policy.py')
  (client/'MODULE.bazel').write_text('module(name="sqlite_acceptance")\nbazel_dep(name="rattle")\nbazel_dep(name="rattle_pack")\n')
  flags=['--override_module=rattle='+rattle,'--override_module=rattle_pack='+str(vendor),'--define=checked=take','--jobs=1','--sandbox_default_allow_network=false']
  cache=os.environ.get('BAZEL_DISK_CACHE')
