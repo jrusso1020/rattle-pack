@@ -56,6 +56,17 @@ impl MysqlSession {
 }
 // Only predicate grouping after WHERE/AND/OR or another opening group.
 // Identifiers cannot introduce a call; all values remain bound parameters.
+// Only a nonempty list of bound placeholders, capped by the driver parameter limit.
+fn bound_in_list(rest:&str)->bool{
+ let mut count=0usize;let mut need=true;
+ for b in rest.bytes(){match b{
+  b' '|b'\t'|b'\r'|b'\n'=>{},
+  b'?' if need=>{count+=1;if count>16{return false;}need=false;},
+  b',' if !need=>need=true,
+  b')'=>return !need&&count>0,
+  _=>return false,
+ }}false
+}
 fn predicate_groups(sql: &str) -> bool {
     // Conservative vocabulary rejection, not a general SQL security parser.
     if sql.contains('@') || sql.contains(":=") { return false; }
@@ -69,7 +80,7 @@ fn predicate_groups(sql: &str) -> bool {
         if *byte==b'(' {
             let prefix=sql[..i].trim_end();
             let word=prefix.rsplit(|c:char| !c.is_ascii_alphanumeric() && c!='_').next().unwrap_or("");
-            if !(prefix.ends_with('(') || matches!(word.to_ascii_uppercase().as_str(),"WHERE"|"AND"|"OR")) {return false;}
+            if !(prefix.ends_with('(') || matches!(word.to_ascii_uppercase().as_str(),"WHERE"|"AND"|"OR") || (word.eq_ignore_ascii_case("IN") && bound_in_list(&sql[i+1..]))) {return false;}
             depth+=1;if depth>16{return false;}
         } else if *byte==b')' {
             if depth==0 || sql[..i].trim_end().ends_with('(') {return false;}

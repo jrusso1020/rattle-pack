@@ -32,9 +32,9 @@ class Guard(unittest.TestCase):
         self.assertEqual(h.swap_allowance('1'),16*h.GIB)
 
     def test_typed_receipt_rejects_missing_stale_or_partial(self):
-        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction']}
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen']}
         h.validate_typed_receipt(good,['head','tree'],{'x':'hash'},['exact'])
-        for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('status','diagnostic')]:
+        for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('checks',good['checks'][:-1]),('status','diagnostic')]:
             candidate=dict(good);candidate[key]=bad
             with self.assertRaises(RuntimeError):h.validate_typed_receipt(candidate,['head','tree'],{'x':'hash'},['exact'])
 

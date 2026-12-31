@@ -104,7 +104,19 @@ fn bounded_reads_bind_the_limit_and_reject_unsupported_mysql_scopes_before_io() 
                 .unwrap(),
         )
         .unwrap();
-    for query in [nullable_order, membership] {
+    membership
+        .run(Dialect::Mysql, |sql, values, cap| {
+            assert_eq!(
+                sql,
+                "SELECT `id`, `value` FROM `public`.`items` WHERE `id` IN (?, ?) LIMIT ?"
+            );
+            assert_eq!(values, [b"7", b"9", b"3"]);
+            assert_eq!(cap, 3);
+            Ok::<_, ()>(vec![])
+        })
+        .unwrap();
+    {
+        let query = nullable_order;
         assert!(matches!(
             query.run::<(), _>(Dialect::Mysql, |_, _, _| panic!("unexpected I/O")),
             Err(FetchError::Build(BuildError::UnsupportedDialect))

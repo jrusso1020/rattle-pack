@@ -8,3 +8,5 @@ CREATE TABLE portable_generated(id BIGINT AUTO_INCREMENT PRIMARY KEY,payload BIG
 CREATE TABLE portable_generated_side(id BIGINT AUTO_INCREMENT PRIMARY KEY,parent BIGINT NOT NULL) ENGINE=InnoDB AUTO_INCREMENT=9000;
 CREATE TRIGGER generated_side AFTER INSERT ON portable_generated FOR EACH ROW INSERT INTO portable_generated_side(parent) VALUES(NEW.id);
 CREATE TABLE portable_invoices(id BIGINT PRIMARY KEY,amount DECIMAL(18,4) NOT NULL DEFAULT '12.3400',rebate DECIMAL(18,4) DEFAULT '1.2500') ENGINE=InnoDB;
+
+CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);

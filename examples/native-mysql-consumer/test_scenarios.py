@@ -17,13 +17,13 @@ class Scenarios(unittest.TestCase):
    with self.assertRaises(ValueError):p.validate_all(root,source,inventory)
  def test_packaging_excludes_other_roots_and_refuses_missing_source(self):
   example=pathlib.Path(__file__).resolve().parent
-  helpers={'crud':None,'pages':'ticket_pages','history':'ticket_edits'}
+  helpers={'crud':None,'pages':'ticket_pages','history':'ticket_edits','association':'association_children'}
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d)
    for name in p.SCENARIOS:
     client=root/name;p.package(example,client,name)
     self.assertEqual({str(f.relative_to(client)) for f in client.rglob('*') if f.is_file()},{'MODULE.bazel','BUILD.bazel','src/main.rs'})
-    self.assertEqual((client/'src/main.rs').read_bytes(),(example/('src/'+name+'.rs')).read_bytes())
+    self.assertEqual((client/'src/main.rs').read_bytes(),((example.parent/'native-association-consumer/src/main.rs') if name=='association' else (example/('src/'+name+'.rs'))).read_bytes())
     tree=ast.parse((client/'BUILD.bazel').read_text())
     calls=[n for n in tree.body if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call)]
     gen=next(n.value for n in calls if isinstance(n.value.func,ast.Name) and n.value.func.id=='genrule')
@@ -37,7 +37,7 @@ class Scenarios(unittest.TestCase):
    empty=root/'missing';empty.mkdir();(empty/'MODULE.bazel').write_text('module')
    with self.assertRaises(FileNotFoundError):p.package(empty,root/'rejected','crud')
  def test_configured_graph_excludes_other_helpers(self):
-  for name,own in [('crud',None),('pages','ticket_pages'),('history','ticket_edits')]:
+  for name,own in [('crud',None),('pages','ticket_pages'),('history','ticket_edits'),('association','association_children')]:
    sources=[] if own is None else ['external/rattle_pack/examples/portable-db/src/'+own+'.rs']
    p.validate_graph(name,{'source_inputs':sources})
    if own:p.validate_graph(name,{'source_inputs':['examples/portable-db/src/'+own+'.rs']})
