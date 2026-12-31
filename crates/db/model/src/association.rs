@@ -200,8 +200,8 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let filter = match (query.dialect(), per_parent) {
             (Dialect::Postgres, true) => ParentFilter::Ranked,
             (Dialect::Postgres, false) => ParentFilter::PostgresArray,
-            (Dialect::Sqlite, false) => ParentFilter::In,
-            (Dialect::Mysql, _) | (Dialect::Sqlite, true) => {
+            (Dialect::Sqlite, false) | (Dialect::Mysql, false) => ParentFilter::In,
+            (Dialect::Mysql, true) | (Dialect::Sqlite, true) => {
                 return Err(PreloadError::Build(BuildError::UnsupportedDialect))
             }
         };

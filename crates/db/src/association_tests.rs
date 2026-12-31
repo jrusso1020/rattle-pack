@@ -711,6 +711,13 @@ mod eager {
     fn per_parent_fails_before_reading_unsafe_or_excess_descendants() -> Result<(), BuildError> {
         for (dialect, count, response, cause, expected_calls) in [
             (
+                Dialect::Mysql,
+                1,
+                vec![],
+                PreloadError::Build(BuildError::UnsupportedDialect),
+                1,
+            ),
+            (
                 Dialect::Sqlite,
                 1,
                 vec![],
@@ -2327,5 +2334,37 @@ fn single_parent_association_preserves_selected_dialect_and_binding_order() -> R
             Ok::<_, ()>(vec![])
         }).unwrap();
     }
+    Ok(())
+}
+
+#[test]
+fn mysql_unranked_preload_keeps_parent_groups_and_child_bindings() -> Result<(), BuildError> {
+    use super::ReadQuery;
+    let mut children = Book::select(PageLimit::new(8).unwrap())?;
+    children.filter(Book::owner()?.eq(&id(2)))?;
+    let query = Member::select(PageLimit::new(8).unwrap())?.preload(Member::books()?, children);
+    let mut calls = 0;
+    let rows=query.run(super::Dialect::Mysql,|sql,params,cap| {
+        calls+=1; assert_eq!(cap,8);
+        if calls==1 {assert_eq!(params,[b"8".as_slice()]);return Ok::<_,()>(vec![vec![Some(b"1".to_vec())],vec![Some(b"2".to_vec())],vec![Some(b"3".to_vec())]]);}
+        assert_eq!(sql,"SELECT `holder_id` FROM `public`.`books` WHERE `holder_id` = ? AND `holder_id` IN (?, ?, ?) LIMIT ?");
+        assert_eq!(params,[b"2".as_slice(),b"1".as_slice(),b"2".as_slice(),b"3".as_slice(),b"8".as_slice()]);
+        Ok(vec![vec![Some(b"2".to_vec())],vec![Some(b"2".to_vec())]])
+    }).unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].children.is_empty());
+    assert_eq!(rows[1].children.len(), 2);
+    assert!(rows[2].children.is_empty());
+    let mut empty_calls = 0;
+    let empty = Member::select(PageLimit::new(8).unwrap())?
+        .preload(Member::books()?, Book::select(PageLimit::new(8).unwrap())?)
+        .run(super::Dialect::Mysql, |_, _, _| {
+            empty_calls += 1;
+            Ok::<_, ()>(vec![])
+        })
+        .unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(empty_calls, 1);
     Ok(())
 }
