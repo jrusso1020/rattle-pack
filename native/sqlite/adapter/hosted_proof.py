@@ -86,7 +86,7 @@ def run_driver_acceptance(report):
     return 0
 
 def validate_typed_receipt(value,source,inventory,premises):
-    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':premises,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen']}
+    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':premises,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen']}
     if value!=expected:raise RuntimeError('missing, stale or incomplete typed package receipt')
 
 def inside(report):

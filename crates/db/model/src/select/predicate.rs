@@ -1066,3 +1066,72 @@ impl Expression {
         }
     }
 }
+
+impl Expression {
+    fn mysql_qualified(&self, prefix: &str) -> Result<String, BuildError> {
+        match self {
+            Self::Cursor {
+                column,
+                comparison,
+                bytewise: false,
+                null_matches: None,
+            } => Ok(format!(
+                "{prefix}`{column}` {} ?",
+                match comparison {
+                    std::cmp::Ordering::Less => "<",
+                    std::cmp::Ordering::Equal => "=",
+                    std::cmp::Ordering::Greater => ">",
+                }
+            )),
+            Self::Test {
+                column,
+                op: Operator::IsNull,
+                slots: 0,
+            } => Ok(format!("{prefix}`{column}` IS NULL")),
+            Self::Test {
+                column,
+                op: Operator::IsNotNull,
+                slots: 0,
+            } => Ok(format!("{prefix}`{column}` IS NOT NULL")),
+            Self::False => Ok(String::from("FALSE")),
+            Self::Test {
+                column,
+                op: Operator::In,
+                slots,
+            } if *slots > 0 && *slots <= 16 => Ok(format!(
+                "{prefix}`{column}` IN ({})",
+                vec!["?"; *slots].join(", ")
+            )),
+            Self::Test {
+                column,
+                op,
+                slots: 1,
+            } => {
+                let token = match op {
+                    Operator::Equal => "=",
+                    Operator::Greater => ">",
+                    Operator::Less => "<",
+                    _ => return Err(BuildError::UnsupportedDialect),
+                };
+                Ok(format!("{prefix}`{column}` {token} ?"))
+            }
+            Self::And(pair) | Self::Or(pair) => Ok(format!(
+                "({} {} {})",
+                pair.0.mysql_qualified(prefix)?,
+                if matches!(self, Self::And(_)) {
+                    "AND"
+                } else {
+                    "OR"
+                },
+                pair.1.mysql_qualified(prefix)?
+            )),
+            _ => Err(BuildError::UnsupportedDialect),
+        }
+    }
+}
+
+impl<M: Model> Predicate<M> {
+    pub(super) fn mysql_qualified(&self, prefix: &str) -> Result<String, BuildError> {
+        self.expr.mysql_qualified(prefix)
+    }
+}

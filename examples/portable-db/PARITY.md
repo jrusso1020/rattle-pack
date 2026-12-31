@@ -346,8 +346,8 @@ SQLite's existing fresh package consumer exercises the same association source.
 Local SQLite runtime and compiler results do not establish fresh PostgreSQL or
 MySQL runtime or conditional proof success; those remain required hosted gates.
 
-Remaining priorities: batched associations on MySQL, portable join rendering,
-then targeted upserts. Nested writes, bulk operations, migrations/savepoints and
+Remaining priorities: nested/per-parent preloads on MySQL, broader join
+projections and aggregate semantics, then targeted upserts. Nested writes, bulk operations, migrations/savepoints and
 streaming/pooling each require separate engine-specific acceptance. In particular,
 MySQL ON DUPLICATE KEY is not a declared-target upsert: a different unique supplier
 reference collision must fail without mutation, including after reopen.
@@ -365,3 +365,26 @@ outside this slice. No shared implementation, ABI or premise change is needed.
 The same source runs in independent process-reopen acceptance and exact receipts
 require its batch coverage. Fresh PostgreSQL/MySQL runtime and native conditional
 proof results remain hosted checks; unchanged aggregate budget fit is unmeasured.
+
+### Bounded inner and left model joins
+
+The `association_joins` app uses existing declared associations and public
+`Select::inner_join` / `left_join` APIs. A bound ON scope is applied before a
+bound root filter; results have deterministic root-ID/child-ID ordering. Matching
+children with NULL values remain present, while an unmatched left parent has
+`None`. NULL-owner and out-of-scope children do not leak into either result.
+The fixture uses existing tables and repeats the reads after process reopen.
+
+The native MySQL join app is a separate fifth source closure with the same nine
+foreign premises, strict source-bound receipt and unchanged main aggregate budget.
+It is not a proof of a combined five-scenario program. No Binary join capability,
+aggregate/window semantics, nested join path or per-parent pagination guarantee
+is added by this acceptance slice. Fresh PostgreSQL/MySQL runtime, conditional
+proof success and aggregate budget fit require the exact hosted gates.
+
+MySQL ordinary join reads admit at most two model slots; longer paths reject
+before I/O. PostgreSQL/SQLite paths, joined pagination and grouped queries retain
+their existing behavior. Ordinary ordering follows each backend's native NULL
+placement and collation; this slice promises neither cross-engine collation nor
+identical NULL sort placement. Explicit NULL-order modifiers remain unsupported
+on MySQL and reject before I/O.

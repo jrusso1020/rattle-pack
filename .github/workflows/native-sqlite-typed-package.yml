@@ -32,7 +32,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.head.user.login == github.repository_owner &&
        github.event.pull_request.user.login == github.repository_owner &&
-       (startsWith(github.head_ref, 'sqlite/native-typed-') || github.head_ref == 'mysql/native-typed-binary-update' || github.head_ref == 'mysql/native-association-read' || github.head_ref == 'mysql/native-batched-children'))
+       (startsWith(github.head_ref, 'sqlite/native-typed-') || github.head_ref == 'mysql/native-typed-binary-update' || github.head_ref == 'mysql/native-association-read' || github.head_ref == 'mysql/native-batched-children' || github.head_ref == 'mysql/native-typed-join'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:

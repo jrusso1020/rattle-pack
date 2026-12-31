@@ -1031,3 +1031,57 @@ fn recursive_links_validate_source_dialect_depth_and_shared_budget() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn mysql_left_join_quotes_aliases_and_binds_on_before_scope() -> Result<(), BuildError> {
+    let mut source = Author::select(PageLimit::new(8).unwrap())?;
+    source.filter(Author::key()?.lt(&Id::new(4).unwrap()))?;
+    source.order_by(&Author::key()?, Order::Asc)?;
+    let mut joined = source.left_join(Author::books()?)?;
+    joined.on(Book::name()?.eq(&Text::parse(b"$1'", 8).unwrap()))?;
+    joined.order_by(&Book::id()?, Order::Asc)?;
+    joined.run(Dialect::Mysql,|sql,values,cap| {
+        assert_eq!(sql,concat!("SELECT l.`author_id`, l.`name`, l.`mentor_id`, r.`id`, r.`author_id`, r.`name` ",
+            "FROM `library`.`authors` AS l LEFT JOIN `public`.`books` AS r ON l.`author_id` = r.`author_id` ",
+            "AND r.`name` = ? WHERE l.`author_id` < ? ORDER BY l.`author_id` ASC, r.`id` ASC LIMIT ?"));
+        assert_eq!(values,[b"$1'".as_slice(),b"4".as_slice(),b"8".as_slice()]);
+        assert_eq!(cap,8);
+        Ok::<_,()>(vec![])
+    }).unwrap();
+    Ok(())
+}
+
+#[test]
+fn mysql_join_rejects_unsupported_on_and_null_order_before_io() -> Result<(), BuildError> {
+    let mut unsupported = Author::select(two())?.inner_join(Author::books()?)?;
+    unsupported.on(Book::name()?.ilike(LikePattern::Contains(&Text::parse(b"x", 8).unwrap()))?)?;
+    assert!(matches!(
+        unsupported.run::<(), _>(Dialect::Mysql, |_, _, _| panic!(
+            "unsupported ON performed I/O"
+        )),
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+    let mut ordering = Author::select(two())?.left_join(Author::books()?)?;
+    ordering.order_by(&Book::id()?, Order::AscNullsFirst)?;
+    assert!(matches!(
+        ordering.run::<(), _>(Dialect::Mysql, |_, _, _| panic!(
+            "unsupported order performed I/O"
+        )),
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+    Ok(())
+}
+
+#[test]
+fn mysql_nested_join_is_rejected_before_io() -> Result<(), BuildError> {
+    let nested = Author::select(two())?
+        .left_join(Author::books()?)?
+        .left_join(Book::author()?)?;
+    assert!(matches!(
+        nested.run::<(), _>(Dialect::Mysql, |_, _, _| panic!(
+            "nested MySQL join performed I/O"
+        )),
+        Err(FetchError::Build(BuildError::UnsupportedDialect))
+    ));
+    Ok(())
+}

@@ -1,4 +1,5 @@
 mod association_children;
+mod association_joins;
 mod typed_transactions;
 mod typed_updates;
 use pack_db::{model, Binary, Id, Text};
@@ -35,6 +36,7 @@ fn main() {
         return;
     }
     assert!(mode == "create" || mode == "verify");
+    association_joins::check(&legacy).unwrap();
     association_children::check(&legacy).unwrap();
     let typed = TypedSqlite::open(path.clone()).unwrap();
     if mode == "verify" {
