@@ -214,6 +214,7 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             );
             // Static MySQL DDL is installed by check.py over CLI text protocol.
             let db = pack_mysql_client::Mysql::open(port).map_err(fail)?;
+            nested_create::check(&db).map_err(|e| format!("MySQL pages/nested create: {e}"))?;
             association_joins::check(&db)?;
             association_children::check(&db)?;
             ticket_pages::check(&db).map_err(|e| format!("MySQL pages/ticket pages: {e}"))?;
