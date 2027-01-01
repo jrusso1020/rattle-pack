@@ -481,3 +481,25 @@ promise one snapshot; caller Session semantics are unchanged. Fresh MySQL runtim
 and conditional proof/budget fit remain exact hosted acceptance requirements.
 Earlier sections describe the prior unsupported state; this slice supersedes
 that MySQL-ranked limitation only for the admitted bounded shape.
+
+### Generic nested atomic create
+
+`NestedDraft::save` is already generic over Database/WriteSession. This slice adds
+real application acceptance, not a new nested-write API. The common HasMany::nested,
+cast! and save fixture creates a generated-key parent and two generated-key children
+in one transaction. A duplicate second child must roll back the parent and first
+child. Invalid cast input performs no write; attempting to replace the protected
+owner fails and rolls back earlier writes. Public SELECTs and separate-process
+reopen verify the surviving rows and ownership. Identity gaps/reuse are not part
+of the guarantee. The accepted schema is stable and trigger-free, with actual
+generated primary keys, the owner foreign key and UNIQUE(board,title). Schema
+bootstrap occurs outside the DML transaction.
+
+Existing-child updates are deferred: MySQL's plain plan rejects their identity
+plus owner predicates. Dropping ownership scope is not a workaround. Delete/unlink,
+optimistic nested edits, bulk, savepoints and named-target MySQL upserts remain
+separate gaps. Independent native consumers reuse exactly the common source with
+nine MySQL or ten SQLite premises; separate verdicts are not a combined-program
+proof. Existing authenticated cache, hard aggregate budgets and old consumers
+remain required. Fresh PG/MySQL runtime, conditional proofs and budget fit remain
+hosted requirements; local SQLite evidence does not establish them.
