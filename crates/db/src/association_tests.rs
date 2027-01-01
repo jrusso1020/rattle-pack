@@ -717,7 +717,6 @@ mod eager {
                 PreloadError::Build(BuildError::UnsupportedDialect),
                 1,
             ),
-
             (
                 Dialect::Postgres,
                 33,
@@ -992,7 +991,6 @@ mod eager {
         }
         Ok(())
     }
-
 }
 
 mod singular {
