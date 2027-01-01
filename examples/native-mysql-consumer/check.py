@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
      expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
      if scenario is not None:expected=scenario_policy.premises_for(scenario)
      assert actual==expected,(actual,expected)
-     if scenario=='nested_create':
+     if scenario=='savepoint_recovery':
       include=pathlib.Path('/usr/include/mariadb');lib=pathlib.Path('/usr/lib/x86_64-linux-gnu')
       if not (include/'mysql.h').is_file() or not (lib/'libmariadb.so.3').is_file():raise RuntimeError('existing Connector/C layout required for savepoint probe')
       probe=report/'savepoint-engine'
@@ -97,5 +97,5 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
    from phase_policy import coverage_for
    unchanged();scenario_policy.validate_all(report/'scenarios',source,inventory)
    (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted(scenario_policy.PREMISES+[scenario_policy.SAVEPOINT_PREMISE]),'modes':['create','verify'],'status':'passed'},sort_keys=True))
-   (report/'acceptance.txt').write_text('PASS six independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
+   (report/'acceptance.txt').write_text('PASS seven independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
  (report.parent/'acceptance.txt').write_text('PASS selected phase independent conditional consumers/create/reopen; no combined proof claim\n')

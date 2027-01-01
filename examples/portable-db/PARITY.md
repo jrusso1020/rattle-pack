@@ -570,3 +570,22 @@ commits a later write, verifies it through a fresh adapter connection and only t
 removes it in a separate cleanup transaction. Duplicate, nested outer rollback and
 caught-error negatives remain. New MySQL runtime and complete conditional verdict
 acceptance remain pending; no migration capability is enabled.
+
+### Independent savepoint acceptance root
+
+Savepoint acceptance now uses only `savepoint_recovery.rs` and its own
+`portable_savepoint_rows` table. The original nested application source and every
+assertion are unchanged modulo whitespace from post-P22; its MySQL consumer again
+uses the default nine-premise library. The new MySQL savepoint consumer selects
+the opt-in library and exact ten-premise policy; the independent SQLite consumer
+also retains its exact ten premises. Each root requires its own authenticated
+cache, reachable source/proof graph, conditional build, create/reopen execution
+and strict source-bound receipt. No combined-program theorem is claimed.
+
+The small fixture commits a durable later write after duplicate recovery, verifies
+it on a fresh adapter read, rolls back nested released work with its outer mark,
+and retains caught-error negatives. Physical reopen requires exactly seed1 and
+durable3. The MySQL connection-loss/auto-end/no-reconnect C probe remains mandatory
+before its savepoint receipt. Existing aggregate deadlines, workers, memory and
+swap limits are unchanged; proof fit and new MySQL runtime remain unmeasured until
+the normal hosted gates run.

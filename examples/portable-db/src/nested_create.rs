@@ -1,7 +1,7 @@
 use pack_db::{
-    associations, cast, model, BuildError, Changeset, Database, Dialect, Id, Nested, NestedWrite,
-    NestedWriteError, Order, PageLimit, SavepointError, SavepointSession, Text, TransactionError,
-    WithChildren, WriteError, WriteSession,
+    associations, cast, model, BuildError, Changeset, Database, Id, Nested, NestedWrite,
+    NestedWriteError, Order, PageLimit, Text, TransactionError, WithChildren, WriteError,
+    WriteSession,
 };
 model! { #[derive(Debug,PartialEq,Eq)] pub struct Board("portable_nested_boards") { #[generated] pub id: Id, pub name: Text(20) } }
 model! { #[derive(Debug,PartialEq,Eq)] pub struct Entry("portable_nested_entries") { #[generated] pub id: Id, pub board: Id, pub title: Text(8) } }
@@ -408,73 +408,5 @@ where
         .map_err(error)?
         .save(db, rename, retitle)
         .map_err(error)?;
-    verify(db)
-}
-
-// Same public SavepointSession API; each callback propagates failures to its mark.
-pub fn savepoints<D: Database>(db: &D) -> Result<(), String>
-where
-    D::Error: std::fmt::Debug,
-    D::Tx: SavepointSession + WriteSession,
-{
-    let owner = db
-        .all(Board::select(PageLimit::new(1).unwrap()).map_err(error)?)
-        .map_err(error)?[0]
-        .id;
-    let insert = |title: &[u8]| {
-        Entry::insert()
-            .unwrap()
-            .set(Entry::board().unwrap(), &owner)
-            .unwrap()
-            .set(Entry::title().unwrap(), &Text::parse(title, 8).unwrap())
-            .unwrap()
-    };
-    let durable = db
-        .transaction(|tx| -> Result<Id, String> {
-            let recovered = tx.savepoint(|tx| -> Result<(), String> {
-                tx.insert(insert(b"sp-temp")).map_err(error)?;
-                tx.insert(insert(b"second")).map_err(error)?;
-                Ok(())
-            });
-            assert!(matches!(recovered, Err(SavepointError::Operation(_))));
-            let row = tx.insert(insert(b"sp-after")).map_err(error)?.unwrap();
-            let outer = tx.savepoint(|tx| -> Result<(), String> {
-                tx.insert(insert(b"sp-outer")).map_err(error)?;
-                tx.savepoint(|tx| -> Result<(), String> {
-                    tx.insert(insert(b"sp-inner")).map_err(error)?;
-                    Ok(())
-                })
-                .map_err(error)?;
-                Err("rollback outer".into())
-            });
-            assert!(matches!(outer, Err(SavepointError::Operation(_))));
-            Ok(row.id)
-        })
-        .map_err(error)?;
-    // Database::all opens a fresh connection after the outer COMMIT.
-    let mut query = Entry::select(PageLimit::new(2).unwrap()).map_err(error)?;
-    query
-        .filter(Entry::id().map_err(error)?.eq(&durable))
-        .map_err(error)?;
-    let rows = db.all(query).map_err(error)?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].board, owner);
-    assert_eq!(rows[0].title, Text::parse(b"sp-after", 8).unwrap());
-    // Cleanup is a separate transaction only after durable visibility is proved.
-    assert!(db
-        .delete(Entry::delete(Entry::id().map_err(error)?, &durable).map_err(error)?)
-        .map_err(error)?
-        .is_some());
-    verify(db)?;
-    let caught = db.transaction(|tx| -> Result<(), String> {
-        let _result = tx.savepoint(|tx| -> Result<(), String> {
-            assert!(tx.insert(insert(b"second")).is_err());
-            Ok(())
-        });
-        Ok(())
-    });
-    if db.dialect() == Dialect::Mysql {
-        assert!(caught.is_err());
-    }
     verify(db)
 }

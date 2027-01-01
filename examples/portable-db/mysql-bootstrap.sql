@@ -1,3 +1,4 @@
+CREATE TABLE public.portable_savepoint_rows(id BIGINT PRIMARY KEY,label VARCHAR(20) NOT NULL UNIQUE) ENGINE=InnoDB;
 CREATE TABLE public.portable_nested_boards(id BIGINT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(20) NOT NULL) ENGINE=InnoDB;CREATE TABLE public.portable_nested_entries(id BIGINT AUTO_INCREMENT PRIMARY KEY,board BIGINT NOT NULL,title VARCHAR(8) NOT NULL,UNIQUE(board,title),FOREIGN KEY(board) REFERENCES public.portable_nested_boards(id)) ENGINE=InnoDB;
 -- Static synthetic bootstrap; mysql CLI text protocol supports CREATE TRIGGER.
 CREATE TABLE portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL) ENGINE=InnoDB;

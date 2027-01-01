@@ -162,11 +162,18 @@ class Guard(unittest.TestCase):
                     self.assertTrue(any(c.args[0][2:4]==['systemctl','stop'] for c in cleanup.call_args_list))
                     self.assertEqual((report/'permit').exists(),failure not in ('bad-properties','bad-group'))
     def test_nested_receipt_rejects_missing_stale_and_partial(self):
-        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':h.NESTED_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_ownership_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen'],'scope':'independent generic nested-create consumer'}
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':h.NESTED_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_ownership_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen'],'scope':'independent generic nested-create consumer'}
         h.validate_nested_receipt(good,['head','tree'],{'x':'hash'})
         with self.assertRaises(RuntimeError):h.validate_nested_receipt(None,['head','tree'],{'x':'hash'})
         for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',good['checks'][:-1]),('status','diagnostic'),('scope','combined proof')]:
             value=dict(good);value[key]=bad
             with self.assertRaises(RuntimeError):h.validate_nested_receipt(value,['head','tree'],{'x':'hash'})
+    def test_savepoint_receipt_rejects_missing_stale_and_partial(self):
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':h.NESTED_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_durable_commit_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen'],'scope':'independent savepoint recovery consumer'}
+        h.validate_savepoint_receipt(good,['head','tree'],{'x':'hash'})
+        with self.assertRaises(RuntimeError):h.validate_savepoint_receipt(None,['head','tree'],{'x':'hash'})
+        for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',good['checks'][:-1]),('status','diagnostic'),('scope','combined proof')]:
+            value=dict(good);value[key]=bad
+            with self.assertRaises(RuntimeError):h.validate_savepoint_receipt(value,['head','tree'],{'x':'hash'})
 
 if __name__=='__main__':unittest.main()
