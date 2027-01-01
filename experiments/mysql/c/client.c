@@ -74,3 +74,14 @@ int pm_blob_scalar(void*p,unsigned char*out,unsigned long cap,unsigned long*len,
 int pm_tx_active(void*p){Conn*c=p;if(!c||!c->db)return 2;
  if(mysql_real_query(c->db,"DO 0",4)||mysql_field_count(c->db)!=0)return 2;
  return(c->db->server_status&SERVER_STATUS_IN_TRANS)?1:0;}
+
+/* 0: same active TX acknowledged; 1: inactive before command; 2: ambiguity/error. */
+#include <stdio.h>
+int pm_savepoint(void*p,unsigned int action,unsigned long long mark){
+ Conn*c=p;if(!c||!c->db||action>2||mark==0)return 2;
+ int active=pm_tx_active(p);if(active==0)return 1;if(active!=1)return 2;
+ const char*verb=action==0?"SAVEPOINT":action==1?"ROLLBACK TO SAVEPOINT":"RELEASE SAVEPOINT";
+ char sql[96];int n=snprintf(sql,sizeof(sql),"%s pack_sp_%llu",verb,mark);
+ if(n<0||(size_t)n>=sizeof(sql)||mysql_real_query(c->db,sql,(unsigned long)n)||mysql_field_count(c->db)!=0)return 2;
+ return pm_tx_active(p)==1?0:2;
+}

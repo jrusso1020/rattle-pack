@@ -16,6 +16,7 @@ def validate(root,source,inventory,result,typed_insert=False):
         if phase=='main':main=path.parent
         seen.add(phase)
         expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
+        if phase=='main':expected=sorted(expected+[scenario_policy.SAVEPOINT_PREMISE])
         if value!={'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':expected,'modes':['create','verify'],'status':'passed'}:
             raise ValueError('stale or incomplete receipt: '+phase)
     if seen!=set(PHASES):raise ValueError('incomplete phase inventory')

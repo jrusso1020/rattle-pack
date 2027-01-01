@@ -33,7 +33,9 @@ class Scenarios(unittest.TestCase):
     self.assertEqual(fields['outs'],['generated/main.rs']+(['generated/'+helpers[name]+'.rs'] if helpers[name] else []))
     binary=next(n.value for n in calls if isinstance(n.value.func,ast.Name) and n.value.func.id=='rattle_binary')
     fields={k.arg:ast.literal_eval(k.value) for k in binary.keywords}
-    self.assertEqual(sorted(fields['axioms']),p.PREMISES)
+    self.assertEqual(sorted(fields['axioms']),p.premises_for(name))
+    optin='@rattle_pack//experiments/mysql/native/savepoints:pack_mysql_native'
+    self.assertEqual(optin in fields['deps'],name=='nested_create')
    empty=root/'missing';empty.mkdir();(empty/'MODULE.bazel').write_text('module')
    with self.assertRaises(FileNotFoundError):p.package(empty,root/'rejected','crud')
  def test_configured_graph_excludes_other_helpers(self):

@@ -6,6 +6,6 @@
   "run.py": "11adad9e84162a0d70b6326d8dc421a259f27bc5c11b76247b46b9107f743cd6",
   "proofs/Lib.antt": "24e82b583806c68ea74ac941ecfc520565b0177c4fa8bf7edc2d8073eaa7659f",
   "../native/boundary.rt": "26e843bfd787042b0dd37ac2d29979963ac26ff745a497357d908456bb4e0f34",
-  "../native/shim.c": "027ac302f2654e32d07be464b2498d87fc5dbdf555f95c30711ed7f07185d3d9",
-  "../c/client.c": "506b19cdcb71a09f477b39dd99e50c6c950ea5a9af8645849ef7de30cdfcbae2"
+  "../native/shim.c": "d6a878521aedc0b9c1738657f9d0bf7c97a7cafe61d9582d4dfc8aa066c9c2ad",
+  "../c/client.c": "41fba7ae45a0d034dbd5ac6b4b7afa257ca2cc33aa2803c172e90251ad19a0cf"
 }

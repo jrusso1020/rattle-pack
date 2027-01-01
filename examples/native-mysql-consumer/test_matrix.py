@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as directory:
     for phase in PHASES:
         folder=root/phase;folder.mkdir()
         value={'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']),'modes':['create','verify'],'status':'passed'}
+        if phase=='main':value['premises']=sorted(value['premises']+[scenario_policy.SAVEPOINT_PREMISE])
         (folder/'receipt.json').write_text(json.dumps(value))
     for name in scenario_policy.SCENARIOS:
         folder=root/'main/scenarios'/name;folder.mkdir(parents=True)

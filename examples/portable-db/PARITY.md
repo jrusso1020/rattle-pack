@@ -13,7 +13,7 @@ or SQL semantics. Cargo engine checks and native theorem acceptance are distinct
 | 4: associations/joins | Typed joins/preloads | Some reads; per-parent limits differ | Explicitly unsupported | Same scoped parent/child cardinality and missing rows |
 | 5: nested writes | Generic NestedDraft | Create and narrow owned update accepted locally | Narrow id+owner update implemented; fresh engine/proof pending | Atomic parent/child failure and ownership |
 | 6: bulk/upsert | Bulk/ReturningSession | No equivalent promoted capability | No equivalent promoted capability | Actual affected counts, conflicts and returned rows |
-| 7: migrations/savepoints | Versioned runner/transactions | MigrationSession/SavepointSession, atomic failure tests | Bootstrap only; neither trait exposed | MySQL partial-DDL/ledger recovery must be explicit, not simulated rollback |
+| 7: migrations/savepoints | Versioned runner/transactions | MigrationSession/SavepointSession, atomic failure tests | Bootstrap only by default; opt-in SavepointSession provisional | MySQL partial-DDL/ledger recovery must be explicit, not simulated rollback |
 | 8: streaming/pools/errors/tx | PG-specific APIs | Private connections/coarse errors | Private handles/coarse errors | Distinct cancellation/isolation/lifecycle and classification guarantees |
 
 NULL ordering and locale/collation-sensitive comparison are deferred. ILIKE,
@@ -503,7 +503,7 @@ moved-owner failures roll back parent and earlier children. Missing/moved snapsh
 produce ChildMismatch, not optimistic-version conflicts. The test's independent
 id-only peer mutation does not permit nested reparenting. Stable trigger-free
 schemas are required; concurrent DDL is outside this slice. Unlink,
-additional/composite owner scopes, version plus owner, bulk, savepoints and
+additional/composite owner scopes, version plus owner, bulk, default MySQL savepoints and
 named-target MySQL upserts remain separate gaps.
 
 | Nested operation | Current evidence/status |
@@ -533,3 +533,40 @@ BulkSession/ReturningSession remain separate gaps: their genuine bounded multi-r
 statements, returned rows and conflict semantics cannot be replaced by per-row
 loops. MySQL lacks multi-row RETURNING and batch statements currently lack the
 necessary neutral structural plan. This slice does not enable bulk or emulate it.
+
+### MySQL savepoint sessions (provisional)
+
+The existing SavepointSession API now has a bounded MySQL implementation on the
+same owned connection. Accepted writes target transactional InnoDB tables under a
+stable schema; nontransactional tables and DDL implicit commits are outside scope.
+Marks are generated numeric names; user SQL is not accepted.
+Duplicate failure is recoverable only after actual ROLLBACK TO and RELEASE both
+acknowledge the original mark on the same non-reconnecting active connection.
+Inactive, lost, ambiguous or failed cleanup poisons the outer transaction. A caught
+write error followed by callback success cannot restore a committable MySQL session.
+Panic/incomplete nested cleanup has sticky taint; outer callbacks cannot clear it.
+Callback replacement and consuming commit/rollback during a scope are rejected.
+
+This adds one explicit bounded native savepoint-control assumption; the old nine
+contracts retain their meanings. The savepoint feature is opt-in. Cargo selects `features=["savepoints"]`;
+native consumers replace the ordinary dependency with
+`//experiments/mysql/native/savepoints:pack_mysql_native`. The public Mysql type
+and SavepointSession API keep the same names. Do not link both native variants in
+one consumer. The default build cfg-excludes the foreign module and capability and retains the
+post-P22 boolean poison state. Rc ownership and scope state exist only in the opt-in build.
+Independent object audits verified eight default ordinary roots retain their old
+nine C imports, the default mixed typed consumer retains its old twelve C symbols,
+and the opt-in nested root adds only mn_savepoint. Raw imports are not qualified
+conditional verdicts: actual ten/old-nine/old-twenty-one verdict audits and Bazel
+analysis remain required. C status tests and
+native body compilation are not proof of engine semantics. Fresh MySQL recovery,
+connection-loss/automatic-end behavior, conditional verdict and unchanged aggregate
+budget fit remain required hosted acceptance. MySQL migrations remain unsupported:
+DDL implicit commits cannot satisfy MigrationSession atomic installation.
+
+The earlier unsliced-premise propagation blocker was resolved by feature
+isolation, not by broadening ordinary allowlists. The durable recovery fixture
+commits a later write, verifies it through a fresh adapter connection and only then
+removes it in a separate cleanup transaction. Duplicate, nested outer rollback and
+caught-error negatives remain. New MySQL runtime and complete conditional verdict
+acceptance remain pending; no migration capability is enabled.

@@ -58,7 +58,7 @@ def main():
                 '[package]\nname="portable-db"\nversion="0.0.0"\nedition="2021"\n[dependencies]\n'
                 f'pack_db={{path="{ROOT / "crates/db"}"}}\n'
                 f'pack_sqlite={{path="{ROOT / "experiments/sqlite"}"}}\n'
-                f'pack_mysql_client={{path="{ROOT / "experiments/mysql"}"}}\n')
+                f'pack_mysql_client={{path="{ROOT / "experiments/mysql"}",features=["savepoints"]}}\n')
             run("cargo", "clippy", "--offline", "--manifest-path", str(work / "Cargo.toml"), "--", "-D", "warnings")
             run("cargo", "build", "--offline", "--manifest-path", str(work / "Cargo.toml"))
             binary = str(work / "target/debug/portable-db")

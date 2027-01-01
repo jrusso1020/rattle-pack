@@ -17,6 +17,8 @@ unsafe extern "C" {
     fn pm_open(port: c_uint) -> *mut c_void;
     fn pm_close(p: *mut c_void);
     fn pm_tx_active(p: *mut c_void) -> c_int;
+    #[cfg(feature = "savepoints")]
+    fn pm_savepoint(p: *mut c_void, op: c_uint, mark: u64) -> c_int;
     fn pm_prepare(p: *mut c_void, s: *const u8, n: c_ulong) -> *mut c_void;
     fn pm_finalize(p: *mut c_void);
     fn pm_params(p: *mut c_void) -> c_uint;
@@ -162,6 +164,14 @@ impl Connection {
             Ok(())
         } else {
             Err(Error::Execute)
+        }
+    }
+    #[cfg(feature = "savepoints")]
+    fn savepoint_control(&mut self, op: u32, mark: u64) -> Result<(), Error> {
+        if unsafe { pm_savepoint(self.raw.as_ptr(), op, mark) } == 0 {
+            Ok(())
+        } else {
+            Err(Error::Unusable)
         }
     }
     fn tx_active(&mut self) -> Result<bool, Error> {

@@ -1,11 +1,14 @@
 """Exact independently proved main scenarios; never a combined-program verdict."""
 import json,shutil
 SCENARIOS=('crud','pages','history','association','join','nested_create')
-COVERAGE={'nested_create':'generic-nested-create/generated-parent-two-children/duplicate-second-rollback/protected-owner/invalid-cast/owned-existing-update/new-child/no-op/missing-child/moved-owner/late-duplicate-rollback/scoped-delete/owned-missing-wrong-owner/delete-late-failure-rollback/reopen','join':'inner/left/bound-on-before-where/order/nullable-child/unmatched/reopen','association':'ranked-mysql-top-one-window/ties/scope/empty/reopen/two-level-unranked/frontier-grouping/scope/null/order/empty/reopen/unranked-preload/parent-groups/scope/null/order/empty/batch/group-order/empty/duplicate/bound/no-io/single-parent/zero/multiple/nullable-owner/nullable-value/bound-scope/deterministic-order/reopen','crud':'CRUD/no-op/transaction-rollback/raw-COMMIT-rejection/duplicate-poison/reopen','pages':'bound-filter/deterministic-keyset-pages/reopen','history':'version-edit/history/stale/missing/MAX/append-failure/rollback/races/reopen'}
+COVERAGE={'nested_create':'generic-nested-create/generated-parent-two-children/duplicate-second-rollback/protected-owner/invalid-cast/owned-existing-update/new-child/no-op/missing-child/moved-owner/late-duplicate-rollback/scoped-delete/owned-missing-wrong-owner/delete-late-failure-rollback/savepoint-duplicate-recovery/nested-rollback/caught-error-poison/reopen','join':'inner/left/bound-on-before-where/order/nullable-child/unmatched/reopen','association':'ranked-mysql-top-one-window/ties/scope/empty/reopen/two-level-unranked/frontier-grouping/scope/null/order/empty/reopen/unranked-preload/parent-groups/scope/null/order/empty/batch/group-order/empty/duplicate/bound/no-io/single-parent/zero/multiple/nullable-owner/nullable-value/bound-scope/deterministic-order/reopen','crud':'CRUD/no-op/transaction-rollback/raw-COMMIT-rejection/duplicate-poison/reopen','pages':'bound-filter/deterministic-keyset-pages/reopen','history':'version-edit/history/stale/missing/MAX/append-failure/rollback/races/reopen'}
 PREMISES=sorted('pack_mysql_native::boundary::'+n for n in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
+SAVEPOINT_PREMISE='pack_mysql_native::adapter::savepoint_boundary::mn_savepoint'
+def premises_for(name):
+ return sorted(PREMISES+[SAVEPOINT_PREMISE]) if name=="nested_create" else PREMISES
 def receipt(name,source,inventory):
  if name not in SCENARIOS:raise ValueError('unexpected scenario')
- return {'scenario':name,'source':source,'inventory':inventory,'coverage':COVERAGE[name],'premises':PREMISES,'modes':['create','verify'],'checks':['analysis','authenticated_model_cache','conditional_build','actual_nine_premises'],'status':'passed'}
+ return {'scenario':name,'source':source,'inventory':inventory,'coverage':COVERAGE[name],'premises':premises_for(name),'modes':['create','verify'],'checks':['analysis','authenticated_model_cache','conditional_build','actual_expected_premises']+(['savepoint_engine_active_duplicate_autoend_kill_no_reconnect'] if name=='nested_create' else []),'status':'passed'}
 def validate_all(root,source,inventory):
  paths=list(root.rglob('receipt.json'))
  expected={root/name/'receipt.json' for name in SCENARIOS}

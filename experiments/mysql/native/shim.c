@@ -65,3 +65,14 @@ uint32_t mn_tx_active(uint64_t id){pthread_mutex_lock(&lock);int i=find(id);uint
  slots[i].metadata_ready=0;slots[i].insert_sql=0;
  int state=pm_tx_active(slots[i].connection);if(state==0||state==1)r=(uint32_t)state;}
  pthread_mutex_unlock(&lock);return r;}
+
+extern int pm_savepoint(void*,unsigned int,unsigned long long);
+uint32_t mn_savepoint(uint64_t id,uint32_t action,uint64_t mark){
+ pthread_mutex_lock(&lock);int i=find(id);uint32_t result=2;
+ if(i>=0&&action<=2&&mark>0){
+ if(slots[i].statement){pm_finalize(slots[i].statement);slots[i].statement=NULL;}
+ slots[i].metadata_ready=0;slots[i].insert_sql=0;
+ int status=pm_savepoint(slots[i].connection,action,(unsigned long long)mark);
+ if(status>=0&&status<=2)result=(uint32_t)status;
+ }pthread_mutex_unlock(&lock);return result;
+}

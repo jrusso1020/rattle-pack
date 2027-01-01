@@ -16,6 +16,7 @@ fn run() -> Option<()> {
     let db = Sqlite::open(&input).ok()?;
     if mode == "create" {
         nested_create::check(&db).ok()?;
+        nested_create::savepoints(&db).ok()?;
     } else {
         nested_create::verify(&db).ok()?;
     }

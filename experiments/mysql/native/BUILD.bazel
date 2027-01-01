@@ -2,6 +2,7 @@ load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(
     name = "registry",
+    visibility = ["//experiments/mysql/native/savepoints:__pkg__"],
     srcs = ["shim.c"],
     copts = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread"],
     linkopts = ["-pthread"],
@@ -12,7 +13,7 @@ cc_library(
 rattle_binary(
     name = "boundary_consumer",
     root = "main.rs",
-    srcs = ["main.rs", "boundary.rt", "driver.rs", "adapter.rs", "plan.rs", "error.rs"],
+    srcs = ["main.rs", "boundary.rt", "driver.rs", "adapter.rs", "plan.rs", "error.rs", "adapter/savepoint_boundary.rt"],
     cc_deps = [":registry"],
     axioms = ["boundary_consumer::boundary::" + name for name in [
         "mn_open", "mn_close", "mn_prepare", "mn_bind", "mn_execute", "mn_scalar", "mn_control", "mn_rows", "mn_insert_metadata",
@@ -26,14 +27,16 @@ rattle_binary(
 # Generated siblings preserve audited implementation bytes; no .rt #[path] alias.
 genrule(
     name = "library_sources",
-    srcs = ["lib.rs", "adapter.rs", "boundary.rt", "driver.rs", "error.rs", "//experiments/mysql:src/plan.rs"],
-    outs = ["generated/lib.rs", "generated/adapter.rs", "generated/boundary.rt", "generated/driver.rs", "generated/error.rs", "generated/plan.rs"],
+    visibility = ["//experiments/mysql/native/savepoints:__pkg__"],
+    srcs = ["lib.rs", "adapter.rs", "boundary.rt", "driver.rs", "error.rs", "adapter/savepoint_boundary.rt", "//experiments/mysql:src/plan.rs"],
+    outs = ["generated/lib.rs", "generated/adapter.rs", "generated/boundary.rt", "generated/driver.rs", "generated/error.rs", "generated/plan.rs", "generated/adapter/savepoint_boundary.rt"],
     cmd = "cp $(location lib.rs) $(location generated/lib.rs); " +
           "cp $(location adapter.rs) $(location generated/adapter.rs); " +
           "cp $(location boundary.rt) $(location generated/boundary.rt); " +
           "cp $(location driver.rs) $(location generated/driver.rs); " +
           "cp $(location error.rs) $(location generated/error.rs); " +
-          "cp $(location //experiments/mysql:src/plan.rs) $(location generated/plan.rs)",
+          "cp $(location //experiments/mysql:src/plan.rs) $(location generated/plan.rs); " +
+          "cp $(location adapter/savepoint_boundary.rt) $(location generated/adapter/savepoint_boundary.rt)",
 )
 rattle_library(
     name = "pack_mysql_native",

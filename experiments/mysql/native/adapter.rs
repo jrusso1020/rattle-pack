@@ -1,13 +1,29 @@
 use crate::{Connection, Error};
 use pack_db::WriteKind;
-use pack_db::{Database, Dialect, RawRows, Session, WriteSession, WriteStatement};
+use pack_db::{
+    Database, Dialect, RawRows, SavepointError, SavepointSession, Session, WriteSession,
+    WriteStatement,
+};
+#[cfg(feature = "savepoints")]
+use std::{cell::Cell, rc::Rc};
+#[cfg(feature = "savepoints")]
+mod savepoint_boundary;
 pub struct Mysql {
     port: u16,
 }
 pub struct MysqlSession {
     connection: Connection,
     finished: bool,
+    #[cfg(not(feature = "savepoints"))]
     poisoned: bool,
+    #[cfg(feature = "savepoints")]
+    poisoned: Rc<Cell<bool>>,
+    #[cfg(feature = "savepoints")]
+    scopes: Rc<Cell<usize>>,
+    #[cfg(feature = "savepoints")]
+    marks: u64,
+    #[cfg(feature = "savepoints")]
+    tainted: Rc<Cell<bool>>,
 }
 impl Mysql {
     pub fn open(port: u16) -> Result<Self, Error> {
@@ -33,13 +49,31 @@ impl Database for Mysql {
         Ok(MysqlSession {
             connection,
             finished: false,
+            #[cfg(not(feature = "savepoints"))]
             poisoned: false,
+            #[cfg(feature = "savepoints")]
+            poisoned: Rc::new(Cell::new(false)),
+            #[cfg(feature = "savepoints")]
+            scopes: Rc::new(Cell::new(0)),
+            #[cfg(feature = "savepoints")]
+            marks: 0,
+            #[cfg(feature = "savepoints")]
+            tainted: Rc::new(Cell::new(false)),
         })
     }
 }
 impl MysqlSession {
+    #[cfg(not(feature = "savepoints"))]
     fn check(&self) -> Result<(), Error> {
         if self.poisoned {
+            Err(Error::Unusable)
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(feature = "savepoints")]
+    fn check(&self) -> Result<(), Error> {
+        if self.poisoned.get() {
             Err(Error::Unusable)
         } else {
             Ok(())
@@ -49,7 +83,10 @@ impl MysqlSession {
         self.check()?;
         let result = op(&mut self.connection);
         if result.is_err() {
-            self.poisoned = true;
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
         }
         result
     }
@@ -57,59 +94,133 @@ impl MysqlSession {
 // Only predicate grouping after WHERE/AND/OR or another opening group.
 // Identifiers cannot introduce a call; all values remain bound parameters.
 // Only a nonempty list of bound placeholders, capped by the driver parameter limit.
-fn bound_in_list(rest:&str)->bool{
- let mut count=0usize;let mut need=true;
- for b in rest.bytes(){match b{
-  b' '|b'\t'|b'\r'|b'\n'=>{},
-  b'?' if need=>{count+=1;if count>16{return false;}need=false;},
-  b',' if !need=>need=true,
-  b')'=>return !need&&count>0,
-  _=>return false,
- }}false
+fn bound_in_list(rest: &str) -> bool {
+    let mut count = 0usize;
+    let mut need = true;
+    for b in rest.bytes() {
+        match b {
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            b'?' if need => {
+                count += 1;
+                if count > 16 {
+                    return false;
+                }
+                need = false;
+            }
+            b',' if !need => need = true,
+            b')' => return !need && count > 0,
+            _ => return false,
+        }
+    }
+    false
 }
 fn predicate_groups(sql: &str) -> bool {
     // Conservative vocabulary rejection, not a general SQL security parser.
-    if sql.contains('@') || sql.contains(":=") { return false; }
-    if sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| matches!(word.to_ascii_uppercase().as_str(),
-        "TABLE"|"VALUES"|"UNION"|"FOR"|"CURRENT_DATE"|"CURRENT_TIME"|"CURRENT_TIMESTAMP"|"CURRENT_USER"|"CURRENT_ROLE"|"CURRENT_SCHEMA"|"LOCALTIME"|"LOCALTIMESTAMP"|"UTC_DATE"|"UTC_TIME"|"UTC_TIMESTAMP"|"SYSDATE")) { return false; }
+    if sql.contains('@') || sql.contains(":=") {
+        return false;
+    }
+    if sql
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| {
+            matches!(
+                word.to_ascii_uppercase().as_str(),
+                "TABLE"
+                    | "VALUES"
+                    | "UNION"
+                    | "FOR"
+                    | "CURRENT_DATE"
+                    | "CURRENT_TIME"
+                    | "CURRENT_TIMESTAMP"
+                    | "CURRENT_USER"
+                    | "CURRENT_ROLE"
+                    | "CURRENT_SCHEMA"
+                    | "LOCALTIME"
+                    | "LOCALTIMESTAMP"
+                    | "UTC_DATE"
+                    | "UTC_TIME"
+                    | "UTC_TIMESTAMP"
+                    | "SYSDATE"
+            )
+        })
+    {
+        return false;
+    }
 
     // One SELECT only: grouping must not admit scalar/subquery SELECTs.
-    if sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|word| word.eq_ignore_ascii_case("SELECT")).count() != 1 { return false; }
-    let bytes=sql.as_bytes();let mut depth=0usize;
-    for (i,byte) in bytes.iter().enumerate() {
-        if *byte==b'(' {
-            let prefix=sql[..i].trim_end();
-            let word=prefix.rsplit(|c:char| !c.is_ascii_alphanumeric() && c!='_').next().unwrap_or("");
-            if !(prefix.ends_with('(') || matches!(word.to_ascii_uppercase().as_str(),"WHERE"|"AND"|"OR") || (word.eq_ignore_ascii_case("IN") && bound_in_list(&sql[i+1..]))) {return false;}
-            depth+=1;if depth>16{return false;}
-        } else if *byte==b')' {
-            if depth==0 || sql[..i].trim_end().ends_with('(') {return false;}
-            depth-=1;
+    if sql
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| word.eq_ignore_ascii_case("SELECT"))
+        .count()
+        != 1
+    {
+        return false;
+    }
+    let bytes = sql.as_bytes();
+    let mut depth = 0usize;
+    for (i, byte) in bytes.iter().enumerate() {
+        if *byte == b'(' {
+            let prefix = sql[..i].trim_end();
+            let word = prefix
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("");
+            if !(prefix.ends_with('(')
+                || matches!(word.to_ascii_uppercase().as_str(), "WHERE" | "AND" | "OR")
+                || (word.eq_ignore_ascii_case("IN") && bound_in_list(&sql[i + 1..])))
+            {
+                return false;
+            }
+            depth += 1;
+            if depth > 16 {
+                return false;
+            }
+        } else if *byte == b')' {
+            if depth == 0 || sql[..i].trim_end().ends_with('(') {
+                return false;
+            }
+            depth -= 1;
         }
     }
-    depth==0
+    depth == 0
 }
 fn after_probe_identifier(input: &str) -> Option<&str> {
     let value = input.strip_prefix('`')?;
     let end = value.find('`')?;
     let name = value[..end].as_bytes();
-    if name.is_empty() || !(name[0].is_ascii_alphabetic() || name[0] == b'_') || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') { return None; }
-    Some(&value[end+1..])
+    if name.is_empty()
+        || !(name[0].is_ascii_alphabetic() || name[0] == b'_')
+        || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return None;
+    }
+    Some(&value[end + 1..])
 }
 fn current_probe(sql: &str) -> Option<&str> {
-    let body = sql.strip_prefix("SELECT 1 FROM ")?.strip_suffix(" LIMIT 1 FOR UPDATE")?;
+    let body = sql
+        .strip_prefix("SELECT 1 FROM ")?
+        .strip_suffix(" LIMIT 1 FOR UPDATE")?;
     let next = after_probe_identifier(body)?.strip_prefix('.')?;
     let scope = after_probe_identifier(next)?;
     if !scope.is_empty() {
         let mut rest = scope.strip_prefix(" WHERE ")?;
         while !rest.is_empty() {
             rest = rest.trim_start();
-            if rest.is_empty() { break; }
-            if rest.starts_with('`') { rest = after_probe_identifier(rest)?; continue; }
+            if rest.is_empty() {
+                break;
+            }
+            if rest.starts_with('`') {
+                rest = after_probe_identifier(rest)?;
+                continue;
+            }
             let byte = rest.as_bytes()[0];
-            if matches!(byte, b'?'|b'='|b'>'|b'<'|b'('|b')') { rest = &rest[1..]; continue; }
+            if matches!(byte, b'?' | b'=' | b'>' | b'<' | b'(' | b')') {
+                rest = &rest[1..];
+                continue;
+            }
             let end = rest.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
-            if end == 0 || !matches!(&rest[..end], "AND"|"OR"|"FALSE") { return None; }
+            if end == 0 || !matches!(&rest[..end], "AND" | "OR" | "FALSE") {
+                return None;
+            }
             rest = &rest[end..];
         }
     }
@@ -174,7 +285,10 @@ impl Session for MysqlSession {
     fn select(&mut self, sql: &str, params: &[&[u8]], max: usize) -> Result<RawRows, Error> {
         // Reject other dialects/unsupported generated paths; never translate SQL text.
         if !allowed_select(sql) {
-            self.poisoned = true;
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
             return Err(Error::Unsupported);
         }
         self.run(|c| {
@@ -186,12 +300,28 @@ impl Session for MysqlSession {
         })
     }
     fn commit(mut self) -> Result<(), Error> {
+        #[cfg(feature = "savepoints")]
+        if self.scopes.get() != 0 {
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
+            return Err(Error::Unusable);
+        }
         self.check()?;
         self.connection.control(1)?;
         self.finished = true;
         Ok(())
     }
     fn rollback(mut self) -> Result<(), Error> {
+        #[cfg(feature = "savepoints")]
+        if self.scopes.get() != 0 {
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
+            return Err(Error::Unusable);
+        }
         self.connection.control(2)?;
         self.finished = true;
         Ok(())
@@ -206,16 +336,37 @@ impl Drop for MysqlSession {
 }
 impl WriteSession for MysqlSession {
     fn execute_write(&mut self, statement: &WriteStatement) -> Result<RawRows, Error> {
-        if !statement.supports_dialect(pack_db::Dialect::Mysql) { self.poisoned = true; return Err(Error::Unsupported); }
+        if !statement.supports_dialect(pack_db::Dialect::Mysql) {
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
+            return Err(Error::Unsupported);
+        }
         self.check()?;
-        let generated_id=statement.descriptor().is_some_and(|d| d.kind==WriteKind::Insert && d.generated_id && !d.assignments.iter().any(|(name,_)| *name=="id"));
+        let generated_id = statement.descriptor().is_some_and(|d| {
+            d.kind == WriteKind::Insert
+                && d.generated_id
+                && !d.assignments.iter().any(|(name, _)| *name == "id")
+        });
         let Some(plan) = statement.descriptor().and_then(crate::plan::render) else {
-            self.poisoned = true;
+            #[cfg(not(feature = "savepoints"))]
+            { self.poisoned = true; }
+            #[cfg(feature = "savepoints")]
+            self.poisoned.set(true);
             return Err(Error::Unsupported);
         };
         self.run(|c| {
             let before = if plan.kind != WriteKind::Insert {
-                c.rows(&plan.matched_read, &plan.predicates.iter().map(|v|v.as_deref()).collect::<Vec<_>>(), 2)?
+                c.rows(
+                    &plan.matched_read,
+                    &plan
+                        .predicates
+                        .iter()
+                        .map(|v| v.as_deref())
+                        .collect::<Vec<_>>(),
+                    2,
+                )?
             } else {
                 Vec::new()
             };
@@ -226,9 +377,14 @@ impl WriteSession for MysqlSession {
                 return Ok(Vec::new());
             }
             let bindings = plan.mutation_bindings(&before)?;
-            let parameters=bindings.iter().map(|v|v.as_deref()).collect::<Vec<_>>();
-            let actual_key=if generated_id{c.execute_generated(&plan.sql,&parameters)?}else{c.execute(&plan.sql,&parameters)?;plan.key.clone()};
-            let key=[Some(actual_key.as_slice())];
+            let parameters = bindings.iter().map(|v| v.as_deref()).collect::<Vec<_>>();
+            let actual_key = if generated_id {
+                c.execute_generated(&plan.sql, &parameters)?
+            } else {
+                c.execute(&plan.sql, &parameters)?;
+                plan.key.clone()
+            };
+            let key = [Some(actual_key.as_slice())];
             if plan.kind == WriteKind::Delete {
                 return Ok(before);
             }
@@ -238,5 +394,115 @@ impl WriteSession for MysqlSession {
             }
             Ok(rows)
         })
+    }
+}
+
+#[cfg(feature = "savepoints")]
+impl Connection {
+    fn savepoint_control(&mut self, action: u32, mark: u64) -> Result<(), Error> {
+        if savepoint_boundary::mn_savepoint(self.id, action, mark) == 0 {
+            Ok(())
+        } else {
+            Err(Error::Unusable)
+        }
+    }
+}
+#[cfg(feature = "savepoints")]
+struct SavepointScope<'a> {
+    session: &'a mut MysqlSession,
+    poison: Rc<Cell<bool>>,
+    scopes: Rc<Cell<usize>>,
+    finished: bool,
+    tainted: Rc<Cell<bool>>,
+}
+#[cfg(feature = "savepoints")]
+impl Drop for SavepointScope<'_> {
+    fn drop(&mut self) {
+        self.scopes.set(self.scopes.get().saturating_sub(1));
+        if !self.finished {
+            self.tainted.set(true);
+            self.poison.set(true);
+            self.session.poisoned.set(true);
+        }
+    }
+}
+#[cfg(feature = "savepoints")]
+impl SavepointSession for MysqlSession {
+    fn savepoint<T, E, F>(&mut self, op: F) -> Result<T, SavepointError<E, Error>>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>,
+    {
+        self.check().map_err(SavepointError::Begin)?;
+        let depth = self
+            .scopes
+            .get()
+            .checked_add(1)
+            .ok_or(SavepointError::Begin(Error::Unusable))?;
+        let mark = self
+            .marks
+            .checked_add(1)
+            .ok_or(SavepointError::Begin(Error::Unusable))?;
+        self.marks = mark;
+        self.scopes.set(depth);
+        let poison = Rc::clone(&self.poisoned);
+        let scopes = Rc::clone(&self.scopes);
+        let tainted = Rc::clone(&self.tainted);
+        let mut scope = SavepointScope {
+            session: self,
+            poison,
+            scopes,
+            finished: false,
+            tainted,
+        };
+        scope
+            .session
+            .connection
+            .savepoint_control(0, mark)
+            .map_err(SavepointError::Begin)?;
+        let operation = op(scope.session);
+        if !Rc::ptr_eq(&scope.poison, &scope.session.poisoned) || scope.tainted.get() {
+            return Err(SavepointError::Release {
+                operation: operation.err(),
+                release: Box::new(Error::Unusable),
+            });
+        }
+        match operation {
+            Ok(value) => {
+                if scope.session.poisoned.get() {
+                    return Err(SavepointError::Release {
+                        operation: None,
+                        release: Box::new(Error::Unusable),
+                    });
+                }
+                scope
+                    .session
+                    .connection
+                    .savepoint_control(2, mark)
+                    .map_err(|release| SavepointError::Release {
+                        operation: None,
+                        release: Box::new(release),
+                    })?;
+                scope.finished = true;
+                Ok(value)
+            }
+            Err(operation) => {
+                if let Err(rollback) = scope.session.connection.savepoint_control(1, mark) {
+                    return Err(SavepointError::Rollback {
+                        operation,
+                        rollback: Box::new(rollback),
+                    });
+                }
+                // The successful rollback acknowledges the original mark on this connection.
+                if let Err(release) = scope.session.connection.savepoint_control(2, mark) {
+                    return Err(SavepointError::Release {
+                        operation: Some(operation),
+                        release: Box::new(release),
+                    });
+                }
+                scope.session.poisoned.set(false);
+                scope.finished = true;
+                Err(SavepointError::Operation(operation))
+            }
+        }
     }
 }

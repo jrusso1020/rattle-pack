@@ -64,7 +64,14 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
      binary=client/'bazel-bin/consumer';text=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
      actual=sorted(s.split()[1].rstrip(',') for s in text.splitlines() if s.startswith('axiom '))
      expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
+     if scenario is not None:expected=scenario_policy.premises_for(scenario)
      assert actual==expected,(actual,expected)
+     if scenario=='nested_create':
+      include=pathlib.Path('/usr/include/mariadb');lib=pathlib.Path('/usr/lib/x86_64-linux-gnu')
+      if not (include/'mysql.h').is_file() or not (lib/'libmariadb.so.3').is_file():raise RuntimeError('existing Connector/C layout required for savepoint probe')
+      probe=report/'savepoint-engine'
+      subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(vendor/'experiments/mysql/c/test_savepoint_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
+      subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
      for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
      if scenario is not None:
       unchanged();source=reviewed_source
@@ -89,6 +96,6 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
      typed.after_phase(phase,repo,report,root,vendor,flags,watch,log)
    from phase_policy import coverage_for
    unchanged();scenario_policy.validate_all(report/'scenarios',source,inventory)
-   (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':scenario_policy.PREMISES,'modes':['create','verify'],'status':'passed'},sort_keys=True))
+   (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':sorted(scenario_policy.PREMISES+[scenario_policy.SAVEPOINT_PREMISE]),'modes':['create','verify'],'status':'passed'},sort_keys=True))
    (report/'acceptance.txt').write_text('PASS six independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
  (report.parent/'acceptance.txt').write_text('PASS selected phase independent conditional consumers/create/reopen; no combined proof claim\n')
