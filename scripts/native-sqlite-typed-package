@@ -91,7 +91,16 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
   spawn=report/'cache-preflight.json'
   watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),prime],client,log,pathlib.Path(rattle)/'build/rattle',report,180)
   watch.require_hits(spawn.read_text(),expected_cache)
-  watch.monitored([bazel,'build',*flags,'//:consumer'],client,log,pathlib.Path(rattle)/'build/rattle',report,3900)
+  (report/'expected-cache-actions.json').write_text(json.dumps(expected_cache,sort_keys=True,indent=2))
+  try:
+   watch.monitored([bazel,'build',*flags,'//:consumer'],client,log,pathlib.Path(rattle)/'build/rattle',report,3900)
+  finally:
+   artifacts=client/'bazel-bin'
+   for artifact in artifacts.rglob('*') if artifacts.exists() else []:
+    if artifact.is_file() and (artifact.name.endswith('.verdict') or artifact.name.endswith('.verdict.axioms')):
+     destination=report/'artifacts'/artifact.relative_to(artifacts)
+     destination.parent.mkdir(parents=True,exist_ok=True)
+     shutil.copy2(artifact,destination)
   binary=client/'bazel-bin/consumer'
   nested_axioms=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
   nested_actual=sorted(line.split()[1].rstrip(',') for line in nested_axioms.splitlines() if line.startswith('axiom '))
@@ -108,6 +117,11 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    assert len(parents)==1 and parents[0][0]>0 and parents[0][1]=='board',parents
    assert len(children)==2 and children[0][0]!=children[1][0] and all(row[0]>0 and row[1]==parents[0][0] for row in children),children
    assert [row[2] for row in children]==['first','second'],children
+   (report/'physical-rows.json').write_text(json.dumps({'parents':parents,'children':children},sort_keys=True,indent=2))
+  current_source=subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
+  current_names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+  current_inventory={name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in current_names if name}
+  if current_source!=source or current_inventory!=inventory:raise RuntimeError('source changed during nested-create acceptance')
   (report/'receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':nested_actual,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_ownership_rollback_reopen'],'scope':'independent generic nested-create consumer'},sort_keys=True))
  client,report,actual=typed_client,typed_report,typed_actual
  (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen']},indent=2))
