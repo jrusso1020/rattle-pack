@@ -459,3 +459,25 @@ reject before child I/O, after the legitimate parent SELECT; no whole-plan zero-
 or cross-query snapshot claim is made. Database and Session keep existing
 transaction semantics. Shared proof-input changes require the exact normal gates;
 hosted PG/MySQL runtime, conditional proof success and aggregate fit remain pending.
+
+### MySQL ranked per-parent top-N
+
+MySQL now uses the same public `preload_per_parent` API for a single declared
+partition key and the existing portable scalar predicate subset. A separate
+structural renderer emits fixed derived ROW_NUMBER/PARTITION BY SQL, matching
+inner/outer projections, validated backtick identifiers and bound values, with
+`CAST(? AS UNSIGNED)` for the positive bounded PageLimit. PostgreSQL/SQLite
+ranked rendering is retained unchanged.
+
+Native admission uses a separate bounded generated-window grammar; ordinary
+SELECT function/subquery restrictions remain unchanged. Projection, partition,
+order and alias consistency and parameter caps are required. Unsupported shapes
+reject before child I/O; no arbitrary SQL rewrite, global LIMIT approximation,
+new foreign premise or resource allowance is added. The existing two populated
+parents/ties/unique-ID/scope/NULL/empty/reopen fixture now expects real top-one
+results on MySQL too. The sum of scope/parent bindings plus rank is at most16,
+and parent count times N remains at most64. Database multi-query reads do not
+promise one snapshot; caller Session semantics are unchanged. Fresh MySQL runtime
+and conditional proof/budget fit remain exact hosted acceptance requirements.
+Earlier sections describe the prior unsupported state; this slice supersedes
+that MySQL-ranked limitation only for the admitted bounded shape.

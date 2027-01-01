@@ -25,6 +25,7 @@ enum ParentFilter {
     PostgresArray,
     Ranked,
     SqliteRanked,
+    MysqlRanked,
     Singular,
 }
 
@@ -201,11 +202,9 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let filter = match (query.dialect(), per_parent) {
             (Dialect::Postgres, true) => ParentFilter::Ranked,
             (Dialect::Sqlite, true) => ParentFilter::SqliteRanked,
+            (Dialect::Mysql, true) => ParentFilter::MysqlRanked,
             (Dialect::Postgres, false) => ParentFilter::PostgresArray,
             (Dialect::Sqlite, false) | (Dialect::Mysql, false) => ParentFilter::In,
-            (Dialect::Mysql, true) => {
-                return Err(PreloadError::Build(BuildError::UnsupportedDialect))
-            }
         };
         self.preload_keys(parents.iter().map(self.parent_key), query, filter, execute)
     }
@@ -226,7 +225,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         let max = match filter {
             ParentFilter::In => MAX_FILTER_BINDINGS,
             ParentFilter::PostgresArray | ParentFilter::Singular => MAX_CHILDREN,
-            ParentFilter::Ranked | ParentFilter::SqliteRanked => {
+            ParentFilter::Ranked | ParentFilter::SqliteRanked | ParentFilter::MysqlRanked => {
                 MAX_CHILDREN / usize::from(query.max_rows())
             }
         };
@@ -248,7 +247,7 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
             });
         }
         match filter {
-            ParentFilter::In | ParentFilter::SqliteRanked => {
+            ParentFilter::In | ParentFilter::SqliteRanked | ParentFilter::MysqlRanked => {
                 query.where_in(&self.foreign_column, &ids)
             }
             ParentFilter::PostgresArray | ParentFilter::Ranked | ParentFilter::Singular => {
@@ -257,7 +256,10 @@ impl<P: Model, C: Model, K: ForeignKey> HasMany<P, C, K> {
         }
         .map_err(PreloadError::Build)?;
         let limit = query.max_rows();
-        let ranked = matches!(filter, ParentFilter::Ranked | ParentFilter::SqliteRanked);
+        let ranked = matches!(
+            filter,
+            ParentFilter::Ranked | ParentFilter::SqliteRanked | ParentFilter::MysqlRanked
+        );
         let children = if ranked {
             // The parent count check above bounds this product by MAX_CHILDREN.
             query.fetch_ranked(

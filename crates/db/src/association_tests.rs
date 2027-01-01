@@ -711,13 +711,6 @@ mod eager {
     fn per_parent_fails_before_reading_unsafe_or_excess_descendants() -> Result<(), BuildError> {
         for (dialect, count, response, cause, expected_calls) in [
             (
-                Dialect::Mysql,
-                1,
-                vec![],
-                PreloadError::Build(BuildError::UnsupportedDialect),
-                1,
-            ),
-            (
                 Dialect::Postgres,
                 33,
                 vec![],
@@ -942,50 +935,56 @@ mod eager {
     }
 
     #[test]
-    fn sqlite_ranked_preload_sql_and_frontier_bounds() -> Result<(), BuildError> {
-        for (ids, limit, scope) in [
-            (vec![9, 8, 4], 1, true),
-            (vec![], 1, true),
-            (vec![1, 1], 1, false),
-            ((1..=15).collect(), 1, true),
-            (vec![1, 2], 33, false),
-        ] {
-            let mut children = Copy::select(PageLimit::new(limit).unwrap())?;
-            if scope {
-                children.filter(Copy::score()?.eq(&7))?;
-                children.order_by(&Copy::score()?, Order::Asc)?;
-            }
-            let query = Member::select(page())?.preload_per_parent(
-                Member::copies()?,
-                children,
-                Copy::id()?,
-                Order::Asc,
-            )?;
-            let valid = ids == vec![9, 8, 4];
-            let mut calls = 0;
-            let result=query.run(Dialect::Sqlite,|sql,params,cap| {
+    fn ranked_preload_sql_and_frontier_bounds() -> Result<(), BuildError> {
+        for dialect in [Dialect::Sqlite, Dialect::Mysql] {
+            for (ids, limit, scope) in [
+                (vec![9, 8, 4], 1, true),
+                (vec![], 1, true),
+                (vec![1, 1], 1, false),
+                ((1..=15).collect(), 1, true),
+                (vec![1, 2], 33, false),
+            ] {
+                let mut children = Copy::select(PageLimit::new(limit).unwrap())?;
+                if scope {
+                    children.filter(Copy::score()?.eq(&7))?;
+                    children.order_by(&Copy::score()?, Order::Asc)?;
+                }
+                let query = Member::select(page())?.preload_per_parent(
+                    Member::copies()?,
+                    children,
+                    Copy::id()?,
+                    Order::Asc,
+                )?;
+                let valid = ids == vec![9, 8, 4];
+                let mut calls = 0;
+                let result=query.run(dialect,|sql,params,cap| {
                 calls+=1;
                 if calls==1 {return Ok::<_,()>(ids.iter().map(|n|vec![v(*n)]).collect());}
                 assert!(valid,"invalid ranked frontier performed child I/O");
                 assert_eq!(cap,3);
+                if dialect == Dialect::Mysql {
+                    assert_eq!(sql,"SELECT `id`, `reader_id`, `pack_rank` FROM (SELECT `id`, `reader_id`, `pack_rank`, ROW_NUMBER() OVER (PARTITION BY `reader_id` ORDER BY `pack_rank` ASC, `id` ASC) AS `pack.rank` FROM `library`.`copies` WHERE `pack_rank` = ? AND `reader_id` IN (?, ?, ?)) AS ranked WHERE `pack.rank` <= CAST(? AS UNSIGNED) ORDER BY `reader_id`, `pack.rank`");
+                } else {
                 assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY \"reader_id\" ORDER BY \"pack_rank\" ASC, \"id\" ASC)"));
                 assert!(sql.contains("\"reader_id\" IN (?2, ?3, ?4)"));
                 assert!(sql.contains("\"pack.rank\" <= CAST(?5 AS INTEGER)"));
+                }
                 assert_eq!(params,[b"7".as_slice(),b"9".as_slice(),b"8".as_slice(),b"4".as_slice(),b"1".as_slice()]);
                 Ok(vec![vec![v(200),v(9),v(7)],vec![v(100),v(8),v(7)]])
             });
-            if valid {
-                let rows = result.unwrap();
-                assert_eq!(calls, 2);
-                assert_eq!(rows[0].children[0].id, id(200));
-                assert_eq!(rows[1].children[0].id, id(100));
-                assert!(rows[2].children.is_empty());
-            } else {
-                assert_eq!(calls, 1);
-                if ids.is_empty() {
-                    assert!(result.unwrap().is_empty());
+                if valid {
+                    let rows = result.unwrap();
+                    assert_eq!(calls, 2);
+                    assert_eq!(rows[0].children[0].id, id(200));
+                    assert_eq!(rows[1].children[0].id, id(100));
+                    assert!(rows[2].children.is_empty());
                 } else {
-                    assert!(result.is_err());
+                    assert_eq!(calls, 1);
+                    if ids.is_empty() {
+                        assert!(result.unwrap().is_empty());
+                    } else {
+                        assert!(result.is_err());
+                    }
                 }
             }
         }
