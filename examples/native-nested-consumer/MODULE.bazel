@@ -1,0 +1,3 @@
+module(name="native_nested_consumer")
+bazel_dep(name="rattle")
+bazel_dep(name="rattle_pack")
