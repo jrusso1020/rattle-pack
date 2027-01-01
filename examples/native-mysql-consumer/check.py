@@ -36,7 +36,8 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     template='scalar' if phase=='scalars' else 'generated'
     shutil.copy2(client/('src/'+template+'_main.rs'),client/'src/main.rs')
     shutil.copy2(client/(template+'.BUILD.bazel'),client/'BUILD.bazel')
-   bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(root/('bazel-output-'+phase+('-'+scenario if scenario is not None else '')))]
+   output_base=root/('bazel-output-'+phase+('-'+scenario if scenario is not None else ''))
+   bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(output_base)]
    try:
     with (report/'package-build.log').open('w') as log:
      subprocess.run([bazel,*startup,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -84,6 +85,9 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
    finally:
     for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
      if file.is_file() and (file.name.endswith('.axioms') or file.name.endswith('.verdict')):shutil.copy2(file,report/file.name)
+   if scenario is not None:
+    import scenario_cleanup
+    scenario_cleanup.finish(root,output_base,client,report,scenario_policy.receipt(scenario,reviewed_source,reviewed_inventory),cache)
   report=phase_report
   if phase=='main':
    unchanged();source=reviewed_source
