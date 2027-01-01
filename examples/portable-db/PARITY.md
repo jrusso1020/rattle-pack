@@ -502,7 +502,7 @@ a no-op child and inserts another atomically; later duplicate, missing-child and
 moved-owner failures roll back parent and earlier children. Missing/moved snapshots
 produce ChildMismatch, not optimistic-version conflicts. The test's independent
 id-only peer mutation does not permit nested reparenting. Stable trigger-free
-schemas are required; concurrent DDL is outside this slice. Scoped Delete/unlink,
+schemas are required; concurrent DDL is outside this slice. Unlink,
 additional/composite owner scopes, version plus owner, bulk, savepoints and
 named-target MySQL upserts remain separate gaps.
 
@@ -510,7 +510,8 @@ named-target MySQL upserts remain separate gaps.
 | --- | --- |
 | Atomic create, owned update/no-op plus new child | SQLite Cargo and native create/reopen verified; PG/MySQL new application runtime pending |
 | MySQL id + owner structural update | Implemented, unit-tested and pinned-native compiled; real-engine and formal verdict pending |
-| Scoped Delete, extra owner scopes, version + owner | Unsupported by this MySQL admission |
+| Scoped Delete with exactly id + owner | Implemented; SQLite runtime verified; MySQL runtime/formal pending |
+| Extra owner scopes, version + owner | Unsupported by this MySQL admission |
 | Named-target MySQL upsert | Nonportable through ON DUPLICATE KEY; remains fail closed |
 
 Independent native consumers reuse exactly the common source with
@@ -518,3 +519,17 @@ nine MySQL or ten SQLite premises; separate verdicts are not a combined-program
 proof. Existing authenticated cache, hard aggregate budgets and old consumers
 remain required. Fresh PG/MySQL runtime, conditional proofs and budget fit remain
 hosted requirements; local SQLite evidence does not establish them.
+
+### Scoped owned deletion and bulk boundary
+
+MySQL now accepts ordinary Delete with exactly canonical positive id and owner
+bindings. Both conditions remain in the locking pre-read and DELETE; missing or
+wrong-owner matches perform no mutation. The returned model is the locked before-row,
+not an affected-count guess. Stable trigger-free schemas are required. Nested
+allow_delete uses this existing API; a later duplicate child rolls back the parent
+and earlier deletion. The fixture also checks positive removal and reopen.
+
+BulkSession/ReturningSession remain separate gaps: their genuine bounded multi-row
+statements, returned rows and conflict semantics cannot be replaced by per-row
+loops. MySQL lacks multi-row RETURNING and batch statements currently lack the
+necessary neutral structural plan. This slice does not enable bulk or emulate it.

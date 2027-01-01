@@ -131,7 +131,8 @@ where
         }))
     ));
     verify_state(db, false)?;
-    owned_updates(db, owner)
+    owned_updates(db, owner)?;
+    owned_deletes(db, owner)
 }
 
 pub fn verify<D: Database>(db: &D) -> Result<(), String>
@@ -330,4 +331,82 @@ fn rename(write: NestedWrite<Board>, name: Text) -> Result<NestedWrite<Board>, B
 }
 fn retitle(write: NestedWrite<Entry>, title: Text) -> Result<NestedWrite<Entry>, BuildError> {
     write.set(Entry::title()?, &title)
+}
+
+fn owned_deletes<D: Database>(db: &D, owner: Id) -> Result<(), String>
+where
+    D::Error: std::fmt::Debug,
+    D::Tx: WriteSession,
+{
+    let loaded = snapshot(db, owner)?;
+    let first = loaded.children[0].id;
+    assert!(db
+        .delete(
+            Entry::delete(Entry::id().map_err(error)?, &first)
+                .map_err(error)?
+                .filter(Entry::board().map_err(error)?, &Id::new(999).unwrap())
+                .map_err(error)?
+        )
+        .map_err(error)?
+        .is_none());
+    assert!(db
+        .delete(
+            Entry::delete(Entry::id().map_err(error)?, &Id::new(999).unwrap())
+                .map_err(error)?
+                .filter(Entry::board().map_err(error)?, &owner)
+                .map_err(error)?
+        )
+        .map_err(error)?
+        .is_none());
+    let id = first.get().to_string();
+    let rows = vec![
+        vec![("id", id.as_str()), ("_remove", "delete")],
+        vec![("title", "second")],
+    ];
+    let result = scope()?
+        .allow_delete()
+        .cast(
+            Some(&loaded),
+            Ok(Text::parse(b"delete-fail", 20).unwrap()),
+            &rows,
+            child,
+        )
+        .map_err(error)?
+        .save(db, rename, retitle);
+    assert!(matches!(
+        result,
+        Err(TransactionError::Operation(NestedWriteError::Child {
+            index: 1,
+            ..
+        }))
+    ));
+    verify(db)?;
+    let temp = db
+        .insert(
+            Entry::insert()
+                .map_err(error)?
+                .set(Entry::board().map_err(error)?, &owner)
+                .map_err(error)?
+                .set(
+                    Entry::title().map_err(error)?,
+                    &Text::parse(b"remove", 8).unwrap(),
+                )
+                .map_err(error)?,
+        )
+        .map_err(error)?;
+    let loaded = snapshot(db, owner)?;
+    let id = temp.unwrap().id.get().to_string();
+    let rows = [[("id", id.as_str()), ("_remove", "delete")]];
+    scope()?
+        .allow_delete()
+        .cast(
+            Some(&loaded),
+            Ok(Text::parse(b"updated", 20).unwrap()),
+            &rows,
+            child,
+        )
+        .map_err(error)?
+        .save(db, rename, retitle)
+        .map_err(error)?;
+    verify(db)
 }
