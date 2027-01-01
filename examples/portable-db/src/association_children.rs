@@ -1,4 +1,7 @@
-use pack_db::{associations, model, Database, Id, Order, PageLimit, PreloadError, RawRows};
+use pack_db::{
+    associations, model, BuildError, Database, Dialect, FetchError, Id, Order, PageLimit,
+    PreloadError, RawRows,
+};
 model! { pub struct Family("portable_families") { pub id: Id } }
 model! { pub struct Child("portable_children") { pub id: Id, pub family: Option<Id>, pub scope: Id, pub value: Option<Id> } }
 model! { pub struct Event("portable_child_events") { pub id: Id, pub child: Option<Id>, pub scope: Id, pub value: Option<Id> } }
@@ -300,5 +303,61 @@ where
     }
     assert_eq!(loaded[0].children[0].children[0].value, None);
     assert_eq!(loaded[1].children[0].children[1].value, None);
+    let mut ranked_parents = Child::select(PageLimit::new(8).unwrap()).map_err(error)?;
+    ranked_parents
+        .where_in(&Child::id().map_err(error)?, &[id(4), id(8), id(9)])
+        .map_err(error)?;
+    ranked_parents
+        .order_by(&Child::id().map_err(error)?, Order::Desc)
+        .map_err(error)?;
+    let mut ranked_events = Event::select(PageLimit::new(1).unwrap()).map_err(error)?;
+    ranked_events
+        .filter(Event::scope().map_err(error)?.eq(&id(7)))
+        .map_err(error)?;
+    ranked_events
+        .order_by(&Event::scope().map_err(error)?, Order::Asc)
+        .map_err(error)?;
+    let ranked = ranked_parents
+        .preload_per_parent(
+            Child::events().map_err(error)?,
+            ranked_events,
+            Event::id().map_err(error)?,
+            Order::Asc,
+        )
+        .map_err(error)?;
+    let result = db.all(ranked);
+    if db.dialect() == Dialect::Mysql {
+        assert!(
+            matches!(result, Err(FetchError::Preload{error,..}) if matches!(*error,PreloadError::Build(BuildError::UnsupportedDialect)))
+        );
+    } else {
+        let loaded = result.map_err(error)?;
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|group| group.record.id.get())
+                .collect::<Vec<_>>(),
+            vec![9, 8, 4]
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|group| group
+                    .children
+                    .iter()
+                    .map(|event| event.id.get())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec![200], vec![100], vec![]]
+        );
+        assert_eq!(loaded[0].children[0].value, None);
+        assert_eq!(loaded[1].children[0].value, Some(id(4)));
+        for group in loaded {
+            for event in group.children {
+                assert_eq!(event.child, Some(group.record.id));
+                assert_eq!(event.scope, id(7));
+            }
+        }
+    }
     Ok(())
 }
