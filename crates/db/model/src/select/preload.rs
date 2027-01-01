@@ -90,7 +90,7 @@ impl<M: Model> Select<M> {
         }
     }
 
-    /// Load up to the child selection's limit for each parent on PostgreSQL.
+    /// Load up to the child selection's limit for each parent on PostgreSQL and SQLite.
     /// Append a non-null ID unique within that parent to break ordering ties.
     /// The actual parent count times the child limit must fit in 64 rows.
     pub fn preload_per_parent<C: Model, R: Collection, N: Attach<C>>(
@@ -169,7 +169,13 @@ impl<M: Model> Select<M> {
         sql.extend_from_slice(br#") AS "pack.rank""#);
         let slot = self.render_source(&mut sql);
         sql.extend_from_slice(br#") AS ranked WHERE "pack.rank" <= "#);
-        verified::append_placeholder(&mut sql, false, slot);
+        if self.dialect() == Dialect::Sqlite {
+            sql.extend_from_slice(b"CAST(");
+        }
+        verified::append_placeholder(&mut sql, self.dialect() == Dialect::Sqlite, slot);
+        if self.dialect() == Dialect::Sqlite {
+            sql.extend_from_slice(b" AS INTEGER)");
+        }
         sql.extend_from_slice(b" ORDER BY ");
         super::join::fields(&mut sql, b"", foreign_keys);
         sql.extend_from_slice(br#", "pack.rank""#);

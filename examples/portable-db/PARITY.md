@@ -411,7 +411,7 @@ deterministic child order and an empty parent result after process reopen.
 This is a parent SELECT followed by a child SELECT; Database calls do not promise
 a single snapshot. A caller-provided Session keeps its existing transaction
 semantics without adding an isolation guarantee. Child limits are global, not
-per-parent. Ranked per-parent MySQL/SQLite preloads still reject before child I/O,
+per-parent. Ranked per-parent MySQL preloads still reject before child I/O,
 after a legitimate parent read; no whole-plan zero-I/O claim is made.
 
 Remaining priorities are ranked/recursive preload acceptance, broader join
@@ -438,3 +438,24 @@ SELECTs and does not promise one snapshot. Existing caller Session semantics app
 without any new isolation guarantee. Ranked SQL, deeper limits and cross-engine
 collation remain outside acceptance; hosted real PG/MySQL runtime, conditional
 proof results and unchanged aggregate budget fit remain required.
+
+### SQLite per-parent top-N
+
+SQLite now executes the existing `preload_per_parent` API using the actual
+ROW_NUMBER/PARTITION BY window query, bounded IN parent keys and numbered
+placeholders. PostgreSQL retains its array-based ranked path unchanged. MySQL
+ranked preloads remain explicitly unsupported; no guard or foreign premise changes
+are made. The SQLite computed rank has no column affinity, so its positive bounded
+PageLimit parameter is explicitly CAST to INTEGER. Binding text without that cast
+would compare storage classes and incorrectly admit all ranks.
+
+The app selects parents 9,8,4, each populated parent having more than N=1 visible
+events tied on scope, with a non-null unique event-ID tie-break. Expected leaves
+are 200 and100 respectively, plus an empty parent; a global LIMIT2 would instead
+return100 and101 from only one parent. Scope exclusions, nullable fields and reopen
+are checked. Duplicate/empty frontiers, combined filter/parent/rank parameter
+budgets and the parent-count times N <=64 row bound are tested. Invalid frontiers
+reject before child I/O, after the legitimate parent SELECT; no whole-plan zero-I/O
+or cross-query snapshot claim is made. Database and Session keep existing
+transaction semantics. Shared proof-input changes require the exact normal gates;
+hosted PG/MySQL runtime, conditional proof success and aggregate fit remain pending.
