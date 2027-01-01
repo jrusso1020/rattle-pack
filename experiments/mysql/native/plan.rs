@@ -83,7 +83,18 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
             )
         }
         WriteKind::Update | WriteKind::Delete => {
-            if d.equalities.len() != if d.increment.is_some() { 2 } else { 1 }
+            let owned_update = d.kind == WriteKind::Update
+                && d.increment.is_none()
+                && d.equalities.len() == 2
+                && d.equalities[1].0 != "id"
+                && d.columns.contains(&d.equalities[1].0)
+                && Id::parse(&d.equalities[0].1).is_some()
+                && Id::parse(&d.equalities[1].1).is_some()
+                && !d
+                    .assignments
+                    .iter()
+                    .any(|(name, _)| *name == d.equalities[1].0);
+            if (!owned_update && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
                 || d.equalities[0].0 != "id"
                 || d.assignments
                     .iter()
@@ -165,4 +176,60 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
         key,
         version,
     })
+}
+
+#[cfg(test)]
+mod owned_scope_tests {
+    use super::*;
+    use pack_db::{model, BuildError};
+    model! { struct Owned("owned") { id: Id, owner: Id, tenant: Id, value: Id } }
+    fn id(n: i64) -> Id {
+        Id::new(n).unwrap()
+    }
+    #[test]
+    fn owned_update_preserves_every_bound_predicate() -> Result<(), BuildError> {
+        let statement = Owned::update(Owned::id()?, &id(7))?
+            .filter(Owned::owner()?, &id(9))?
+            .set(Owned::value()?, &id(11))?
+            .statement()?;
+        let plan = render(statement.descriptor().unwrap()).unwrap();
+        assert_eq!(
+            plan.sql,
+            "UPDATE `public`.`owned` SET `value` = ? WHERE `id` = ? AND `owner` = ?"
+        );
+        assert_eq!(plan.matched_read,"SELECT `id`, `owner`, `tenant`, `value` FROM `public`.`owned` WHERE `id` = ? AND `owner` = ? LIMIT 2 FOR UPDATE");
+        assert!(plan.read.ends_with("WHERE `id` = ? LIMIT 2 FOR UPDATE"));
+        assert_eq!(
+            plan.predicates,
+            vec![Some(b"7".to_vec()), Some(b"9".to_vec())]
+        );
+        assert_eq!(
+            plan.mutation_bindings(&vec![]).unwrap(),
+            vec![
+                Some(b"11".to_vec()),
+                Some(b"7".to_vec()),
+                Some(b"9".to_vec())
+            ]
+        );
+        Ok(())
+    }
+    #[test]
+    fn rejects_reparent_extra_scope_and_owner_delete() -> Result<(), BuildError> {
+        let reparent = Owned::update(Owned::id()?, &id(7))?
+            .filter(Owned::owner()?, &id(9))?
+            .set(Owned::owner()?, &id(8))?
+            .statement()?;
+        assert!(render(reparent.descriptor().unwrap()).is_none());
+        let extra = Owned::update(Owned::id()?, &id(7))?
+            .filter(Owned::owner()?, &id(9))?
+            .filter(Owned::tenant()?, &id(3))?
+            .set(Owned::value()?, &id(11))?
+            .statement()?;
+        assert!(render(extra.descriptor().unwrap()).is_none());
+        let delete = Owned::delete(Owned::id()?, &id(7))?
+            .filter(Owned::owner()?, &id(9))?
+            .statement()?;
+        assert!(render(delete.descriptor().unwrap()).is_none());
+        Ok(())
+    }
 }

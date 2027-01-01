@@ -11,7 +11,7 @@ or SQL semantics. Cargo engine checks and native theorem acceptance are distinct
 | 2: scalars/NULL | Rich typed values | Bounded common subset | PARITY03 caller ID, bool, bounded UTF8/NULL/empty | Exact typed values/defaults/reopen; richer types remain separate |
 | 3: generated keys/defaults | RETURNING/defaults | RETURNING/SQLite identity differences | Explicit caller ID plus actual readback | Actual returned defaults/identity, precision/UUID differences explicit |
 | 4: associations/joins | Typed joins/preloads | Some reads; per-parent limits differ | Explicitly unsupported | Same scoped parent/child cardinality and missing rows |
-| 5: nested writes | Rich operations backed by PG | Full parity unestablished | Source/compound/guard paths excluded | Atomic parent/child failure and ownership |
+| 5: nested writes | Generic NestedDraft | Create and narrow owned update accepted locally | Narrow id+owner update implemented; fresh engine/proof pending | Atomic parent/child failure and ownership |
 | 6: bulk/upsert | Bulk/ReturningSession | No equivalent promoted capability | No equivalent promoted capability | Actual affected counts, conflicts and returned rows |
 | 7: migrations/savepoints | Versioned runner/transactions | MigrationSession/SavepointSession, atomic failure tests | Bootstrap only; neither trait exposed | MySQL partial-DDL/ledger recovery must be explicit, not simulated rollback |
 | 8: streaming/pools/errors/tx | PG-specific APIs | Private connections/coarse errors | Private handles/coarse errors | Distinct cancellation/isolation/lifecycle and classification guarantees |
@@ -495,10 +495,25 @@ of the guarantee. The accepted schema is stable and trigger-free, with actual
 generated primary keys, the owner foreign key and UNIQUE(board,title). Schema
 bootstrap occurs outside the DML transaction.
 
-Existing-child updates are deferred: MySQL's plain plan rejects their identity
-plus owner predicates. Dropping ownership scope is not a workaround. Delete/unlink,
-optimistic nested edits, bulk, savepoints and named-target MySQL upserts remain
-separate gaps. Independent native consumers reuse exactly the common source with
+Existing-child updates now admit exactly two canonical positive Id equalities on
+MySQL: identity followed by an unassigned owner column. Both predicates remain in
+the locked match and UPDATE. The common application updates an owned child, matches
+a no-op child and inserts another atomically; later duplicate, missing-child and
+moved-owner failures roll back parent and earlier children. Missing/moved snapshots
+produce ChildMismatch, not optimistic-version conflicts. The test's independent
+id-only peer mutation does not permit nested reparenting. Stable trigger-free
+schemas are required; concurrent DDL is outside this slice. Scoped Delete/unlink,
+additional/composite owner scopes, version plus owner, bulk, savepoints and
+named-target MySQL upserts remain separate gaps.
+
+| Nested operation | Current evidence/status |
+| --- | --- |
+| Atomic create, owned update/no-op plus new child | SQLite Cargo and native create/reopen verified; PG/MySQL new application runtime pending |
+| MySQL id + owner structural update | Implemented, unit-tested and pinned-native compiled; real-engine and formal verdict pending |
+| Scoped Delete, extra owner scopes, version + owner | Unsupported by this MySQL admission |
+| Named-target MySQL upsert | Nonportable through ON DUPLICATE KEY; remains fail closed |
+
+Independent native consumers reuse exactly the common source with
 nine MySQL or ten SQLite premises; separate verdicts are not a combined-program
 proof. Existing authenticated cache, hard aggregate budgets and old consumers
 remain required. Fresh PG/MySQL runtime, conditional proofs and budget fit remain
