@@ -83,7 +83,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
             )
         }
         WriteKind::Update | WriteKind::Delete => {
-            let owned_update = d.kind == WriteKind::Update
+            let owned_scope = matches!(d.kind, WriteKind::Update | WriteKind::Delete)
                 && d.increment.is_none()
                 && d.equalities.len() == 2
                 && d.equalities[1].0 != "id"
@@ -94,7 +94,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                     .assignments
                     .iter()
                     .any(|(name, _)| *name == d.equalities[1].0);
-            if (!owned_update && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
+            if (!owned_scope && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
                 || d.equalities[0].0 != "id"
                 || d.assignments
                     .iter()
@@ -214,7 +214,7 @@ mod owned_scope_tests {
         Ok(())
     }
     #[test]
-    fn rejects_reparent_extra_scope_and_owner_delete() -> Result<(), BuildError> {
+    fn rejects_reparent_and_extra_scope() -> Result<(), BuildError> {
         let reparent = Owned::update(Owned::id()?, &id(7))?
             .filter(Owned::owner()?, &id(9))?
             .set(Owned::owner()?, &id(8))?
@@ -229,7 +229,18 @@ mod owned_scope_tests {
         let delete = Owned::delete(Owned::id()?, &id(7))?
             .filter(Owned::owner()?, &id(9))?
             .statement()?;
-        assert!(render(delete.descriptor().unwrap()).is_none());
+        let plan = render(delete.descriptor().unwrap()).unwrap();
+        assert_eq!(
+            plan.sql,
+            "DELETE FROM `public`.`owned` WHERE `id` = ? AND `owner` = ?"
+        );
+        assert_eq!(
+            plan.predicates,
+            vec![Some(b"7".to_vec()), Some(b"9".to_vec())]
+        );
+        assert!(plan
+            .matched_read
+            .ends_with("WHERE `id` = ? AND `owner` = ? LIMIT 2 FOR UPDATE"));
         Ok(())
     }
 }
