@@ -90,7 +90,7 @@ impl<M: Model> Select<M> {
         }
     }
 
-    /// Load up to the child selection's limit for each parent on PostgreSQL and SQLite.
+    /// Load up to the child selection's limit for each parent on PostgreSQL, SQLite and MySQL.
     /// Append a non-null ID unique within that parent to break ordering ties.
     /// The actual parent count times the child limit must fit in 64 rows.
     pub fn preload_per_parent<C: Model, R: Collection, N: Attach<C>>(
@@ -158,6 +158,9 @@ impl<M: Model> Select<M> {
     where
         F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
     {
+        if self.dialect() == Dialect::Mysql {
+            return self.fetch_ranked_mysql(foreign_keys, total, execute);
+        }
         // The dot in the quoted rank alias is outside the model identifier grammar.
         let mut sql = b"SELECT ".to_vec();
         self.render_columns(&mut sql);
@@ -181,6 +184,62 @@ impl<M: Model> Select<M> {
         sql.extend_from_slice(br#", "pack.rank""#);
         let sql = std::str::from_utf8(&sql).expect("SELECT uses ASCII syntax");
         fetch_rows(sql, self.bind_values(), total, execute)
+    }
+
+    fn fetch_ranked_mysql<E, F>(
+        &self,
+        foreign_keys: &[&str],
+        total: u16,
+        execute: F,
+    ) -> Result<Vec<M>, FetchError<E>>
+    where
+        F: FnOnce(&str, &[&[u8]], usize) -> Result<RawRows, E>,
+    {
+        self.validate_transport(true)?;
+        if foreign_keys.len() != 1
+            || !self.table.columns.contains(&foreign_keys[0])
+            || self.orderings.is_empty()
+        {
+            return Err(BuildError::UnsupportedDialect.into());
+        }
+        let columns = self
+            .table
+            .columns
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut order = Vec::new();
+        for (name, sort) in &self.orderings {
+            if sort.bytewise || sort.direction.nulls_first().is_some() {
+                return Err(BuildError::UnsupportedDialect.into());
+            }
+            order.push(format!(
+                "`{name}` {}",
+                if sort.direction.descending() {
+                    "DESC"
+                } else {
+                    "ASC"
+                }
+            ));
+        }
+        let key = foreign_keys[0];
+        let mut sql=format!("SELECT {columns} FROM (SELECT {columns}, ROW_NUMBER() OVER (PARTITION BY `{key}` ORDER BY {}) AS `pack.rank` FROM `{}`.`{}`",order.join(", "),self.table.schema,self.table.name);
+        for (index, filter) in self.filters.iter().enumerate() {
+            sql.push_str(if index == 0 { " WHERE " } else { " AND " });
+            sql.push_str(&filter.mysql_sql()?);
+        }
+        sql.push_str(&format!(
+            ") AS ranked WHERE `pack.rank` <= CAST(? AS UNSIGNED) ORDER BY `{key}`, `pack.rank`"
+        ));
+        if sql.len() > 8192 {
+            return Err(BuildError::UnsupportedDialect.into());
+        }
+        let values = self.bind_values();
+        if values.len() > 16 {
+            return Err(BuildError::TooManyBindings.into());
+        }
+        fetch_rows(&sql, values, total, execute)
     }
 }
 

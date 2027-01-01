@@ -710,13 +710,7 @@ mod eager {
     #[test]
     fn per_parent_fails_before_reading_unsafe_or_excess_descendants() -> Result<(), BuildError> {
         for (dialect, count, response, cause, expected_calls) in [
-            (
-                Dialect::Mysql,
-                1,
-                vec![],
-                PreloadError::Build(BuildError::UnsupportedDialect),
-                1,
-            ),
+
             (
                 Dialect::Postgres,
                 33,
@@ -942,7 +936,8 @@ mod eager {
     }
 
     #[test]
-    fn sqlite_ranked_preload_sql_and_frontier_bounds() -> Result<(), BuildError> {
+    fn ranked_preload_sql_and_frontier_bounds() -> Result<(), BuildError> {
+        for dialect in [Dialect::Sqlite, Dialect::Mysql] {
         for (ids, limit, scope) in [
             (vec![9, 8, 4], 1, true),
             (vec![], 1, true),
@@ -963,14 +958,18 @@ mod eager {
             )?;
             let valid = ids == vec![9, 8, 4];
             let mut calls = 0;
-            let result=query.run(Dialect::Sqlite,|sql,params,cap| {
+            let result=query.run(dialect,|sql,params,cap| {
                 calls+=1;
                 if calls==1 {return Ok::<_,()>(ids.iter().map(|n|vec![v(*n)]).collect());}
                 assert!(valid,"invalid ranked frontier performed child I/O");
                 assert_eq!(cap,3);
+                if dialect == Dialect::Mysql {
+                    assert_eq!(sql,"SELECT `id`, `reader_id`, `pack_rank` FROM (SELECT `id`, `reader_id`, `pack_rank`, ROW_NUMBER() OVER (PARTITION BY `reader_id` ORDER BY `pack_rank` ASC, `id` ASC) AS `pack.rank` FROM `library`.`copies` WHERE `pack_rank` = ? AND `reader_id` IN (?, ?, ?)) AS ranked WHERE `pack.rank` <= CAST(? AS UNSIGNED) ORDER BY `reader_id`, `pack.rank`");
+                } else {
                 assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY \"reader_id\" ORDER BY \"pack_rank\" ASC, \"id\" ASC)"));
                 assert!(sql.contains("\"reader_id\" IN (?2, ?3, ?4)"));
                 assert!(sql.contains("\"pack.rank\" <= CAST(?5 AS INTEGER)"));
+                }
                 assert_eq!(params,[b"7".as_slice(),b"9".as_slice(),b"8".as_slice(),b"4".as_slice(),b"1".as_slice()]);
                 Ok(vec![vec![v(200),v(9),v(7)],vec![v(100),v(8),v(7)]])
             });
@@ -988,6 +987,7 @@ mod eager {
                     assert!(result.is_err());
                 }
             }
+        }
         }
         Ok(())
     }
