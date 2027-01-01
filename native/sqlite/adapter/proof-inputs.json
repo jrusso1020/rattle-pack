@@ -9,7 +9,7 @@
   "crates/db/src/callback_tests.rs": "9290ea2a5e9ccdfe1d87195fe38899d32ed9e3707a6c4d13ce25bfa02d297b5a",
   "crates/db/src/model_tests.rs": "1b5c5ece15b293ffadbba9b714a5bee58ee93c40c0a9e9a17568c0f5ca17b1f9",
   "crates/db/src/lib.rs": "ba75aaf674a9ade89a6cc46a8f141579be6ad91241152f943ce254bf80d2ab35",
-  "crates/db/src/association_tests.rs": "6a393d541ce7874a5a48cf357c25c1b062d701148541d2f5754f921a6a8e6c57",
+  "crates/db/src/association_tests.rs": "f21da3f52ed1591227a712fd5e3b327fad51961a7813407e06b4ab6a533e433c",
   "crates/db/src/join_tests.rs": "ae650aefd4ba5a729500c7d5899b520181c642036315c790518eeefc33ba4c12",
   "crates/db/src/projection_tests.rs": "7af52a8e6440f8b6b39adf4d762a58afd777bd49edc934f032e1098a3d29e7bc",
   "crates/db/src/embed_tests.rs": "b8987d4ac2c9ca0841b20cfa5c78ba39e9dc39f37b75ce4338fc9165d9c5951a",
