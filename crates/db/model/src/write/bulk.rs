@@ -31,7 +31,10 @@ impl BulkStatement {
         if dialect == super::super::Dialect::Postgres {
             return true;
         }
-        if dialect != super::super::Dialect::Sqlite {
+        if !matches!(
+            dialect,
+            super::super::Dialect::Sqlite | super::super::Dialect::Mysql
+        ) {
             return false;
         }
         let Some(shape) = self.1.as_ref() else {
@@ -47,10 +50,30 @@ impl BulkStatement {
         {
             return false;
         }
+        if dialect == super::super::Dialect::Mysql {
+            let Some(key) = shape.columns.iter().position(|name| *name == "id") else {
+                return false;
+            };
+            if !(0..shape.rows).all(|row| {
+                self.0.bindings[row * shape.columns.len() + key]
+                    .as_ref()
+                    .is_some_and(|bytes| {
+                        super::super::Id::parse(bytes)
+                            .is_some_and(|value| value.get().to_string().as_bytes() == bytes)
+                    })
+            }) {
+                return false;
+            }
+        }
+        let quote = if dialect == super::super::Dialect::Mysql {
+            "`"
+        } else {
+            "\""
+        };
         let columns = shape
             .columns
             .iter()
-            .map(|name| format!("\"{name}\""))
+            .map(|name| format!("{quote}{name}{quote}"))
             .collect::<Vec<_>>()
             .join(", ");
         let values = (0..shape.rows)
@@ -58,7 +81,17 @@ impl BulkStatement {
                 format!(
                     "({})",
                     (0..shape.columns.len())
-                        .map(|column| format!("?{}", row * shape.columns.len() + column + 1))
+                        .map(|column| if dialect == super::super::Dialect::Mysql {
+                            String::from(
+                                if self.0.bindings[row * shape.columns.len() + column].is_none() {
+                                    "NULL"
+                                } else {
+                                    "?"
+                                },
+                            )
+                        } else {
+                            format!("?{}", row * shape.columns.len() + column + 1)
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -66,7 +99,7 @@ impl BulkStatement {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "INSERT INTO \"{}\".\"{}\" ({columns}) VALUES {values}",
+            "INSERT INTO {quote}{}{quote}.{quote}{}{quote} ({columns}) VALUES {values}",
             shape.schema, shape.table
         );
         self.0.supports_dialect(dialect)

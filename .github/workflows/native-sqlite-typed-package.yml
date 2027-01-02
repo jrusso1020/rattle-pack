@@ -192,12 +192,12 @@ jobs:
   version-delete:
     # Fixed source-bound consumer; no caller-selected phase or optional fallback.
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.same_run && (github.ref_name == 'mysql/native-owned-version-delete' || github.ref_name == 'sqlite/native-typed-bulk-insert')) ||
+      (github.event_name == 'workflow_dispatch' && !inputs.same_run && (github.ref_name == 'mysql/native-owned-version-delete' || (github.ref_name == 'sqlite/native-typed-bulk-insert' || github.ref_name == 'mysql/native-bulk-insert'))) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.head.user.login == github.repository_owner &&
        github.event.pull_request.user.login == github.repository_owner &&
-       (github.head_ref == 'mysql/native-owned-version-delete' || github.head_ref == 'sqlite/native-typed-bulk-insert'))
+       (github.head_ref == 'mysql/native-owned-version-delete' || (github.head_ref == 'sqlite/native-typed-bulk-insert' || github.head_ref == 'mysql/native-bulk-insert')))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     env:
@@ -249,12 +249,12 @@ jobs:
   bulk-insert:
     # Fixed source-bound consumer; no caller-selected phase or optional fallback.
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'sqlite/native-typed-bulk-insert') ||
+      (github.event_name == 'workflow_dispatch' && !inputs.same_run && (github.ref_name == 'sqlite/native-typed-bulk-insert' || github.ref_name == 'mysql/native-bulk-insert')) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.head.user.login == github.repository_owner &&
        github.event.pull_request.user.login == github.repository_owner &&
-       github.head_ref == 'sqlite/native-typed-bulk-insert')
+       (github.head_ref == 'sqlite/native-typed-bulk-insert' || github.head_ref == 'mysql/native-bulk-insert'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     env:
@@ -269,12 +269,12 @@ jobs:
     needs: [measured-proof, version-delete, bulk-insert]
     if: >-
       always() &&
-      ((github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'sqlite/native-typed-bulk-insert') ||
+      ((github.event_name == 'workflow_dispatch' && !inputs.same_run && (github.ref_name == 'sqlite/native-typed-bulk-insert' || github.ref_name == 'mysql/native-bulk-insert')) ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.head.user.login == github.repository_owner &&
         github.event.pull_request.user.login == github.repository_owner &&
-        github.head_ref == 'sqlite/native-typed-bulk-insert'))
+        (github.head_ref == 'sqlite/native-typed-bulk-insert' || github.head_ref == 'mysql/native-bulk-insert')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

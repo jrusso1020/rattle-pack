@@ -6,7 +6,7 @@ fn error(e: impl std::fmt::Debug) -> String {
 fn id(v: i64) -> Id {
     Id::new(v).unwrap()
 }
-fn rows(start: i64, duplicate: Option<usize>) -> Result<Vec<Insert<Row>>, String> {
+pub fn rows(start: i64, duplicate: Option<usize>) -> Result<Vec<Insert<Row>>, String> {
     let mut result = Vec::new();
     for index in 0..17 {
         let row = Row::insert()

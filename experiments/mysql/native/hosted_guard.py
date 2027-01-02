@@ -30,7 +30,7 @@ def check_headroom(group, root=CGROOT, info=None):
 
 def command(unit, report, repo, rattle, work):
     if os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','') not in ('','1'):raise RuntimeError('fixed typed INSERT mode required')
-    if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','associations','nested','savepoint','owned','version_delete','driver','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
+    if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','associations','nested','savepoint','owned','version_delete','bulk','driver','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
     if os.getuid() == 0: raise RuntimeError('compiler must run as nonroot runner user')
     return ['sudo','-n','systemd-run','--no-ask-password','--wait','--pipe','--unit='+unit,
             '--uid='+pwd.getpwuid(os.getuid()).pw_name,'--gid='+str(os.getgid()),

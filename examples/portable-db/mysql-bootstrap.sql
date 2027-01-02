@@ -17,3 +17,5 @@ CREATE TABLE public.portable_owned_edits(id BIGINT PRIMARY KEY,payload BIGINT NO
 
 CREATE TABLE public.portable_version_deletes(id BIGINT PRIMARY KEY,owner BIGINT NOT NULL,payload BIGINT NOT NULL,version BIGINT NOT NULL) ENGINE=InnoDB;
 CREATE TABLE public.portable_delete_audit(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB;
+
+CREATE TABLE public.portable_bulk_rows(id BIGINT PRIMARY KEY,value BIGINT NOT NULL,optional BIGINT NULL) ENGINE=InnoDB;

@@ -92,7 +92,7 @@ fn unsupported_and_empty_batches_do_not_connect() {
     let preview = Insert::batch(vec![row]).unwrap();
     assert!(preview[0].supports_dialect(Dialect::Postgres));
     assert!(preview[0].supports_dialect(Dialect::Sqlite));
-    assert!(!preview[0].supports_dialect(Dialect::Mysql));
+    assert!(preview[0].supports_dialect(Dialect::Mysql));
 }
 
 #[test]

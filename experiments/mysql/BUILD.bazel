@@ -10,3 +10,5 @@ cc_library(
 )
 
 exports_files(["src/plan.rs"], visibility = ["//experiments/mysql/native:__pkg__"])
+
+exports_files(["c/test_bulk_count.c", "c/test_bulk_mdl_engine.c"], visibility=["//visibility:public"])
