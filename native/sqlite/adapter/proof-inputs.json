@@ -52,7 +52,7 @@
   "crates/db/model/src/timestamp/civil.rs": "828fcf1a505b32055e69679115df021e5708e1646a2760bf77ea0d46acb0d197",
   "crates/db/model/src/write/conflict.rs": "9caf04c04c0719af0bb53d1414f14aa23952394f111862e96eec0e2878cf7e5a",
   "crates/db/model/src/write/returning.rs": "49e68433f7b08fd8f286fe5d61d860adbfa4fc600aa95946689b64c643b13e7d",
-  "crates/db/model/src/write/descriptor.rs": "5c1d19824a336760fbaf27673b60cbad15c6dddf925e2b7fee89844468b0d5d1",
+  "crates/db/model/src/write/descriptor.rs": "062de343732cc3fccf76f3b7aa96d79e8e76bc622fdbe0a79889e19b37be7697",
   "crates/db/model/src/write/bulk.rs": "864a92108eb2309f3bfe4fc50809e2ec48afef8a315c0eba1838b5bf4e762693",
   "crates/db/model/src/write/lookup.rs": "3cdd7f048d2534de8613e9bdc66027e317138061b3c221d3de413a18bba40041",
   "crates/db/model/src/select/projection.rs": "8a5376b27a8692fe2e50f3cb6bfdd1c21b13082c387f202d73f27e970d1ad69f",

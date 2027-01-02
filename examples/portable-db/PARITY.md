@@ -22,7 +22,7 @@ compilation, runtime and native proof are different evidence.
 | Nested create/owned child update/delete; owner+version UPDATE | Supported API | Experimental accepted application cases | Experimental exact admitted predicates, current locking classification and rollback cases |
 | Typed Binary insert/find/update and owned transactions | PostgreSQL-specific transport | Explicit typed adapter subset | Explicit typed adapter subset; legacy generic Binary remains rejected |
 | SavepointSession | Supported driver | Experimental accepted subset | Explicit opt-in feature/target, same connection and fail-closed recovery |
-| Versioned Delete | Existing API | Generic API present; versioned-delete engine acceptance unverified here | Declared-version comparison remains unsupported; ordinary id+owner delete already exists |
+| Versioned Delete | Existing API; new owned fixture hosted acceptance pending | Generic id+owner+declared-version fixture verified locally | Experimental exact id+owner+declared-version comparison implemented; engine/formal acceptance pending |
 | Bulk/multi-row returning; named-target upsert | Existing engine-specific APIs | General promoted parity absent | Unsupported equivalence; no per-row emulation or ON DUPLICATE KEY substitution |
 | Migrations/pools/streaming/isolation | PostgreSQL-specific APIs | Documented adapter-specific migration/savepoint scope | No atomic DDL migration claim; no pool/streaming/isolation parity claim |
 
@@ -31,12 +31,10 @@ backend NULL/collation semantics, exact source/cache/premise/runtime receipts an
 native opt-in target selection. The fixed MySQL shard union must still validate
 all scenarios, raw acceptance and conditionally required typed acceptance.
 
-Next practical audits: (1) MySQL declared-version DELETE, including owner scope,
-using compare-only metadata rather than the UPDATE increment path; ordinary
-owner-scoped deletion is already implemented. (2) genuine bounded BulkSession
-count semantics and structural multi-row transport. Neither should weaken named
-conflict targets or emulate multi-row RETURNING with per-row loops. MySQL DDL
-implicit commits remain incompatible with atomic MigrationSession installation.
+Next practical audit: genuine bounded BulkSession count semantics and structural
+multi-row transport. Named conflict targets remain unsupported on MySQL; neither
+per-row RETURNING loops nor ON DUPLICATE KEY substitution establish equivalence.
+MySQL DDL implicit commits remain incompatible with atomic MigrationSession installation.
 
 ## Historical acceptance milestones
 
@@ -642,8 +640,8 @@ the declared lock-version equality on UPDATE. All three remain in the locked mat
 and mutation; the version is located by metadata rather than filter order. The
 existing current locking classification retains owner scope: stale matching-owner
 is Conflict, while wrong owner or missing identity is Missing. MAX overflow and
-later history failure still roll back. Extra scopes, owner mutation and scoped
-versioned Delete remain unsupported. Stable transactional trigger-free schemas
+later history failure still roll back. Extra scopes and owner mutation remain unsupported. Scoped versioned Delete is
+described separately below. Stable transactional trigger-free schemas
 are required. No foreign boundary or shared model proof source changes.
 
 A separate owned application uses disjoint tables and an id7
@@ -667,3 +665,30 @@ swap, 3900-second service and 85-minute job limits. Its source graph must includ
 only the owned helper; aggregate receipts require it exactly once alongside all
 original scenarios. No proof composition or measured theorem-memory fit is claimed.
 Portable PG/SQLite/MySQL runtime coverage still invokes both independent helpers.
+
+### Compare-only owned version DELETE
+
+`Delete::expect_version` now exports the builder-validated declared lock column
+separately from UPDATE's increment metadata. MySQL admits exactly caller id, one
+unassigned canonical Id owner, and that declared version, in either filter order.
+The current locking match and DELETE retain all three predicates. The locked
+returned row keeps its original version; MAX is valid because deletion performs
+no arithmetic. A stale visible owner is Conflict; a wrong owner or missing row is
+Missing through the existing owner-scoped current-read classification. Other
+guards, arbitrary additional scope and unowned versioned DELETE remain rejected.
+
+The independent `owned_version_delete.rs` fixture has disjoint tables. It checks
+both predicate orders, successful compare-only deletion, MAX, stale/wrong-owner/
+missing outcomes, and rollback of an earlier update plus deletion when a later
+insert collides. Separate-process and physical reopen require only record
+`(7,9,70,1)` and audit `(101,5)`. Cargo and native SQLite passed locally; PostgreSQL
+and MySQL engine execution, configured Bazel analysis and full conditional
+verdicts remain required hosted checks. This is an ordinary generic WriteSession
+operation, not an addition to the Binary TypedSqlite/TypedMysql wrapper API.
+
+The dedicated fixed `version_delete` MySQL shard uses the existing nine-premise
+consumer policy and unchanged 12/16 GiB, 3900-second, 85-minute limits. SQLite
+requires its separate ten-premise consumer receipt alongside existing independent
+roots. Neither theorem fit nor a combined proof is claimed. Only the descriptor
+source digest changes in the reviewed 107-input shared model closure; no foreign
+contract or old owned-update/history fixture changes.

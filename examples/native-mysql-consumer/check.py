@@ -75,6 +75,12 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
       subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(vendor/'experiments/mysql/c/test_savepoint_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
       subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
      for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
+     if scenario=='owned_version_delete':
+      container=os.environ.get('MYSQL_CONTAINER','')
+      if not __import__('re').fullmatch(r'pack-native-mysql-[A-Za-z0-9_.-]+',container):raise RuntimeError('owned synthetic MySQL container required')
+      physical=subprocess.check_output(['docker','exec',container,'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','--database=public','-e','SELECT id,owner,payload,version FROM portable_version_deletes ORDER BY id;SELECT id,value FROM portable_delete_audit ORDER BY id'],text=True,timeout=30)
+      if physical!='7\t9\t70\t1\n101\t5\n':raise RuntimeError('version-delete physical rollback/reopen mismatch')
+      (report/'physical-rows.txt').write_text(physical)
      if scenario is not None:
       unchanged();source=reviewed_source
       inventory=json.loads((phase_report.parent/'source-sha256.json').read_text())
