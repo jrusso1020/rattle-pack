@@ -591,7 +591,7 @@ before its savepoint receipt. Existing aggregate deadlines, workers, memory and
 swap limits are unchanged; proof fit and new MySQL runtime remain unmeasured until
 the normal hosted gates run.
 
-### Owned optimistic update (tested diff; exact-main base pending)
+### Owned optimistic update
 
 Named-target MySQL upsert remains unsupported. Savepoint recovery identifies no
 UNIQUE constraint, and generic execute failures cannot safely be treated as SKU
@@ -606,9 +606,24 @@ later history failure still roll back. Extra scopes, owner mutation and scoped
 versioned Delete remain unsupported. Stable transactional trigger-free schemas
 are required. No foreign boundary or shared model proof source changes.
 
-The existing history application adds one default owner field and a disjoint id7
+A separate owned application uses disjoint tables and an id7
 case: owned edit, no-op version increment, stale/wrong-owner/missing rejection,
 checked MAX and later duplicate-history rollback. Reopen verifies owner9, payload71,
 version3, while every old ticket/history assertion remains. Cargo SQLite runtime
 and local compiler checks are distinct from pending MySQL/PG runtime and formal
-native acceptance. No new proof root or per-row upsert emulation is introduced.
+native acceptance. No shared-core or foreign-premise change or per-row upsert emulation is introduced.
+
+### Owned optimistic proof-root separation
+
+The original ticket_edits helper, old three-column table and every race/runtime
+assertion are restored exactly to the verified pre-feature source. The owned model
+and all new cases live only in owned_optimistic.rs, using portable_owned_edits and
+portable_owned_history. Its duplicate id101 targets a valid pre-seeded history row
+whose FK refers to its own ticket7, so late failure proves rollback of an earlier
+versioned mutation. Its own MAX42 row is independent of the original history data.
+
+The dedicated fixed owned job uses the same nine premises, 12 GiB memory, 16 GiB
+swap, 3900-second service and 85-minute job limits. Its source graph must include
+only the owned helper; aggregate receipts require it exactly once alongside all
+original scenarios. No proof composition or measured theorem-memory fit is claimed.
+Portable PG/SQLite/MySQL runtime coverage still invokes both independent helpers.

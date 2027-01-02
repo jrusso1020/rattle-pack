@@ -19,7 +19,7 @@ def native_layout(home):
   if not (layout/name).is_file():raise RuntimeError('incomplete private native layout')
  if not (layout/'toolchain/root').is_dir():raise RuntimeError('missing private native root')
 def after_phase(phase,repo,report):
- if phase not in ('main','associations','nested','savepoint','driver','scalars','generated'):raise RuntimeError('invalid fixed phase')
+ if phase not in ('main','associations','nested','savepoint','driver','owned','scalars','generated'):raise RuntimeError('invalid fixed phase')
  if phase!='driver':return
  folder=report/'raw-blob'
  if folder.exists():raise RuntimeError('fresh raw BLOB acceptance report required')

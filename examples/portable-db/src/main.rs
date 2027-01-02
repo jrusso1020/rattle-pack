@@ -6,6 +6,7 @@ mod nested_create;
 mod savepoint_recovery;
 mod scalar_values;
 mod ticket_edits;
+mod owned_optimistic;
 mod ticket_pages;
 use pack_db::{model, Database, Id, Migration, WriteSession};
 model! { pub struct Item("portable_items") { pub id: Id, pub done: bool } }
@@ -101,6 +102,7 @@ where
     association_joins::check(db)?;
     association_children::check(db)?;
     ticket_edits::verify(db)?;
+    owned_optimistic::verify(db)?;
     scalar_values::verify(db)?;
     decimal_values::verify(db)?;
     generated_values::verify(db)
@@ -172,7 +174,7 @@ fn mysql_generated_checks(
     Ok(())
 }
 fn page_entry(backend: &str, address: &str) -> Result<(), String> {
-    macro_rules! bootstrap { ($clock:literal) => { concat!("CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7);CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1,owner BIGINT NOT NULL DEFAULT 9);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits(id,payload,version) VALUES(42,10,9223372036854775807);CREATE TABLE public.portable_scalars(id BIGINT PRIMARY KEY,due DATE DEFAULT '2000-02-29',clock_time ", $clock, " DEFAULT '12:34:56.123456',flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1)") }; }
+    macro_rules! bootstrap { ($clock:literal) => { concat!("CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7);CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);CREATE TABLE public.portable_owned_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1,owner BIGINT NOT NULL DEFAULT 9);CREATE TABLE public.portable_owned_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_owned_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));CREATE TABLE public.portable_tickets(id BIGINT PRIMARY KEY,queue BIGINT NOT NULL,priority BIGINT NOT NULL);CREATE TABLE public.portable_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1);CREATE TABLE public.portable_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL REFERENCES portable_edits(id),version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version));INSERT INTO public.portable_edits VALUES(42,10,9223372036854775807);CREATE TABLE public.portable_scalars(id BIGINT PRIMARY KEY,due DATE DEFAULT '2000-02-29',clock_time ", $clock, " DEFAULT '12:34:56.123456',flag BOOLEAN DEFAULT FALSE,note VARCHAR(64) DEFAULT 'fallback-note',label VARCHAR(64) NOT NULL DEFAULT 'fallback-label',version BIGINT NOT NULL DEFAULT 1)") }; }
     const BOOTSTRAP: &str = bootstrap!("TIME(6)");
     const SQLITE_BOOTSTRAP: &str = bootstrap!("TEXT");
     match backend {
@@ -186,6 +188,7 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             association_joins::check(&db)?;
             association_children::check(&db)?;
             ticket_edits::check(&db)?;
+            owned_optimistic::check(&db)?;
             ticket_edits::race_checks(&db, backend == "sqlite")?;
             scalar_values::check(&db)?;
             decimal_values::check(&db)?;
@@ -202,6 +205,7 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             association_joins::check(&db)?;
             association_children::check(&db)?;
             ticket_edits::check(&db)?;
+            owned_optimistic::check(&db)?;
             ticket_edits::race_checks(&db, backend == "sqlite")?;
             scalar_values::check(&db)?;
             decimal_values::check(&db)?;
@@ -224,6 +228,7 @@ fn page_entry(backend: &str, address: &str) -> Result<(), String> {
             association_children::check(&db)?;
             ticket_pages::check(&db).map_err(|e| format!("MySQL pages/ticket pages: {e}"))?;
             ticket_edits::check(&db).map_err(|e| format!("MySQL pages/version/history: {e}"))?;
+            owned_optimistic::check(&db)?;
             ticket_edits::race_checks(&db, backend == "sqlite")
                 .map_err(|e| format!("MySQL pages/concurrent classification: {e}"))?;
             scalar_values::check(&db).map_err(|e| format!("MySQL pages/scalars/Date: {e}"))?;

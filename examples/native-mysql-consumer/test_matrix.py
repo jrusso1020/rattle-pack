@@ -10,7 +10,7 @@ phase_lines=[line.strip() for line in workflow.splitlines() if line.strip().star
 assert len(phase_lines)==1
 flow=phase_lines[0].split(':',1)[1].strip();assert flow.startswith('[') and flow.endswith(']')
 assert tuple(value.strip() for value in flow[1:-1].split(','))==PHASES
-assert len(PHASES)==7 and len(set(PHASES))==7
+assert len(PHASES)==8 and len(set(PHASES))==8
 for bad in ('','all','unknown'):
     with patch.dict(os.environ,{'MYSQL_PROOF_PHASE':bad}):
         try:guard.command('',None,None,None,None);raise AssertionError('invalid phase admitted')
@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as directory:
             folder=phase_folder(phase)/'scenarios'/name;folder.mkdir(parents=True)
             (folder/'receipt.json').write_text(json.dumps(scenario_policy.receipt(name,source,inventory)))
     names=[name for phase in PHASES for name in scenarios_for(phase)]
-    assert len(names)==7 and len(set(names))==7 and set(names)==set(scenario_policy.SCENARIOS)
+    assert len(names)==8 and len(set(names))==8 and set(names)==set(scenario_policy.SCENARIOS)
     raw_spec=importlib.util.spec_from_file_location('raw_gate',native.parent/'blob-driver/gate.py');raw=importlib.util.module_from_spec(raw_spec);raw_spec.loader.exec_module(raw)
     nested=phase_folder('driver')/'raw-blob/receipt.json';nested.parent.mkdir()
     raw_value={'status':'passed','source':source,'inventory':inventory,'premises':raw.PREMISES,'checks':raw.CHECKS}

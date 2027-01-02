@@ -28,7 +28,7 @@ class Checks(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=pathlib.Path(d)
    with patch.object(gate.subprocess,'run') as run:
-    for phase in ['main','associations','nested','savepoint','scalars','generated']:gate.after_phase(phase,p,p)
+    for phase in ['main','associations','nested','savepoint','owned','scalars','generated']:gate.after_phase(phase,p,p)
     run.assert_not_called()
     with self.assertRaises(RuntimeError):gate.after_phase('all',p,p)
     (p/'raw-blob').mkdir()
