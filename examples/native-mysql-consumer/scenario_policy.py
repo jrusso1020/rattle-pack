@@ -5,11 +5,11 @@ COVERAGE={'bulk_insert':'plain-multirow/17rows-four-chunks/authoritative-count/N
 PREMISES=sorted('pack_mysql_native::boundary::'+n for n in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
 SAVEPOINT_PREMISE='pack_mysql_native::adapter::savepoint_boundary::mn_savepoint'
 def premises_for(name):
- if name=='bulk_insert':return sorted(PREMISES+['pack_mysql_native::adapter::bulk_boundary::mn_execute_count'])
+ if name=='bulk_insert':return sorted(PREMISES+['pack_mysql_native::adapter::bulk_boundary::mn_execute_count','pack_mysql_native::adapter::bulk_boundary::mn_tx_active'])
  return sorted(PREMISES+[SAVEPOINT_PREMISE]) if name=="savepoint_recovery" else PREMISES
 def receipt(name,source,inventory):
  if name not in SCENARIOS:raise ValueError('unexpected scenario')
- return {'scenario':name,'source':source,'inventory':inventory,'coverage':COVERAGE[name],'premises':premises_for(name),'modes':['create','verify'],'checks':['analysis','authenticated_model_cache','conditional_build','actual_expected_premises']+(['savepoint_engine_active_duplicate_autoend_kill_no_reconnect'] if name=='savepoint_recovery' else []),'status':'passed'}
+ return {'scenario':name,'source':source,'inventory':inventory,'coverage':COVERAGE[name],'premises':premises_for(name),'modes':['create','verify'],'checks':['analysis','authenticated_model_cache','conditional_build','actual_expected_premises']+(['savepoint_engine_active_duplicate_autoend_kill_no_reconnect'] if name=='savepoint_recovery' else ['transaction_held_mdl_engine_trigger_admission','real_myisam_trigger_rejection_no_side_effects','metadata_lock_concurrent_ddl'] if name=='bulk_insert' else []),'status':'passed'}
 def validate_all(root,source,inventory):
  paths=list(root.rglob('receipt.json'))
  expected={root/name/'receipt.json' for name in SCENARIOS}

@@ -734,9 +734,14 @@ Whole-batch preflight requires the public schema, explicit canonical non-NULL Id
 for every row, at most 16 bindings per chunk, bounded Text/NULL transport and
 8192-byte generated SQL. DEFAULT VALUES, conflicts/upserts, source inserts, Binary,
 UPDATE-all and DELETE-all remain rejected before bulk SQL execution. Empty input
-opens no transaction. Physical table metadata is checked inside the transaction
-before mutation: InnoDB and zero triggers are required, with a stable schema and
-no concurrent DDL. This metadata check necessarily performs IO.
+opens no transaction. Inside the live transaction, a safely quoted zero-row prepared SELECT first
+acquires the target table's transaction-duration metadata lock. Only then are
+InnoDB and zero triggers checked, followed by active-transaction checks before
+mutation and after execution. External DDL must wait until transaction end; no
+global lock is used. These checks necessarily perform IO. This adapter uses its
+fixed localhost root/public test connection. A different credential model needs
+SELECT and complete trigger/engine catalog visibility; restricted metadata
+visibility is not an established supported configuration.
 
 Cargo reads `mysql_stmt_affected_rows` from the same successful owned statement
 before finalization. Native bulk uses a separate combined execute/count operation
@@ -750,8 +755,10 @@ four chunks and middle/final duplicate failures followed by independent reopen.
 A new fixed MySQL bulk shard loads only that helper. Native support is opt-in via
 `//experiments/mysql/native/bulk:pack_mysql_native` (same Mysql API; do not link both
 variants). Its declared conditional policy is old nine contracts plus
-`pack_mysql_native::adapter::bulk_boundary::mn_execute_count`; default imports
-remain old nine. The bounded counter theorem proves only its foreign result bound.
+`pack_mysql_native::adapter::bulk_boundary::mn_execute_count` and
+`pack_mysql_native::adapter::bulk_boundary::mn_tx_active`; default imports remain
+old nine. The latter explicitly exposes the existing no-reconnect DO-0-refreshed
+transaction state operation rather than silently extending old contracts. The bounded counter theorem proves only its foreign result bound.
 Local Cargo compilation/no-IO tests, native compilation, C tests and SQLite runtime
 passed; actual MySQL bulk engine execution, configured Bazel/full qualified
 verdict and shard timing remain pending normal hosted acceptance.
@@ -760,3 +767,13 @@ The exact MySQL bulk branch also requires all three independent SQLite jobs and
 their five strict receipts. Existing MySQL shards remain, with unchanged resource
 caps and source/cache/graph checks. No multi-row RETURNING, arbitrary bulk mutation
 or named-target upsert equivalence is claimed.
+
+The hosted bulk shard must run a real two-connection prepared-SELECT MDL probe:
+concurrent ALTER times out while the transaction remains active, succeeds after
+rollback, and SHOW CREATE verifies restoration. It must reject a real MyISAM target
+and an InnoDB target with a BEFORE INSERT trigger writing to a MyISAM side table,
+with exact Unsupported errors and zero physical mutations. Only after cleanup
+may the positive 17-row fixture and reopened physical checks produce the strict
+receipt. New engine probes and the full eleven-premise verdict remain pending
+hosted execution. The count unit test includes the actual production client helper
+with only Connector I/O stubbed.

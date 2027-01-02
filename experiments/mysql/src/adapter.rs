@@ -369,9 +369,14 @@ impl pack_db::BulkSession for MysqlSession {
             return Err(Error::Bindings);
         }
         self.run(|connection|{
-            if connection.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"InnoDB") {return Err(Error::Result);}
-            if connection.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"0") {return Err(Error::Result);}
+            if !connection.tx_active()? {return Err(Error::Unusable);}
+            let lock_sql=format!("SELECT `id` FROM `{}`.`{}` WHERE 1 = 0",d.schema,d.table);
+            if !connection.rows(&lock_sql,&[],0)?.is_empty() || !connection.tx_active()? {return Err(Error::Unusable);}
+            if connection.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"InnoDB") {return Err(Error::Unsupported);}
+            if connection.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"0") {return Err(Error::Unsupported);}
+            if !connection.tx_active()? {return Err(Error::Unusable);}
             let count=connection.execute_count(&sql,&statement.bindings().iter().filter_map(|v|v.as_deref().map(Some)).collect::<Vec<_>>())?;
+            if !connection.tx_active()? {return Err(Error::Unusable);}
             if count>d.rows as u64{return Err(Error::Result);}
             Ok(count)
         })

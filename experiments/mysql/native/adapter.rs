@@ -525,13 +525,18 @@ impl pack_db::BulkSession for MysqlSession {
    for (i,column) in d.columns.iter().enumerate(){if i!=0{sql.push_str(", ");}sql.push_str(&format!("`{column}`"));}sql.push_str(") VALUES ");
    for row in 0..d.rows{if row!=0{sql.push_str(", ");}sql.push('(');for col in 0..d.columns.len(){if col!=0{sql.push_str(", ");}sql.push_str(if statement.bindings()[row*d.columns.len()+col].is_some(){"?"}else{"NULL"});}sql.push(')');}
    if sql.len()>8192{return Err(Error::Statement);}
+   if bulk_boundary::mn_tx_active(c.id)!=1{return Err(Error::Unusable);}
+   let lock_sql=format!("SELECT `id` FROM `{}`.`{}` WHERE 1 = 0",d.schema,d.table);
+   if !c.rows(&lock_sql,&[],1)?.is_empty()||bulk_boundary::mn_tx_active(c.id)!=1{return Err(Error::Unusable);}
    let engine=c.rows("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())],2)?;
    if engine.len()!=1||engine[0].len()!=1||engine[0][0].as_deref()!=Some(&b"InnoDB"[..]){return Err(Error::Unsupported);}
    let triggers=c.rows("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())],2)?;
    if triggers.len()!=1||triggers[0].len()!=1||triggers[0][0].as_deref()!=Some(&b"0"[..]){return Err(Error::Unsupported);}
+   if bulk_boundary::mn_tx_active(c.id)!=1{return Err(Error::Unusable);}
    if crate::boundary::mn_prepare(c.id,sql.as_bytes())!=0{return Err(Error::Statement);}
    let mut index=0u32;for value in statement.bindings(){if let Some(bytes)=value{if crate::boundary::mn_bind(c.id,index,bytes)!=0{return Err(Error::Bindings);}index+=1;}}
    let mut affected=0;if bulk_boundary::mn_execute_count(c.id,&mut affected)!=0{return Err(Error::Execute);}
+   if bulk_boundary::mn_tx_active(c.id)!=1{return Err(Error::Unusable);}
    if affected>d.rows as u64{return Err(Error::Result);}Ok(affected)
   })
  }

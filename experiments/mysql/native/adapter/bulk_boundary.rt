@@ -1,3 +1,4 @@
 unsafe extern "C" {
+ #[total] pub(crate) safe fn mn_tx_active(id:u64)->u32 ensures {result ≤ 2};
  #[total] pub(crate) safe fn mn_execute_count(id:u64,out:&mut u64)->u32 requires {out.old ≡ 0} ensures {result ≤ 1} ensures {out.new ≤ 16};
 }

@@ -74,6 +74,9 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
       probe=report/'savepoint-engine'
       subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(vendor/'experiments/mysql/c/test_savepoint_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
       subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
+     if scenario=='bulk_insert':
+      import bulk_admission
+      bulk_admission.check(binary,os.environ['MYSQL_TEST_PORT'],os.environ.get('MYSQL_CONTAINER',''),report,log,vendor)
      for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
      if scenario=='bulk_insert':
       container=os.environ.get('MYSQL_CONTAINER','')

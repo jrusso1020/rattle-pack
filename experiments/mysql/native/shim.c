@@ -80,5 +80,5 @@ uint32_t mn_savepoint(uint64_t id,uint32_t action,uint64_t mark){
 extern int pm_execute_count(void*,unsigned long long*);
 uint32_t mn_execute_count(uint64_t id,uint64_t*out){*out=0;pthread_mutex_lock(&lock);int i=find(id);uint32_t result=1;
  if(i>=0){slots[i].metadata_ready=0;slots[i].insert_sql=0;slots[i].key=0;slots[i].affected=0;
- unsigned long long n=0;if(slots[i].statement&&!pm_execute_count(slots[i].statement,&n)&&n<=16){*out=(uint64_t)n;result=0;}}
+ unsigned long long n=0;if(slots[i].statement&&pm_tx_active(slots[i].connection)==1&&!pm_execute_count(slots[i].statement,&n)&&n<=16&&pm_tx_active(slots[i].connection)==1){*out=(uint64_t)n;result=0;}}
  pthread_mutex_unlock(&lock);return result;}
