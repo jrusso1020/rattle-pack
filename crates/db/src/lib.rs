@@ -821,8 +821,8 @@ pub use pack_model::migration_modules;
 pub use pack_model::{
     associations, cast, count_rows, db_enum, embed, migration, model, schema, validate, Aggregate,
     Aggregates, ArrayElement, AssociationKey, AtDepth, BatchCursor, BelongsTo, Binary, BindValue,
-    BuildError, BulkResult, BulkSession, BulkStatement, CastValue, Changeset, CheckedWriteResult,
-    ChildChange, Column, CompositeBelongsTo, CompositeHasMany, CompositeNested,
+    BuildError, BulkInsertDescriptor, BulkResult, BulkSession, BulkStatement, CastValue, Changeset,
+    CheckedWriteResult, ChildChange, Column, CompositeBelongsTo, CompositeHasMany, CompositeNested,
     CompositeNestedChangeset, Conflict, ConstraintKind, Correlation, Creation, CreationResult, Cte,
     CtePage, CursorKey, CustomField, Date, Decimal, Delete, Dialect, Edit, EmbedChange, EmbedError,
     EmbedField, EmbedListError, EmbedPatch, EmbedSegment, EmbedValue, Embedded, EmbeddedRecord,

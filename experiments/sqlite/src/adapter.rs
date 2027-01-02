@@ -684,3 +684,61 @@ impl Drop for TypedSqliteTransaction {
         }
     }
 }
+
+impl BulkSession for SqliteSession {
+    fn execute_bulk(&mut self, statement: &BulkStatement) -> Result<u64, String> {
+        if !statement.supports_dialect(Dialect::Sqlite) {
+            return Err("unsupported bulk shape or transport".into());
+        }
+        let descriptor = statement
+            .insert_descriptor()
+            .ok_or("plain bulk insert required")?;
+        let width = descriptor.columns.len();
+        if width == 0
+            || descriptor.rows == 0
+            || descriptor.rows.checked_mul(width) != Some(statement.bindings().len())
+            || statement.bindings().len() > 16
+        {
+            return Err("bulk shape bound".into());
+        }
+        let columns = descriptor
+            .columns
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = (0..descriptor.rows)
+            .map(|row| {
+                format!(
+                    "({})",
+                    (0..width)
+                        .map(|column| format!("?{}", row * width + column + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO \"{}\".\"{}\" ({columns}) VALUES {values}",
+            descriptor.schema, descriptor.table
+        );
+        if sql.len() > 8192 {
+            return Err("bulk SQL bound".into());
+        }
+        self.run(|connection| {
+            let count = connection.insert_count(
+                &sql,
+                &statement
+                    .bindings()
+                    .iter()
+                    .map(|value| value.as_deref())
+                    .collect::<Vec<_>>(),
+            )?;
+            if count > descriptor.rows as u64 {
+                return Err("bulk affected count".into());
+            }
+            Ok(count)
+        })
+    }
+}

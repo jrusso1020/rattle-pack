@@ -415,6 +415,14 @@ pub trait Database {
         if statements.is_empty() {
             return Ok(0);
         }
+        if statements
+            .iter()
+            .any(|statement| !statement.supports_dialect(self.dialect()))
+        {
+            return Err(TransactionError::Operation(WriteError::Build(
+                super::BuildError::UnsupportedDialect,
+            )));
+        }
         self.transaction(|tx| run_batch(tx, statements))
     }
 

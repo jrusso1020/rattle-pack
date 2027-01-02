@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""One fixed independent conditional bulk-insert consumer; no fallback."""
+import hashlib,importlib.util,json,os,pathlib,shutil,sqlite3,subprocess,tarfile,tempfile
+repo=pathlib.Path(__file__).resolve().parents[1]
+source=subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
+names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+inventory={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in names if n}
+subprocess.run(['git','diff','--quiet','HEAD'],cwd=repo,check=True)
+bazel=os.environ['BAZEL'];rattle=os.environ['RATTLE']
+cache=os.environ.get('BAZEL_DISK_CACHE')
+if os.environ.get('SQLITE_REQUIRE_MAIN_SEED')!='1' or not cache or not pathlib.Path(cache).is_dir():raise RuntimeError('verified matching model cache required')
+report=pathlib.Path(os.environ['TMPDIR']).parent/'sqlite-proof-report';report.mkdir(exist_ok=True)
+if (report/'receipt.json').exists():raise RuntimeError('fresh bulk-insert receipt required')
+with tempfile.TemporaryDirectory(prefix='sqlite-bulk-insert-') as directory:
+ work=pathlib.Path(directory);vendor=work/'vendor';vendor.mkdir();archive=work/'source.tar'
+ with archive.open('wb') as output:subprocess.run(['git','archive','HEAD'],cwd=repo,stdout=output,check=True)
+ with tarfile.open(archive) as archived:archived.extractall(vendor,filter='data')
+ (report/'package-source.txt').write_text('\n'.join(source)+'\narchive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')
+ client=work/'consumer';client.mkdir();(client/'src').mkdir();example=vendor/'examples/native-bulk-insert-consumer'
+ for src,dst in [('MODULE.bazel','MODULE.bazel'),('BUILD.bazel','BUILD.bazel'),('src/main.rs','src/main.rs')]:shutil.copy2(example/src,client/dst)
+ flags=['--override_module=rattle='+rattle,'--override_module=rattle_pack='+str(vendor),'--define=checked=take','--jobs=1','--sandbox_default_allow_network=false','--disk_cache='+cache,'--nocache_test_results','--modify_execution_info=^(?!Rattle(Theorem|Contracts)$).*=+no-cache']
+ spec=importlib.util.spec_from_file_location('cache_watch',repo/'scripts/sqlite-cache-watch.py');watch=importlib.util.module_from_spec(spec);spec.loader.exec_module(watch)
+ def analyze(name,target):
+  def query(kind,*args):
+   text=subprocess.check_output([bazel,kind,*flags,*args],cwd=client,text=True)
+   (report/(name+'-'+kind+'.json')).write_text(text)
+   return json.loads(text)
+  roots=query('cquery','--output=starlark','--starlark:expr=[[f.path for f in target.files.to_list()], [f.path for f in target.output_groups._validation.to_list()] if hasattr(target.output_groups, "_validation") else []]',target)
+  graph=query('aquery','--output=jsonproto','--include_artifacts','--include_commandline','deps('+target+')')
+  return roots,graph
+ with (report/'package-build.log').open('w') as log:
+  subprocess.run([bazel,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
+  configured=analyze('consumer','//:consumer')
+  spec=importlib.util.spec_from_file_location('graph_check',vendor/'experiments/mysql/native/graph_check.py');graph=importlib.util.module_from_spec(spec);spec.loader.exec_module(graph)
+  closure=graph.validate(*configured,backend='sqlite')
+  helpers=['bulk_insert','owned_version_delete','owned_optimistic','nested_create','savepoint_recovery','association_children','association_joins','ticket_pages','ticket_edits']
+  present={name for name in helpers if any(path=='examples/portable-db/src/'+name+'.rs' or path.endswith('/examples/portable-db/src/'+name+'.rs') for path in closure['source_inputs'])}
+  if present!={'bulk_insert'}:raise RuntimeError('bulk-insert source closure includes missing or unrelated helper')
+  (report/'validated-closure.json').write_text(json.dumps(closure,indent=2))
+  prime='@rattle_pack//ci:model-tests'
+  expected=watch.expected_from_graph(configured,analyze('preflight',prime))
+  (report/'expected-cache-actions.json').write_text(json.dumps(expected,sort_keys=True,indent=2))
+  spawn=report/'cache-preflight.json'
+  watch.monitored([bazel,'build',*flags,'--execution_log_json_file='+str(spawn),prime],client,log,pathlib.Path(rattle)/'build/rattle',report,180)
+  watch.require_hits(spawn.read_text(),expected)
+  try:watch.monitored([bazel,'build',*flags,'//:consumer'],client,log,pathlib.Path(rattle)/'build/rattle',report,3900)
+  finally:
+   artifacts=client/'bazel-bin'
+   for artifact in artifacts.rglob('*') if artifacts.exists() else []:
+    if artifact.is_file() and (artifact.name.endswith('.verdict') or artifact.name.endswith('.verdict.axioms')):
+     destination=report/'artifacts'/artifact.relative_to(artifacts);destination.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(artifact,destination)
+  binary=client/'bazel-bin/consumer'
+  axioms=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
+  actual=sorted(line.split()[1].rstrip(',') for line in axioms.splitlines() if line.startswith('axiom '))
+  expected=sorted(['pack_sqlite::boundary::'+name for name in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_shape','ps_finalize','ps_script','ps_in_transaction']]+['pack_sqlite::adapter::bulk_boundary::ps_changes'])
+  if actual!=expected:raise RuntimeError('unexpected bulk-insert premises')
+  (report/'package-axioms.txt').write_text(axioms)
+  database=work/'persistent.db'
+  with sqlite3.connect(database) as connection:connection.executescript('CREATE TABLE portable_bulk_rows(id INTEGER PRIMARY KEY,value BIGINT NOT NULL,optional BIGINT NULL);')
+  for mode in ['create','verify']:subprocess.run([str(binary),str(database),mode],check=True,stdout=log,stderr=subprocess.STDOUT)
+  with sqlite3.connect(database) as connection:
+   rows=connection.execute('SELECT id,value,optional FROM portable_bulk_rows ORDER BY id').fetchall()
+   if rows!=[(key,9,None if key%2 else 8) for key in range(1,18)]:raise RuntimeError('bulk physical reopen mismatch')
+   (report/'physical-rows.json').write_text(json.dumps(rows))
+ current_source=subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines()
+ current_names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+ current_inventory={name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in current_names if name}
+ if current_source!=source or current_inventory!=inventory:raise RuntimeError('source changed during bulk-insert acceptance')
+ receipt={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','actual_eleven_premises','create','verify','physical_multirow_count_atomic_rollback_reopen','plain_multirow_insert_chunk_counts_null_middle_last_rollback_reopen'],'scope':'independent plain bulk-insert consumer'}
+ (report/'receipt.json').write_text(json.dumps(receipt,sort_keys=True))

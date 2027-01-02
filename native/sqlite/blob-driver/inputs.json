@@ -5,6 +5,6 @@
   "blob_shim.c": "8dc14fdc6cc80012be99e182d64c301ad8beb129bb47fc9117332f3d6f55d5a4",
   "proofs/Lib.antt": "24e82b583806c68ea74ac941ecfc520565b0177c4fa8bf7edc2d8073eaa7659f",
   "../adapter/boundary.rt": "9da90a47acfda70f25f33250950cc963d96bc20514351e3071c1a4ba15f4ef33",
-  "../adapter/shim.c": "21492e13ccf99ccb06fb23e727d41daadb82e423e916271e48266b18ba9e3e95",
+  "../adapter/shim.c": "7519dee5213f6554de60002dce3c38f2881bf2e289b8afa8537287b183180fb9",
   "run.py": "6c071e2c53120b53e3712f205c03f4aa14c039350cb00d424709c9aff97259d6"
 }

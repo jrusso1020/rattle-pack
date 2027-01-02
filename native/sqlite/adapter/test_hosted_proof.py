@@ -196,4 +196,12 @@ class Guard(unittest.TestCase):
             self.assertEqual(result.exception.code,7)
             self.assertEqual(run.call_args.args[0],[h.sys.executable,'scripts/native-sqlite-version-delete-package'])
 
+    def test_bulk_receipt_rejects_missing_stale_and_partial(self):
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':h.BULK_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_eleven_premises','create','verify','physical_multirow_count_atomic_rollback_reopen','plain_multirow_insert_chunk_counts_null_middle_last_rollback_reopen'],'scope':'independent plain bulk-insert consumer'}
+        h.validate_bulk_receipt(good,['head','tree'],{'x':'hash'})
+        with self.assertRaises(RuntimeError):h.validate_bulk_receipt(None,['head','tree'],{'x':'hash'})
+        for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',[]),('status','diagnostic')]:
+            value=dict(good);value[key]=bad
+            with self.assertRaises(RuntimeError):h.validate_bulk_receipt(value,['head','tree'],{'x':'hash'})
+
 if __name__=='__main__':unittest.main()
