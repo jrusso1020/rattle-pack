@@ -17,13 +17,13 @@ class Scenarios(unittest.TestCase):
    with self.assertRaises(ValueError):p.validate_all(root,source,inventory)
  def test_packaging_excludes_other_roots_and_refuses_missing_source(self):
   example=pathlib.Path(__file__).resolve().parent
-  helpers={'crud':None,'pages':'ticket_pages','history':'ticket_edits','association':'association_children','join':'association_joins','nested_create':'nested_create','savepoint_recovery':'savepoint_recovery','owned_optimistic':'owned_optimistic'}
+  helpers={'crud':None,'pages':'ticket_pages','history':'ticket_edits','association':'association_children','join':'association_joins','nested_create':'nested_create','savepoint_recovery':'savepoint_recovery','owned_optimistic':'owned_optimistic','owned_version_delete':'owned_version_delete'}
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d)
    for name in p.SCENARIOS:
     client=root/name;p.package(example,client,name)
     self.assertEqual({str(f.relative_to(client)) for f in client.rglob('*') if f.is_file()},{'MODULE.bazel','BUILD.bazel','src/main.rs'})
-    special={'association':'native-association-consumer','join':'native-join-consumer','nested_create':'native-nested-consumer','savepoint_recovery':'native-savepoint-consumer','owned_optimistic':'native-owned-optimistic-consumer'}
+    special={'association':'native-association-consumer','join':'native-join-consumer','nested_create':'native-nested-consumer','savepoint_recovery':'native-savepoint-consumer','owned_optimistic':'native-owned-optimistic-consumer','owned_version_delete':'native-version-delete-consumer'}
     source=(example.parent/special[name]/'src/main.rs') if name in special else (example/('src/'+name+'.rs'))
     self.assertEqual((client/'src/main.rs').read_bytes(),source.read_bytes())
     tree=ast.parse((client/'BUILD.bazel').read_text())
@@ -41,7 +41,7 @@ class Scenarios(unittest.TestCase):
    empty=root/'missing';empty.mkdir();(empty/'MODULE.bazel').write_text('module')
    with self.assertRaises(FileNotFoundError):p.package(empty,root/'rejected','crud')
  def test_configured_graph_excludes_other_helpers(self):
-  for name,own in [('crud',None),('pages','ticket_pages'),('history','ticket_edits'),('association','association_children'),('join','association_joins'),('nested_create','nested_create'),('savepoint_recovery','savepoint_recovery'),('owned_optimistic','owned_optimistic')]:
+  for name,own in [('crud',None),('pages','ticket_pages'),('history','ticket_edits'),('association','association_children'),('join','association_joins'),('nested_create','nested_create'),('savepoint_recovery','savepoint_recovery'),('owned_optimistic','owned_optimistic'),('owned_version_delete','owned_version_delete')]:
    sources=[] if own is None else ['external/rattle_pack/examples/portable-db/src/'+own+'.rs']
    p.validate_graph(name,{'source_inputs':sources})
    if own:p.validate_graph(name,{'source_inputs':['examples/portable-db/src/'+own+'.rs']})

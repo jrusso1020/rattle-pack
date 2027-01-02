@@ -10,7 +10,7 @@ class Bootstrap(unittest.TestCase):
         self.assertIn('--database=public',command)
         self.assertIn('CREATE TRIGGER generated_side',options['input'])
         statements='\n'.join(line for line in options['input'].splitlines() if not line.startswith('--'))
-        self.assertEqual(statements.count(';'),20)
+        self.assertEqual(statements.count(';'),22)
         association = [
             'CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL)',
             'INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7)',
@@ -20,10 +20,13 @@ class Bootstrap(unittest.TestCase):
             'INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9)',
         ]
         actual=[statement.strip() for statement in statements.split(';') if statement.strip()]
-        self.assertEqual(actual[-8:-2],association)
-        self.assertEqual(actual[-2:],[
+        self.assertEqual(actual[-10:-4],association)
+        self.assertEqual(actual[-4:-2],[
             'CREATE TABLE public.portable_owned_edits(id BIGINT PRIMARY KEY,payload BIGINT NOT NULL,version BIGINT NOT NULL DEFAULT 1,owner BIGINT NOT NULL DEFAULT 9) ENGINE=InnoDB',
             'CREATE TABLE public.portable_owned_history(id BIGINT PRIMARY KEY,ticket BIGINT NOT NULL,version BIGINT NOT NULL,payload BIGINT NOT NULL,UNIQUE(ticket,version),FOREIGN KEY(ticket) REFERENCES public.portable_owned_edits(id)) ENGINE=InnoDB'])
+        self.assertEqual(actual[-2:],[
+            'CREATE TABLE public.portable_version_deletes(id BIGINT PRIMARY KEY,owner BIGINT NOT NULL,payload BIGINT NOT NULL,version BIGINT NOT NULL) ENGINE=InnoDB',
+            'CREATE TABLE public.portable_delete_audit(id BIGINT PRIMARY KEY,value BIGINT NOT NULL) ENGINE=InnoDB'])
         self.assertEqual(actual[:3],[
             'CREATE TABLE public.portable_savepoint_rows(id BIGINT PRIMARY KEY,label VARCHAR(20) NOT NULL UNIQUE) ENGINE=InnoDB',
             'CREATE TABLE public.portable_nested_boards(id BIGINT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(20) NOT NULL) ENGINE=InnoDB',

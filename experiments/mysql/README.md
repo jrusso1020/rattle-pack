@@ -55,7 +55,8 @@ No PostgreSQL SQL is rewritten; no RETURNING rows are fabricated from bindings.
 Existing PostgreSQL/SQLite SQL and binding paths remain unchanged.
 
 Unsupported before execution: missing caller ID, auto-ID-only/DEFAULT VALUES inserts,
-association-source inserts, conflict/upsert, arbitrary guards, versioned deletes, resets,
+association-source inserts, conflict/upsert, arbitrary guards, unowned or arbitrarily
+scoped versioned deletes, resets,
 updated-at behavior and compound/alternative keys. Typed reads currently support
 scalar eq/gt/lt predicates, AND/OR groups, nonnullable cursors and ordinary
 ASC/DESC ordering in `Select`; other generated forms reject explicitly.
@@ -315,3 +316,11 @@ interference. Required existing hosted gate checks real state transitions, stale
 status, KILL/no reconnect/uncommitted rollback, separate-process model reopen and
 physicalSQL. Local stubs/compile are NOT real engine/formal passes; those remain
 normalCI pending. Existing12GiB/16GiBswap/3900aggregate/legacy3roots unchanged.
+
+Compare-only versioned DELETE admits exactly id, a canonical Id owner and the
+builder-declared lock version. It retains all predicates in the locking match and
+mutation; MAX is accepted without incrementing. Existing owner-scoped current
+classification returns Conflict for a stale matching owner and Missing for wrong
+owner or missing identity. See the independent
+[acceptance scope](../../examples/portable-db/PARITY.md#compare-only-owned-version-delete).
+MySQL runtime and full conditional proof acceptance of this new slice remain pending.

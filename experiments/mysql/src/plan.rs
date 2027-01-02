@@ -46,7 +46,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
     let mut version = None;
     let (key, sql, mut bindings) = match d.kind {
         WriteKind::Insert => {
-            if !d.equalities.is_empty() || d.increment.is_some() {
+            if !d.equalities.is_empty() || d.increment.is_some() || d.compare_version.is_some() {
                 return None;
             }
             let key = d
@@ -83,6 +83,34 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
             )
         }
         WriteKind::Update | WriteKind::Delete => {
+            let compared_delete = d.compare_version.is_some_and(|column| {
+                d.kind == WriteKind::Delete
+                    && d.increment.is_none()
+                    && d.assignments.is_empty()
+                    && column != "id"
+                    && d.columns.contains(&column)
+                    && d.equalities.len() == 3
+                    && d.equalities
+                        .iter()
+                        .all(|(_, value)| Id::parse(value).is_some())
+                    && d.equalities
+                        .iter()
+                        .filter(|(name, _)| *name == column)
+                        .count()
+                        == 1
+                    && d.equalities[1..]
+                        .iter()
+                        .filter(|(name, _)| *name != column)
+                        .count()
+                        == 1
+                    && d.equalities[1..]
+                        .iter()
+                        .filter(|(name, _)| *name != column)
+                        .all(|(owner, _)| *owner != "id" && d.columns.contains(owner))
+            });
+            if d.compare_version.is_some() && !compared_delete {
+                return None;
+            }
             let owned_scope = matches!(d.kind, WriteKind::Update | WriteKind::Delete)
                 && d.increment.is_none()
                 && d.equalities.len() == 2
@@ -121,6 +149,7 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                         })
             });
             if (!owned_scope
+                && !compared_delete
                 && !owned_version
                 && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
                 || d.equalities[0].0 != "id"
@@ -320,6 +349,51 @@ mod owned_scope_tests {
             .set(Versioned::payload()?, &id(12))?
             .statement()?;
         assert!(render(extra.descriptor().unwrap()).is_none());
+        Ok(())
+    }
+    #[test]
+    fn scoped_delete_compares_without_increment_even_at_max() -> Result<(), BuildError> {
+        for first in [false, true] {
+            let delete = Versioned::delete(Versioned::id()?, &id(7))?;
+            let delete = if first {
+                delete
+                    .expect_version(id(i64::MAX))?
+                    .filter(Versioned::owner()?, &id(9))?
+            } else {
+                delete
+                    .filter(Versioned::owner()?, &id(9))?
+                    .expect_version(id(i64::MAX))?
+            };
+            let statement = delete.statement()?;
+            let descriptor = statement.descriptor().unwrap();
+            assert_eq!(descriptor.increment, None);
+            assert_eq!(descriptor.compare_version, Some("version"));
+            let plan = render(descriptor).unwrap();
+            assert!(plan.version.is_none());
+            assert_eq!(plan.mutation_bindings(&vec![]).unwrap(), plan.predicates);
+            let predicates = if first {
+                "`id` = ? AND `version` = ? AND `owner` = ?"
+            } else {
+                "`id` = ? AND `owner` = ? AND `version` = ?"
+            };
+            assert_eq!(
+                plan.sql,
+                format!("DELETE FROM `public`.`owned_versions` WHERE {predicates}")
+            );
+            assert!(plan
+                .matched_read
+                .ends_with(&format!("{predicates} LIMIT 2 FOR UPDATE")));
+        }
+        let arbitrary = Versioned::delete(Versioned::id()?, &id(7))?
+            .filter(Versioned::owner()?, &id(9))?
+            .filter(Versioned::payload()?, &id(11))?
+            .expect_version(id(1))?
+            .statement()?;
+        assert!(render(arbitrary.descriptor().unwrap()).is_none());
+        let unowned = Versioned::delete(Versioned::id()?, &id(7))?
+            .expect_version(id(1))?
+            .statement()?;
+        assert!(render(unowned.descriptor().unwrap()).is_none());
         Ok(())
     }
 }
