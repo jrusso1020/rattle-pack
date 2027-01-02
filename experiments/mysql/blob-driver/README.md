@@ -11,7 +11,7 @@ Both native processes now reject an actual 4096-byte result and a two-row scalar
 query. After verify, an independent mysql CLI checks exact HEX, OCTET_LENGTH,
 NULL, BLOB column metadata, oversized fixture size, rollback absence and duplicate
 fixture count. Final receipt creation follows these checks and source revalidation.
-The aggregate requires that nested driver receipt and all seven fixed-shard receipts.
+The aggregate requires that nested driver receipt and all eight fixed-shard receipts.
 
 The driver job reuses one full pinned layout for Bazel and native verification.
 Read-only measurements found a 1,212,013,077-byte compressed layer, native bin/toolchain components measured at 111,876,706 and 3,214,596,366 bytes,

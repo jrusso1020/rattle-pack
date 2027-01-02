@@ -9,7 +9,7 @@ def enabled(value):
 def validate(value,source,inventory):
  if value!={'kind':'typed_insert','status':'passed','source':source,'inventory':inventory,'premises':PREMISES,'checks':CHECKS}:raise ValueError('missing, stale or incomplete typed INSERT receipt')
 def after_phase(phase,repo,report,work,vendor,flags,watch,log):
- if phase not in ('main','associations','nested','savepoint','driver','scalars','generated'):raise ValueError('invalid phase')
+ if phase not in ('main','associations','nested','savepoint','driver','owned','scalars','generated'):raise ValueError('invalid phase')
  if not enabled(os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','')) or phase!='driver':return
  dest=report/'typed-insert'
  if dest.exists():raise RuntimeError('fresh typed INSERT report required')

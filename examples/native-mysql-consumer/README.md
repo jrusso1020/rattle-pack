@@ -137,14 +137,14 @@ can reach mn_insert_metadata even when an application does not request generatio
 This new C metadata contract is trusted, not proved C or SQL semantics. Earlier
 eight-premise results do not establish this changed adapter.
 
-Reports main/, associations/, nested/, savepoint/, driver/, scalars/ and generated/
+Reports main/, associations/, nested/, savepoint/, owned/, driver/, scalars/ and generated/
 each require complete configured closure,
 authenticated model-cache preflight, library typing/theorem and application verdict,
 then two-process engine acceptance. CI runs these independent table/fixture scopes
 as a fixed parallel matrix with fail-fast disabled. Each job retains its own
 3900-second service and 12 GiB RAM/16 GiB swap limits. The required aggregate
-accepts only all seven successful exact-head/tree/full-source-inventory receipts,
-the exact seven scenario receipts assigned to their fixed shard, the mandatory
+accepts only all eight successful exact-head/tree/full-source-inventory receipts,
+the exact eight scenario receipts assigned to their fixed shard, the mandatory
 raw-driver receipt and the typed receipt only on its existing authorized branch.
 Retries replace only the uniquely named artifact for that fixed phase; stale or
 missing receipts remain failures.
@@ -158,18 +158,20 @@ MYSQL_PROOF_PHASE=main python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=associations python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=nested python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=savepoint python3 examples/native-mysql-consumer/check.py
+MYSQL_PROOF_PHASE=owned python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=driver python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=scalars python3 examples/native-mysql-consumer/check.py
 MYSQL_PROOF_PHASE=generated python3 examples/native-mysql-consumer/check.py
 ```
 
-There is no implicit all-phases default. Complete acceptance requires all seven
+There is no implicit all-phases default. Complete acceptance requires all eight
 phases and their exact-source receipt aggregation. Direct invocation does not
 install the hosted resource guard; use `hosted_guard.py` for bounded execution.
 No new native verdict or engine result is established by source/guard tests alone.
 
 Fixed scenario ownership: main runs CRUD/pages/history, associations runs
 association/join, nested runs nested_create, and savepoint runs savepoint_recovery.
+Owned runs only owned_optimistic; the original history helper is restored.
 Driver always runs private raw acceptance and runs typed acceptance only under the
 unchanged owner-branch predicate. Scalars and generated are unchanged. Every job
 has its own disposable engine and authenticated source/cache evidence. The split

@@ -1,6 +1,6 @@
 """Fixed disjoint jobs; no caller-defined scenario selection."""
-PHASES=('main','associations','nested','savepoint','driver','scalars','generated')
-SCENARIOS_BY_PHASE={'main':('crud','pages','history'),'associations':('association','join'),'nested':('nested_create',),'savepoint':('savepoint_recovery',),'driver':(),'scalars':(),'generated':()}
+PHASES=('main','associations','nested','savepoint','owned','driver','scalars','generated')
+SCENARIOS_BY_PHASE={'main':('crud','pages','history'),'associations':('association','join'),'nested':('nested_create',),'savepoint':('savepoint_recovery',),'driver':(),'owned':('owned_optimistic',),'scalars':(),'generated':()}
 def scenarios_for(phase):
     if phase not in PHASES:raise ValueError('invalid phase')
     return SCENARIOS_BY_PHASE[phase]

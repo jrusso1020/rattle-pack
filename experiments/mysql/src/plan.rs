@@ -94,7 +94,35 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                     .assignments
                     .iter()
                     .any(|(name, _)| *name == d.equalities[1].0);
-            if (!owned_scope && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
+            let owned_version = d.increment.is_some_and(|version| {
+                d.kind == WriteKind::Update
+                    && version != "id"
+                    && d.equalities.len() == 3
+                    && d.equalities
+                        .iter()
+                        .all(|(_, value)| Id::parse(value).is_some())
+                    && d.equalities
+                        .iter()
+                        .filter(|(name, _)| *name == version)
+                        .count()
+                        == 1
+                    && d.equalities[1..]
+                        .iter()
+                        .filter(|(name, _)| *name != version)
+                        .count()
+                        == 1
+                    && d.equalities[1..]
+                        .iter()
+                        .filter(|(name, _)| *name != version)
+                        .all(|(owner, _)| {
+                            *owner != "id"
+                                && d.columns.contains(owner)
+                                && !d.assignments.iter().any(|(name, _)| name == owner)
+                        })
+            });
+            if (!owned_scope
+                && !owned_version
+                && d.equalities.len() != if d.increment.is_some() { 2 } else { 1 })
                 || d.equalities[0].0 != "id"
                 || d.assignments
                     .iter()
@@ -103,12 +131,13 @@ pub(super) fn render(d: &WriteDescriptor) -> Option<Plan> {
                 return None;
             }
             if let Some(column) = d.increment {
-                if d.kind != WriteKind::Update || column == "id" || d.equalities[1].0 != column {
+                let condition = d.equalities.iter().find(|(name, _)| *name == column)?;
+                if d.kind != WriteKind::Update || column == "id" {
                     return None;
                 }
                 version = Some((
                     d.columns.iter().position(|n| *n == column)?,
-                    Id::parse(&d.equalities[1].1)?,
+                    Id::parse(&condition.1)?,
                     d.assignments.iter().filter(|(_, v)| v.is_some()).count(),
                 ));
             }
@@ -241,6 +270,56 @@ mod owned_scope_tests {
         assert!(plan
             .matched_read
             .ends_with("WHERE `id` = ? AND `owner` = ? LIMIT 2 FOR UPDATE"));
+        Ok(())
+    }
+    model! { struct Versioned("owned_versions") { id:Id,owner:Id,payload:Id,#[lock_version] version:Id } }
+    #[test]
+    fn scoped_version_keeps_all_predicates_in_both_orders() -> Result<(), BuildError> {
+        for version_first in [false, true] {
+            let change = Versioned::update(Versioned::id()?, &id(7))?;
+            let change = if version_first {
+                change
+                    .expect_version(id(4))?
+                    .filter(Versioned::owner()?, &id(9))?
+            } else {
+                change
+                    .filter(Versioned::owner()?, &id(9))?
+                    .expect_version(id(4))?
+            };
+            let statement = change.set(Versioned::payload()?, &id(12))?.statement()?;
+            let plan = render(statement.descriptor().unwrap()).unwrap();
+            let predicates = if version_first {
+                "`id` = ? AND `version` = ? AND `owner` = ?"
+            } else {
+                "`id` = ? AND `owner` = ? AND `version` = ?"
+            };
+            assert!(plan.sql.ends_with(predicates));
+            assert!(plan
+                .matched_read
+                .ends_with(&format!("{predicates} LIMIT 2 FOR UPDATE")));
+            let before = vec![vec![
+                Some(b"7".to_vec()),
+                Some(b"9".to_vec()),
+                Some(b"11".to_vec()),
+                Some(b"4".to_vec()),
+            ]];
+            let mut expected = vec![Some(b"12".to_vec()), Some(b"5".to_vec())];
+            expected.extend(plan.predicates.clone());
+            assert_eq!(plan.mutation_bindings(&before).unwrap(), expected);
+        }
+        let bad = Versioned::update(Versioned::id()?, &id(7))?
+            .filter(Versioned::owner()?, &id(9))?
+            .expect_version(id(4))?
+            .set(Versioned::owner()?, &id(8))?
+            .statement()?;
+        assert!(render(bad.descriptor().unwrap()).is_none());
+        let extra = Versioned::update(Versioned::id()?, &id(7))?
+            .filter(Versioned::owner()?, &id(9))?
+            .filter(Versioned::payload()?, &id(11))?
+            .expect_version(id(4))?
+            .set(Versioned::payload()?, &id(12))?
+            .statement()?;
+        assert!(render(extra.descriptor().unwrap()).is_none());
         Ok(())
     }
 }

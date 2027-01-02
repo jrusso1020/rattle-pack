@@ -1,0 +1,3 @@
+module(name="native_owned_optimistic_consumer")
+bazel_dep(name="rattle")
+bazel_dep(name="rattle_pack")
