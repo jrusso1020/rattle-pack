@@ -58,4 +58,22 @@ When updating library consumers, check these source changes.
 
 Run `scripts/showcase ci` for the default PostgreSQL 16 showcase. For PostgreSQL 17, use `PACK_POSTGRES_VERSION=17 scripts/showcase ci`. To check one behavior, replace `ci` with an example such as `locks` or `notes`. The [stock service](../examples/stock-service/README.md) runs separately. Compare snapshots using the same server version and settings as the database you target.
 
-SQLite and MySQL have no working adapters. The SQLite placeholder renderer exercises the [driver contract](database.md#adding-a-driver) with a test double. See the [database checklist](database-roadmap.md) for remaining work.
+## Experimental portable adapters
+
+Merged main now includes working experimental [SQLite](../experiments/sqlite/README.md)
+and [MySQL](../experiments/mysql/README.md) adapters, public Cargo consumers and
+conditional native package acceptance. The [portable guide](../examples/portable-db/README.md)
+and [current scope matrix](../examples/portable-db/PARITY.md#current-merged-scope)
+identify the accepted subsets. The verified merged acceptance batches are not a
+published v0.6 release or a claim of production-complete engine parity.
+
+| Status | Scope |
+| --- | --- |
+| Supported PostgreSQL path | The established PostgreSQL driver and application examples described above. |
+| Experimental portable subsets | Bounded CRUD/scalars, specified association/join/preload shapes, nested atomic writes, owned optimistic updates and explicit typed Binary operations within each adapter's documented limits. |
+| Engine-specific | PostgreSQL pools, streaming, isolation/locking and migration APIs; SQLite migration/savepoint behavior; MySQL savepoints require the explicit opt-in native target. |
+| Unsupported portable equivalence | Named-target MySQL upsert, general multi-row RETURNING, arbitrary join/window expressions, MySQL atomic DDL migrations and unrestricted Binary dispatch through the legacy generic API. |
+
+Native verdicts remain conditional on audited foreign contracts. Exact source,
+cache, premise and runtime receipts and the existing resource limits remain part
+of acceptance; a merged implementation alone does not establish an engine result.
