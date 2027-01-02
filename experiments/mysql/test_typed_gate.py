@@ -11,8 +11,8 @@ class Checks(unittest.TestCase):
    other=dict(value);other[k]=bad
    with self.assertRaises(ValueError):g.validate(other,['head','tree'],{'x':'hash'})
   with self.assertRaises(ValueError):g.enabled('all')
- def test_main_only(self):
+ def test_driver_only(self):
   with patch.dict(os.environ,{'MYSQL_TYPED_INSERT_ACCEPTANCE':'1'}),patch.object(g.subprocess,'run') as run:
-   for phase in ['scalars','generated']:g.after_phase(phase,None,None,None,None,None,None,None)
+   for phase in ['main','associations','nested','savepoint','scalars','generated']:g.after_phase(phase,None,None,None,None,None,None,None)
    run.assert_not_called()
 if __name__=='__main__':unittest.main()

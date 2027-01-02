@@ -24,13 +24,13 @@ class Checks(unittest.TestCase):
    (p/'toolchain/root').mkdir();gate.native_layout(p)
    (p/'toolchain/steps/theorem.args').unlink()
    with self.assertRaises(RuntimeError):gate.native_layout(p)
- def test_main_only_and_fresh(self):
+ def test_driver_only_and_fresh(self):
   with tempfile.TemporaryDirectory() as d:
    p=pathlib.Path(d)
    with patch.object(gate.subprocess,'run') as run:
-    for phase in ['scalars','generated']:gate.after_phase(phase,p,p)
+    for phase in ['main','associations','nested','savepoint','scalars','generated']:gate.after_phase(phase,p,p)
     run.assert_not_called()
     with self.assertRaises(RuntimeError):gate.after_phase('all',p,p)
     (p/'raw-blob').mkdir()
-    with self.assertRaises(RuntimeError):gate.after_phase('main',p,p)
+    with self.assertRaises(RuntimeError):gate.after_phase('driver',p,p)
 if __name__=='__main__':unittest.main()

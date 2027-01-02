@@ -6,3 +6,7 @@ publish = false
 [workspace]
 [dependencies]
 pack_db = { path = "../../crates/db" }
+
+[features]
+default = []
+savepoints = []

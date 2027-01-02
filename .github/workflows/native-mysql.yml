@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: [main, scalars, generated]
+        phase: [main, associations, nested, savepoint, driver, scalars, generated]
     env:
       MYSQL_PROOF_PHASE: ${{ matrix.phase }}
       MYSQL_TYPED_INSERT_ACCEPTANCE: ${{ (github.head_ref == 'mysql/native-typed-insert' || github.ref_name == 'mysql/native-typed-insert' || github.head_ref == 'mysql/native-typed-key-read' || github.ref_name == 'mysql/native-typed-key-read' || github.head_ref == 'mysql/native-typed-binary-update' || github.ref_name == 'mysql/native-typed-binary-update' || github.head_ref == 'mysql/native-typed-transaction' || github.ref_name == 'mysql/native-typed-transaction') && '1' || '' }}
@@ -65,7 +65,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc libmariadb-dev
           test -f /usr/include/mariadb/mysql.h
-          if [[ "$MYSQL_PROOF_PHASE" == main && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
+          if [[ "$MYSQL_PROOF_PHASE" == driver && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
             # Same pinned minimal setup as portable-date-runtime; only this typed owner gate.
             if ! rustup run 1.100.1 rustc --version >/dev/null 2>&1; then
               rustup toolchain install 1.100.1 --profile minimal --component clippy
@@ -97,7 +97,7 @@ jobs:
           git init -q upstream
           git -C upstream fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
           git -C upstream checkout -q FETCH_HEAD
-          if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
+          if [[ "$MYSQL_PROOF_PHASE" == driver ]]; then
             # Conservative extraction/unpack + swap/reserve budget; not a measured peak.
             available=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)
             (( available >= 32 * 1024 * 1024 * 1024 ))
@@ -133,10 +133,10 @@ jobs:
           done
           test "$ready" = true
           docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.portable_child_events(id BIGINT PRIMARY KEY,child BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_child_events VALUES(201,9,7,5),(101,8,7,NULL),(202,NULL,7,9),(100,8,7,4),(200,9,7,NULL),(102,8,6,9),(203,2,7,7);CREATE TABLE public.portable_families(id BIGINT PRIMARY KEY);CREATE TABLE public.portable_children(id BIGINT PRIMARY KEY,family BIGINT NULL,scope BIGINT NOT NULL,value BIGINT NULL);INSERT INTO public.portable_families VALUES(1),(2),(3);INSERT INTO public.portable_children VALUES(4,2,9,7),(8,2,8,8),(2,2,9,NULL),(6,NULL,9,6),(9,3,8,9);'
-          if [[ "$MYSQL_PROOF_PHASE" == main ]]; then
-            docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.portable_nested_boards(id BIGINT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(20) NOT NULL) ENGINE=InnoDB;CREATE TABLE public.portable_nested_entries(id BIGINT AUTO_INCREMENT PRIMARY KEY,board BIGINT NOT NULL,title VARCHAR(8) NOT NULL,UNIQUE(board,title),FOREIGN KEY(board) REFERENCES public.portable_nested_boards(id)) ENGINE=InnoDB;CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_large(id BIGINT PRIMARY KEY,payload BLOB);INSERT INTO public.raw_large VALUES(1,REPEAT(CHAR(0),4096));CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
+          if [[ "$MYSQL_PROOF_PHASE" =~ ^(main|associations|nested|savepoint|driver)$ ]]; then
+            docker exec "$name" mysql -h127.0.0.1 -uroot -e 'CREATE TABLE public.portable_savepoint_rows(id BIGINT PRIMARY KEY,label VARCHAR(20) NOT NULL UNIQUE) ENGINE=InnoDB;CREATE TABLE public.portable_nested_boards(id BIGINT AUTO_INCREMENT PRIMARY KEY,name VARCHAR(20) NOT NULL) ENGINE=InnoDB;CREATE TABLE public.portable_nested_entries(id BIGINT AUTO_INCREMENT PRIMARY KEY,board BIGINT NOT NULL,title VARCHAR(8) NOT NULL,UNIQUE(board,title),FOREIGN KEY(board) REFERENCES public.portable_nested_boards(id)) ENGINE=InnoDB;CREATE TABLE public.raw_blobs(id BIGINT PRIMARY KEY,payload BLOB NULL);CREATE TABLE public.raw_large(id BIGINT PRIMARY KEY,payload BLOB);INSERT INTO public.raw_large VALUES(1,REPEAT(CHAR(0),4096));CREATE TABLE public.raw_text(label TEXT);INSERT INTO public.raw_text VALUES(CHAR(92,120,48,48,102,102))'
           fi
-          if [[ "$MYSQL_PROOF_PHASE" == main && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
+          if [[ "$MYSQL_PROOF_PHASE" == driver && "$MYSQL_TYPED_INSERT_ACCEPTANCE" == 1 ]]; then
             docker exec "$name" mysql -h127.0.0.1 -uroot -e "CREATE TABLE public.typed_mutations(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8)) ENGINE=InnoDB;CREATE TABLE public.typed_mysql_transactions(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8)) ENGINE=InnoDB;CREATE TABLE public.typed_blobs(id BIGINT PRIMARY KEY,payload BLOB,label VARCHAR(8) DEFAULT 'fallback',stamp BIGINT NOT NULL DEFAULT 19,note VARCHAR(8) DEFAULT 'notedef') ENGINE=InnoDB;CREATE TABLE public.typed_wrong(id BIGINT PRIMARY KEY,payload TEXT DEFAULT ('wrong')) ENGINE=InnoDB;CREATE TABLE public.typed_decode(id BIGINT PRIMARY KEY,payload BLOB DEFAULT (0x000102)) ENGINE=InnoDB;CREATE TABLE public.typed_no_key(id BIGINT,payload BLOB) ENGINE=InnoDB;CREATE TABLE public.typed_text_key(id VARCHAR(32) PRIMARY KEY,payload BLOB) ENGINE=InnoDB;CREATE TABLE public.typed_read_wrong(id BIGINT PRIMARY KEY,payload TEXT) ENGINE=InnoDB;INSERT INTO public.typed_read_wrong VALUES(8,'wrong');CREATE TABLE public.typed_read_decode(id BIGINT PRIMARY KEY,payload BLOB) ENGINE=InnoDB;INSERT INTO public.typed_read_decode VALUES(8,0x000102)"
           fi
           docker exec "$name" mysql -h127.0.0.1 -uroot -N -e 'SELECT VERSION()' > "$RUNNER_TEMP/mysql-proof-report/server-version.txt"
@@ -144,9 +144,9 @@ jobs:
           echo "MYSQL_TEST_PORT=$port" >> "$GITHUB_ENV"
           docker image inspect mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea > "$RUNNER_TEMP/mysql-proof-report/engine-image.json"
       - name: Prepare pinned private raw-driver native layout
-        if: matrix.phase == 'main'
+        if: matrix.phase == 'driver'
         run: |
-          # Reuse the one full pinned main layout; no second download/extraction.
+          # Reuse the one full pinned driver layout; no second download/extraction.
           available=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)
           (( available >= 6 * 1024 * 1024 * 1024 ))
           df -B1 "$RUNNER_TEMP" > "$RUNNER_TEMP/mysql-proof-report/disk-after-swap.txt"

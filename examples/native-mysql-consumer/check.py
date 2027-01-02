@@ -1,7 +1,8 @@
 """Full external acceptance; authenticated theorem/contracts cache, no unproved fallback."""
-import os,pathlib,subprocess,tempfile,tarfile,shutil,json,hashlib
+import os,pathlib,subprocess,tempfile,tarfile,shutil,json,hashlib,importlib.util
+from phase_policy import PHASES,scenarios_for,receipt as phase_receipt
 phase=os.environ.get('MYSQL_PROOF_PHASE')
-if phase not in ('main','scalars','generated'):raise RuntimeError('MYSQL_PROOF_PHASE must name one fixed phase')
+if phase not in PHASES:raise RuntimeError('MYSQL_PROOF_PHASE must name one fixed phase')
 repo=pathlib.Path(__file__).resolve().parents[2]
 report=pathlib.Path(os.environ['TMPDIR']).parent/'mysql-proof-report';report.mkdir(exist_ok=True)
 (report/'source.txt').write_text(subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True))
@@ -24,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
   report=pathlib.Path(os.environ['TMPDIR']).parent/'mysql-proof-report'/phase;report.mkdir(exist_ok=True)
   import scenario_policy
   phase_report=report
-  for scenario in (scenario_policy.SCENARIOS if phase=='main' else (None,)):
+  for scenario in (scenarios_for(phase) if scenarios_for(phase) else (() if phase=='driver' else (None,))):
    report=phase_report/'scenarios'/scenario if scenario is not None else phase_report
    report.mkdir(parents=True,exist_ok=True)
    client=root/('consumer-'+phase+('-'+scenario if scenario is not None else ''))
@@ -32,11 +33,12 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
     scenario_policy.package(vendor/'examples/native-mysql-consumer',client,scenario)
    else:
     shutil.copytree(vendor/'examples/native-mysql-consumer',client)
-   if scenario is None and phase!='main':
+   if scenario is None:
     template='scalar' if phase=='scalars' else 'generated'
     shutil.copy2(client/('src/'+template+'_main.rs'),client/'src/main.rs')
     shutil.copy2(client/(template+'.BUILD.bazel'),client/'BUILD.bazel')
-   bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(root/('bazel-output-'+phase+('-'+scenario if scenario is not None else '')))]
+   output_base=root/('bazel-output-'+phase+('-'+scenario if scenario is not None else ''))
+   bazel=os.environ['BAZEL']; startup=['--batch','--output_base='+str(output_base)]
    try:
     with (report/'package-build.log').open('w') as log:
      subprocess.run([bazel,*startup,'build',*flags,'--nobuild','//:consumer'],cwd=client,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -64,7 +66,14 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
      binary=client/'bazel-bin/consumer';text=pathlib.Path(str(binary)+'.verdict.axioms').read_text()
      actual=sorted(s.split()[1].rstrip(',') for s in text.splitlines() if s.startswith('axiom '))
      expected=sorted('pack_mysql_native::boundary::'+x for x in ['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata'])
+     if scenario is not None:expected=scenario_policy.premises_for(scenario)
      assert actual==expected,(actual,expected)
+     if scenario=='savepoint_recovery':
+      include=pathlib.Path('/usr/include/mariadb');lib=pathlib.Path('/usr/lib/x86_64-linux-gnu')
+      if not (include/'mysql.h').is_file() or not (lib/'libmariadb.so.3').is_file():raise RuntimeError('existing Connector/C layout required for savepoint probe')
+      probe=report/'savepoint-engine'
+      subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(vendor/'experiments/mysql/c/test_savepoint_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
+      subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
      for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
      if scenario is not None:
       unchanged();source=reviewed_source
@@ -77,18 +86,25 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
    finally:
     for file in (client/'bazel-bin').rglob('*') if (client/'bazel-bin').exists() else []:
      if file.is_file() and (file.name.endswith('.axioms') or file.name.endswith('.verdict')):shutil.copy2(file,report/file.name)
+   if scenario is not None:
+    import scenario_cleanup
+    scenario_cleanup.finish(root,output_base,client,report,scenario_policy.receipt(scenario,reviewed_source,reviewed_inventory),cache)
   report=phase_report
-  if phase=='main':
-   unchanged();source=reviewed_source
-   inventory=json.loads((report.parent/'source-sha256.json').read_text())
-   scenario_policy.validate_all(report/'scenarios',source,inventory)
+  if scenarios_for(phase):
+   unchanged();source=reviewed_source;inventory=reviewed_inventory
+   for name in scenarios_for(phase):
+    value=json.loads((report/'scenarios'/name/'receipt.json').read_text())
+    if value!=scenario_policy.receipt(name,source,inventory):raise RuntimeError('incomplete shard scenario')
+  if phase=='driver':
+   unchanged();source=reviewed_source;inventory=reviewed_inventory
    with (report/'additional-acceptance.log').open('w') as log:
-     private_spec=importlib.util.spec_from_file_location('raw_blob_gate',repo/'experiments/mysql/blob-driver/gate.py');private_gate=importlib.util.module_from_spec(private_spec);private_spec.loader.exec_module(private_gate)
-     private_gate.after_phase(phase,repo,report)
-     typed_spec=importlib.util.spec_from_file_location('typed_gate',repo/'experiments/mysql/typed_gate.py');typed=importlib.util.module_from_spec(typed_spec);typed_spec.loader.exec_module(typed)
+    private_spec=importlib.util.spec_from_file_location('raw_blob_gate',repo/'experiments/mysql/blob-driver/gate.py');private_gate=importlib.util.module_from_spec(private_spec);private_spec.loader.exec_module(private_gate)
+    private_gate.after_phase(phase,repo,report)
+    typed_spec=importlib.util.spec_from_file_location('typed_gate',repo/'experiments/mysql/typed_gate.py');typed=importlib.util.module_from_spec(typed_spec);typed_spec.loader.exec_module(typed)
+    if typed.enabled(os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','')):
+     watch_spec=importlib.util.spec_from_file_location('cache_watch',repo/'scripts/sqlite-cache-watch.py');watch=importlib.util.module_from_spec(watch_spec);watch_spec.loader.exec_module(watch)
      typed.after_phase(phase,repo,report,root,vendor,flags,watch,log)
-   from phase_policy import coverage_for
-   unchanged();scenario_policy.validate_all(report/'scenarios',source,inventory)
-   (report/'receipt.json').write_text(json.dumps({'phase':phase,'source':source,'inventory':inventory,'coverage':coverage_for(phase),'premises':scenario_policy.PREMISES,'modes':['create','verify'],'status':'passed'},sort_keys=True))
-   (report/'acceptance.txt').write_text('PASS six independently proved scenarios/create/reopen plus raw and typed gates; no combined proof claim\n')
+  unchanged()
+  (report/'receipt.json').write_text(json.dumps(phase_receipt(phase,reviewed_source,reviewed_inventory),sort_keys=True))
+  (report/'acceptance.txt').write_text('PASS fixed disjoint shard; independent conditional consumers; no combined theorem claim\n')
  (report.parent/'acceptance.txt').write_text('PASS selected phase independent conditional consumers/create/reopen; no combined proof claim\n')
