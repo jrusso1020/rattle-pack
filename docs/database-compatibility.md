@@ -64,8 +64,8 @@ Merged main now includes working experimental [SQLite](../experiments/sqlite/REA
 and [MySQL](../experiments/mysql/README.md) adapters, public Cargo consumers and
 conditional native package acceptance. The [portable guide](../examples/portable-db/README.md)
 and [current scope matrix](../examples/portable-db/PARITY.md#current-merged-scope)
-identify the accepted subsets. The verified merged acceptance batches are not a
-published v0.6 release or a claim of production-complete engine parity.
+identify the accepted subsets. A prior v0.6.0 release already exists. The later verified merged acceptance batches
+are not a new published release or a claim of production-complete engine parity.
 
 | Status | Scope |
 | --- | --- |

@@ -60,7 +60,10 @@ updated-at behavior and compound/alternative keys. Typed reads currently support
 scalar eq/gt/lt predicates, AND/OR groups, nonnullable cursors and ordinary
 ASC/DESC ordering in `Select`; other generated forms reject explicitly.
 ID/scalar-integer and bounded bool/UTF8/NULL models are tested; UUID/time/array
-normalization and general Unicode/collation semantics are not established. There are no savepoints, pools, streaming or common error categories.
+normalization and general Unicode/collation semantics are not established. The default adapter has no SavepointSession capability. Savepoints require the
+explicit Cargo `savepoints` feature or the [native opt-in target](native/savepoints/README.md)
+`//experiments/mysql/native/savepoints:pack_mysql_native` instead of the default
+native target. Pools, streaming and common error categories remain unsupported.
 
 Bootstrap uses trusted administrative SQL outside transactions. No schema renderer
 or `MigrationSession` is exposed. MySQL DDL implicitly commits, so single-DDL

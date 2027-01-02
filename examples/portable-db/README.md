@@ -15,7 +15,8 @@ each backend and verifies the committed row persisted and rolled-back row did no
 Invalid backend, PostgreSQL port and SQLite path choices fail visibly.
 
 This is experimental merged source and acceptance work through main `6ad0e2bb`,
-not a published v0.6 release or production-complete parity. See the
+not a new published release or production-complete parity. A prior v0.6.0 release
+already exists. See the
 [current scope matrix](PARITY.md#current-merged-scope). Cargo engine evidence,
 native compilation and conditional theorem/verdict/runtime acceptance are distinct.
 Native gates retain exact source, cache, premise and runtime receipts and their

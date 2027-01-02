@@ -11,8 +11,8 @@ theorem acceptance are distinct.
 ## Current merged scope
 
 The verified merged acceptance work through main `6ad0e2bb` covers the following
-bounded subsets. This is merged source/acceptance status, not publication of v0.6
-or production-complete parity. Per-source conditional receipts remain authoritative;
+bounded subsets. This is later merged source/acceptance status, not a new published release
+or production-complete parity. A prior v0.6.0 release already exists. Per-source conditional receipts remain authoritative;
 compilation, runtime and native proof are different evidence.
 
 | Capability | PostgreSQL | SQLite | MySQL |
@@ -22,7 +22,7 @@ compilation, runtime and native proof are different evidence.
 | Nested create/owned child update/delete; owner+version UPDATE | Supported API | Experimental accepted application cases | Experimental exact admitted predicates, current locking classification and rollback cases |
 | Typed Binary insert/find/update and owned transactions | PostgreSQL-specific transport | Explicit typed adapter subset | Explicit typed adapter subset; legacy generic Binary remains rejected |
 | SavepointSession | Supported driver | Experimental accepted subset | Explicit opt-in feature/target, same connection and fail-closed recovery |
-| Versioned Delete | Existing API | Existing API | Declared-version comparison remains unsupported; ordinary id+owner delete already exists |
+| Versioned Delete | Existing API | Generic API present; versioned-delete engine acceptance unverified here | Declared-version comparison remains unsupported; ordinary id+owner delete already exists |
 | Bulk/multi-row returning; named-target upsert | Existing engine-specific APIs | General promoted parity absent | Unsupported equivalence; no per-row emulation or ON DUPLICATE KEY substitution |
 | Migrations/pools/streaming/isolation | PostgreSQL-specific APIs | Documented adapter-specific migration/savepoint scope | No atomic DDL migration claim; no pool/streaming/isolation parity claim |
 
