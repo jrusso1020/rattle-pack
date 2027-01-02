@@ -51,6 +51,7 @@ def command(unit, report, repo, rattle, work):
             '--setenv=SQLITE_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_PACKAGE_ACCEPTANCE',''),
             '--setenv=SQLITE_TYPED_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE',''),
             '--setenv=SQLITE_VERSION_DELETE_ACCEPTANCE='+os.environ.get('SQLITE_VERSION_DELETE_ACCEPTANCE',''),
+            '--setenv=SQLITE_BULK_ACCEPTANCE='+os.environ.get('SQLITE_BULK_ACCEPTANCE',''),
             '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''), '--setenv=SQLITE_REQUIRE_MAIN_SEED='+os.environ.get('SQLITE_REQUIRE_MAIN_SEED',''),
             '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
@@ -103,6 +104,11 @@ def validate_version_delete_receipt(value,source,inventory):
     expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':NESTED_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_compare_only_delete_rollback_reopen','owned_version_delete_both_orders_stale_wrong_owner_missing_MAX_late_failure_reopen'],'scope':'independent owned version-delete consumer'}
     if value!=expected:raise RuntimeError('missing, stale or incomplete version-delete receipt')
 
+BULK_PREMISES=sorted(NESTED_PREMISES+['pack_sqlite::adapter::bulk_boundary::ps_changes'])
+def validate_bulk_receipt(value,source,inventory):
+    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':BULK_PREMISES,'checks':['analysis','authenticated_model_cache','conditional_build','actual_eleven_premises','create','verify','physical_multirow_count_atomic_rollback_reopen','plain_multirow_insert_chunk_counts_null_middle_last_rollback_reopen'],'scope':'independent plain bulk-insert consumer'}
+    if value!=expected:raise RuntimeError('missing, stale or incomplete bulk receipt')
+
 def inside(report):
     (report/'ready').write_text('waiting for verified hard caps\n')
     deadline = time.monotonic()+45
@@ -112,6 +118,8 @@ def inside(report):
     command = [sys.executable,'scripts/native-sqlite-package'] if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') == '1' else [sys.executable,'native/sqlite/adapter/run.py']
     typed = os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE', '')
     version_delete=os.environ.get('SQLITE_VERSION_DELETE_ACCEPTANCE','')
+    bulk=os.environ.get('SQLITE_BULK_ACCEPTANCE','')
+    if bulk not in ('','1') or (bulk=='1' and (typed or version_delete)):raise RuntimeError('invalid fixed bulk package mode')
     if version_delete not in ('','1') or (version_delete=='1' and typed):raise RuntimeError('invalid fixed version-delete package mode')
     if typed not in ('', '1'): raise RuntimeError('invalid typed package mode')
     if typed == '1':
@@ -122,6 +130,10 @@ def inside(report):
         if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':raise RuntimeError('version-delete requires package bounds')
         if (report/'receipt.json').exists():raise RuntimeError('fresh version-delete receipt required')
         command=[sys.executable,'scripts/native-sqlite-version-delete-package']
+    if bulk=='1':
+        if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':raise RuntimeError('bulk requires package bounds')
+        if (report/'receipt.json').exists():raise RuntimeError('fresh bulk receipt required')
+        command=[sys.executable,'scripts/native-sqlite-bulk-package']
     result = subprocess.run(command)
     code=result.returncode
     if typed=='1' and code==0:
@@ -132,6 +144,11 @@ def inside(report):
         validate_nested_receipt(json.loads((report/'nested-create/receipt.json').read_text()),source_revision(repo),inventory)
         validate_savepoint_receipt(json.loads((report/'savepoint-recovery/receipt.json').read_text()),source_revision(repo),inventory)
         validate_typed_receipt(json.loads((report/'typed-receipt.json').read_text()),source_revision(repo),inventory,premises)
+    if bulk=='1' and code==0:
+        repo=pathlib.Path(__file__).resolve().parents[3]
+        names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+        inventory={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in names if n}
+        validate_bulk_receipt(json.loads((report/'receipt.json').read_text()),source_revision(repo),inventory)
     if version_delete=='1' and code==0:
         repo=pathlib.Path(__file__).resolve().parents[3]
         names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')

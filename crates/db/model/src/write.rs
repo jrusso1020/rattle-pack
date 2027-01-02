@@ -10,7 +10,7 @@ mod conflict;
 mod lookup;
 mod returning;
 pub(super) use bulk::run_batch;
-pub use bulk::{BulkResult, BulkSession, BulkStatement};
+pub use bulk::{BulkInsertDescriptor, BulkResult, BulkSession, BulkStatement};
 pub use conflict::Conflict;
 pub(super) use lookup::Lookup;
 pub use lookup::{Creation, CreationResult};
@@ -551,15 +551,18 @@ impl<M: Model, Action: WriteAction> Write<M, Action> {
             sql.push_str(&format!("\"{name}\" = ${}", bindings.len()));
         }
         bindings.iter().try_for_each(check_binding)?;
-        Ok(BulkStatement(WriteStatement {
-            descriptor: None,
-            binary_expression: self.binary_expression,
-            transport_inputs,
-            result_formats,
-            sql,
-            bindings,
-            rules: self.rules,
-        }))
+        Ok(BulkStatement(
+            WriteStatement {
+                descriptor: None,
+                binary_expression: self.binary_expression,
+                transport_inputs,
+                result_formats,
+                sql,
+                bindings,
+                rules: self.rules,
+            },
+            None,
+        ))
     }
 }
 

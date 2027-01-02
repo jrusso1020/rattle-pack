@@ -51,6 +51,8 @@ unsafe extern "C" {
     ) -> c_int;
     fn sqlite3_bind_null(t: *mut c_void, i: c_int) -> c_int;
     fn sqlite3_step(t: *mut c_void) -> c_int;
+    fn sqlite3_changes64(db: *mut c_void) -> i64;
+    fn sqlite3_stmt_readonly(t: *mut c_void) -> c_int;
     fn sqlite3_bind_parameter_count(t: *mut c_void) -> c_int;
     fn sqlite3_bind_parameter_name(t: *mut c_void, i: c_int) -> *const c_char;
     fn sqlite3_finalize(t: *mut c_void) -> c_int;
@@ -107,6 +109,22 @@ impl Connection {
         kinds: &[TransportKind],
         formats: &[TransportKind],
     ) -> Result<RawRows, String> {
+        self.query_transport_count(sql, params, max, kinds, formats, None)
+    }
+    fn insert_count(&self, sql: &str, params: &[Option<&[u8]>]) -> Result<u64, String> {
+        let mut count = 0;
+        self.query_transport_count(sql, params, 0, &[], &[], Some(&mut count))?;
+        Ok(count)
+    }
+    fn query_transport_count(
+        &self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+        max: usize,
+        kinds: &[TransportKind],
+        formats: &[TransportKind],
+        mut count: Option<&mut u64>,
+    ) -> Result<RawRows, String> {
         // SAFETY: self owns a live connection; the prepared statement guard
         // finalizes before SQL/parameter borrows end. SQLITE_STATIC bindings
         // borrow caller bytes only for this synchronous call. Column bytes are
@@ -132,6 +150,9 @@ impl Connection {
                 return Err(err());
             }
             let _statement = Statement(t);
+            if count.is_some() && (sqlite3_stmt_readonly(t) != 0 || sqlite3_column_count(t) != 0) {
+                return Err("non-insert count statement".into());
+            }
             if t.is_null() {
                 return Err("empty SQL".into());
             }
@@ -243,7 +264,17 @@ impl Connection {
                             }
                             rows.push(row)
                         }
-                        101 => return Ok(rows),
+                        101 => {
+                            if let Some(out) = count.as_deref_mut() {
+                                let actual = u64::try_from(sqlite3_changes64(self.0))
+                                    .map_err(|_| "negative changes")?;
+                                if actual > 16 {
+                                    return Err("insert count bound".into());
+                                }
+                                *out = actual;
+                            }
+                            return Ok(rows);
+                        }
                         _ => return Err(err()),
                     }
                 }

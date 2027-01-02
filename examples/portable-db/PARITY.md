@@ -692,3 +692,34 @@ requires its separate ten-premise consumer receipt alongside existing independen
 roots. Neither theorem fit nor a combined proof is claimed. Only the descriptor
 source digest changes in the reviewed 107-input shared model closure; no foreign
 contract or old owned-update/history fixture changes.
+
+### SQLite plain multi-row count-only INSERT
+
+The existing `Database::insert_all`/`BulkSession::insert_all` API now has a SQLite
+plain homogeneous INSERT subset. Builder-owned structural chunk metadata supplies
+table, ordered columns and row count; adapters render one multi-row statement per
+16-binding chunk. No PostgreSQL SQL is parsed or rewritten, and there is no
+per-row substitute. Empty input performs no IO. All chunk shapes and Text/NULL
+transport bindings are validated before the automatic transaction begins;
+DEFAULT VALUES, conflict/upsert, source inserts, Binary, UPDATE-all and DELETE-all
+remain unsupported in this adapter slice. PostgreSQL's existing branch is unchanged;
+MySQL BulkSession remains unsupported and its changed-row behavior is not altered.
+
+SQLite captures its direct changes counter at the same successful DONE event,
+before finalization or another statement. The counter is checked and summed with
+overflow detection, never inferred from input length; trigger side effects are
+not counted. Operation errors poison the transaction and roll back earlier chunks.
+The common fixture inserts 17 rows in chunks 5/5/5/2 with NULLs, then proves middle
+and last chunk duplicate failures preserve exactly those 17 rows after a separate
+process and physical reopen. Actual Cargo/native SQLite runtime passed locally.
+
+Native bulk is opt-in at `//native/sqlite/bulk:pack_sqlite` with the same public
+Sqlite type/API; use it instead of linking both variants. The new named
+`pack_sqlite::adapter::bulk_boundary::ps_changes` assumption bounds a captured
+statement counter/lifetime, not general SQL semantics. Default native imports
+exclude it. The declared bulk consumer policy is the original ten contracts plus
+this one; full qualified conditional verdict/Bazel analysis and hosted job fit
+remain pending. The small local conditional theorem establishes only the counter
+bound, not SQL or transaction correctness. A fixed parallel bulk job retains the
+12/16 GiB, 3900-second and 85-minute bounds and aggregates with all existing typed
+package receipts. No multi-row RETURNING or named-target upsert parity is claimed.

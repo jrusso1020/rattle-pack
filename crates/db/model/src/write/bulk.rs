@@ -6,14 +6,51 @@ use super::{
 };
 
 /// One bounded, generated statement without RETURNING.
-pub struct BulkStatement(pub(super) WriteStatement);
+pub struct BulkStatement(
+    pub(super) WriteStatement,
+    pub(super) Option<BulkInsertDescriptor>,
+);
+
+/// Builder-validated plain multi-row INSERT shape, independent of SQL dialect.
+pub struct BulkInsertDescriptor {
+    pub schema: &'static str,
+    pub table: &'static str,
+    pub columns: Vec<&'static str>,
+    pub rows: usize,
+}
 
 impl BulkStatement {
+    pub fn insert_descriptor(&self) -> Option<&BulkInsertDescriptor> {
+        self.1.as_ref()
+    }
+
     pub fn transport_inputs(&self) -> &[super::super::TransportValue] {
         self.0.transport_inputs()
     }
     pub fn supports_dialect(&self, dialect: super::super::Dialect) -> bool {
+        if dialect == super::super::Dialect::Postgres {
+            return true;
+        }
+        let Some(shape) = self.1.as_ref() else {
+            return false;
+        };
         self.0.supports_dialect(dialect)
+            && !shape.columns.is_empty()
+            && shape.rows > 0
+            && shape.rows.checked_mul(shape.columns.len()) == Some(self.0.bindings.len())
+            && self.0.bindings.len() <= MAX_BINDINGS
+            && self.0.transport_inputs.len() == self.0.bindings.len()
+            && self
+                .0
+                .transport_inputs
+                .iter()
+                .zip(&self.0.bindings)
+                .all(|(typed, legacy)| {
+                    matches!(typed,super::super::TransportValue::Text(value) if value==legacy)
+                        && legacy.as_ref().is_none_or(|value| {
+                            value.len() <= 8192 && std::str::from_utf8(value).is_ok()
+                        })
+                })
     }
 
     pub fn sql(&self) -> &str {
@@ -77,6 +114,17 @@ impl<M: Model> Insert<M> {
                 .collect();
         }
 
+        let plain = first.action.conflict.is_none()
+            && first.table.updated_at.is_none()
+            && first.action.source.is_none()
+            && rest.iter().all(|row| row.action.source.is_none());
+        let schema = first.table.schema;
+        let table = first.table.name;
+        let columns = first
+            .fields
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>();
         let prefix = format!("{} VALUES ", first.insert_prefix());
         let conflict = first.conflict_clause()?;
         rows[0].check_batch_keys(&rows)?;
@@ -94,7 +142,9 @@ impl<M: Model> Insert<M> {
                 .map(|name| M::field_transport_kind(name))
                 .collect();
             let rules = std::mem::take(&mut first.rules);
+            let mut row_count = 0;
             for row in std::iter::once(first).chain(rows.by_ref().take(per_statement - 1)) {
+                row_count += 1;
                 if row.action.source.is_some() {
                     return Err(BuildError::BatchSource);
                 }
@@ -119,15 +169,23 @@ impl<M: Model> Insert<M> {
                 sql.push(')');
             }
             sql.push_str(&conflict);
-            statements.push(BulkStatement(WriteStatement {
-                descriptor: None,
-                binary_expression: false,
-                transport_inputs,
-                result_formats,
-                sql,
-                bindings,
-                rules,
-            }));
+            statements.push(BulkStatement(
+                WriteStatement {
+                    descriptor: None,
+                    binary_expression: false,
+                    transport_inputs,
+                    result_formats,
+                    sql,
+                    bindings,
+                    rules,
+                },
+                plain.then(|| BulkInsertDescriptor {
+                    schema,
+                    table,
+                    columns: columns.clone(),
+                    rows: row_count,
+                }),
+            ));
         }
         Ok(statements)
     }
@@ -164,6 +222,12 @@ pub(crate) fn run_batch<S: BulkSession>(
     tx: &mut S,
     statements: Vec<BulkStatement>,
 ) -> Result<u64, WriteError<S::Error>> {
+    if statements
+        .iter()
+        .any(|statement| !statement.supports_dialect(tx.dialect()))
+    {
+        return Err(WriteError::Build(BuildError::UnsupportedDialect));
+    }
     let mut total = 0u64;
     for statement in statements {
         let affected = run(tx, statement)?;

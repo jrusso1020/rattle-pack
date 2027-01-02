@@ -243,3 +243,37 @@ impl MigrationSession for SqliteSession {
         Ok(())
     }
 }
+
+#[cfg(feature = "bulk")]
+mod bulk_boundary;
+#[cfg(feature = "bulk")]
+impl BulkSession for SqliteSession {
+ fn execute_bulk(&mut self,statement:&BulkStatement)->Result<u64,String>{
+  self.connection.transaction_check(&self.poisoned)?;
+  self.poisoned.set(true);
+  let result=(||{
+   if !statement.supports_dialect(Dialect::Sqlite){return Err("unsupported bulk dialect".into());}
+   let d=statement.insert_descriptor().ok_or("plain bulk INSERT required")?;
+   let size=d.rows.checked_mul(d.columns.len()).ok_or("bulk width overflow")?;
+   if d.schema!="public"||d.rows==0||d.rows>16||d.columns.is_empty()||size>16||size!=statement.bindings().len()||size!=statement.transport_inputs().len(){return Err("invalid bulk shape".into());}
+   for (value,legacy) in statement.transport_inputs().iter().zip(statement.bindings()){
+    match value {TransportValue::Text(text) if text==legacy=>{},_=>return Err("unsupported bulk transport".into())}
+    if legacy.as_ref().is_some_and(|v|v.len()>8192){return Err("bulk binding limit".into());}
+   }
+   let mut sql=format!("INSERT INTO \"{}\".\"{}\" (",d.schema,d.table);
+   for (i,column) in d.columns.iter().enumerate(){if i!=0{sql.push_str(", ");}sql.push_str(&format!("\"{column}\""));}
+   sql.push_str(") VALUES ");
+   for row in 0..d.rows{if row!=0{sql.push_str(", ");}sql.push('(');for col in 0..d.columns.len(){if col!=0{sql.push_str(", ");}sql.push_str(&format!("?{}",row*d.columns.len()+col+1));}sql.push(')');}
+   if sql.len()>8192{return Err("bulk SQL limit".into());}
+   let stmt=self.connection.prepare_mode(sql.as_bytes(),true).ok_or("bulk prepare")?;
+   let mut columns=0;let mut parameters=0;
+   if super::boundary::ps_shape(stmt.id,&mut columns,&mut parameters)!=0||columns!=0||parameters!=size{return Err("bulk prepared shape".into());}
+   for (i,value) in statement.bindings().iter().enumerate(){let (bytes,null)=match value{Some(v)=>(v.as_slice(),0),None=>(&[][..],1)};if super::boundary::ps_bind(stmt.id,(i+1) as i32,bytes,null)!=0{return Err("bulk bind".into());}}
+   if super::boundary::ps_step(stmt.id)!=3{return Err("bulk step".into());}
+   let mut affected=0;if bulk_boundary::ps_changes(stmt.id,&mut affected)!=0||affected>d.rows as u64{return Err("bulk affected count".into());}
+   Ok(affected)
+  })();
+  if result.is_ok(){if !self.connection.in_transaction(){return Err("outer transaction ended during bulk insert".into());}self.poisoned.set(false);}
+  result
+ }
+}

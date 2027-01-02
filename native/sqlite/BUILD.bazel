@@ -4,6 +4,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 cc_library(
     name = "sqlite_c",
+    visibility = ["//native/sqlite/bulk:__pkg__"],
     srcs = ["adapter/shim.c"],
     copts = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread"],
     linkopts = ["-pthread", "-lsqlite3"],
@@ -14,12 +15,14 @@ cc_library(
 # pointing at .rt, so ordinary sibling module resolution is required.
 genrule(
     name = "package_sources",
-    srcs = ["lib.rs", "adapter/adapter.rs", "adapter/boundary.rt", "adapter/driver.rs"],
-    outs = ["generated/lib.rs", "generated/adapter.rs", "generated/boundary.rt", "generated/driver.rs"],
+    visibility = ["//native/sqlite/bulk:__pkg__"],
+    srcs = ["lib.rs", "adapter/adapter.rs", "adapter/boundary.rt", "adapter/driver.rs", "adapter/adapter/bulk_boundary.rt"],
+    outs = ["generated/lib.rs", "generated/adapter.rs", "generated/boundary.rt", "generated/driver.rs", "generated/adapter/bulk_boundary.rt"],
     cmd = "cp $(location lib.rs) $(location generated/lib.rs); " +
           "cp $(location adapter/adapter.rs) $(location generated/adapter.rs); " +
           "cp $(location adapter/boundary.rt) $(location generated/boundary.rt); " +
-          "cp $(location adapter/driver.rs) $(location generated/driver.rs)",
+          "cp $(location adapter/driver.rs) $(location generated/driver.rs); " +
+          "cp $(location adapter/adapter/bulk_boundary.rt) $(location generated/adapter/bulk_boundary.rt)",
 )
 
 rattle_library(

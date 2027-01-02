@@ -1,0 +1,2 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(name="pack_sqlite",root="//native/sqlite:generated/lib.rs",srcs=["//native/sqlite:package_sources"],cc_deps=["//native/sqlite:sqlite_c"],crate_features=["bulk"],crate_edition="2021",large=True,visibility=["//visibility:public"],deps=["//crates/db:pack_db","//crates/db/model:pack_model","@rattle//library/std"],tags=["manual"])

@@ -38,6 +38,7 @@ jobs:
     env:
       SQLITE_TYPED_PACKAGE_ACCEPTANCE: '1'
       SQLITE_VERSION_DELETE_ACCEPTANCE: ''
+      SQLITE_BULK_ACCEPTANCE: ''
       SQLITE_ARTIFACT_NAME: sqlite-native-typed-conditional-proof-measurement
       SQLITE_SERVICE_ROLE: typed
     steps: &sqlite_package_steps
@@ -243,3 +244,60 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test "$EXPECTED" = "${{ github.sha }}"
           python3 native/sqlite/adapter/package_receipts.py "$RUNNER_TEMP/sqlite-package-receipts"
+
+  bulk-insert:
+    # Fixed source-bound consumer; no caller-selected phase or optional fallback.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'sqlite/native-typed-bulk-insert') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.user.login == github.repository_owner &&
+       github.event.pull_request.user.login == github.repository_owner &&
+       github.head_ref == 'sqlite/native-typed-bulk-insert')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      SQLITE_TYPED_PACKAGE_ACCEPTANCE: ''
+      SQLITE_VERSION_DELETE_ACCEPTANCE: ''
+      SQLITE_BULK_ACCEPTANCE: '1'
+      SQLITE_ARTIFACT_NAME: sqlite-native-bulk-insert-conditional-proof-measurement
+      SQLITE_SERVICE_ROLE: bulk-insert
+    steps: *sqlite_package_steps
+
+  bulk-insert-acceptance:
+    needs: [measured-proof, bulk-insert]
+    if: >-
+      always() &&
+      ((github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'sqlite/native-typed-bulk-insert') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.head.user.login == github.repository_owner &&
+        github.event.pull_request.user.login == github.repository_owner &&
+        github.head_ref == 'sqlite/native-typed-bulk-insert'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sqlite-native-typed-conditional-proof-measurement
+          path: ${{ runner.temp }}/sqlite-package-receipts/typed
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sqlite-native-bulk-insert-conditional-proof-measurement
+          path: ${{ runner.temp }}/sqlite-package-receipts/bulk-insert
+          digest-mismatch: error
+      - name: Require both fixed jobs and exact current-source receipts
+        env:
+          TYPED_RESULT: ${{ needs.measured-proof.result }}
+          BULK_RESULT: ${{ needs.bulk-insert.result }}
+          EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$EXPECTED" = "${{ github.sha }}"
+          python3 native/sqlite/adapter/bulk_package_receipts.py "$RUNNER_TEMP/sqlite-package-receipts"
