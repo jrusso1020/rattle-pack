@@ -1,8 +1,48 @@
 # Portable parity priorities
 
-A shared typed API does not establish equal engine behavior. SQLite's ten and
-MySQL's nine foreign premises (including the new statement-metadata operation) are conditional native boundaries, not proofs of C
-or SQL semantics. Cargo engine checks and native theorem acceptance are distinct.
+A shared typed API does not establish equal engine behavior. Default ordinary
+native consumers use ten SQLite or nine MySQL foreign contracts. The explicit
+MySQL savepoint target uses ten; mixed ordinary-plus-typed MySQL consumers use
+their audited twenty-one-contract set. These counts are consumer-specific, not
+global adapter guarantees: exact actual receipts are authoritative. Conditional
+native contracts do not prove C or SQL semantics. Cargo engine checks and native
+theorem acceptance are distinct.
+
+## Current merged scope
+
+The verified merged acceptance work through main `6ad0e2bb` covers the following
+bounded subsets. This is later merged source/acceptance status, not a new published release
+or production-complete parity. A prior v0.6.0 release already exists. Per-source conditional receipts remain authoritative;
+compilation, runtime and native proof are different evidence.
+
+| Capability | PostgreSQL | SQLite | MySQL |
+| --- | --- | --- | --- |
+| Bounded scalar CRUD, explicit/default/generated values | Supported driver; accepted fixtures | Experimental accepted subset | Experimental accepted subset with exact readback/metadata restrictions |
+| Scoped children, batched/two-level preload, ranked top-N, two-slot inner/left joins | Supported API | Experimental accepted shapes | Experimental accepted shapes; no arbitrary join/window SQL |
+| Nested create/owned child update/delete; owner+version UPDATE | Supported API | Experimental accepted application cases | Experimental exact admitted predicates, current locking classification and rollback cases |
+| Typed Binary insert/find/update and owned transactions | PostgreSQL-specific transport | Explicit typed adapter subset | Explicit typed adapter subset; legacy generic Binary remains rejected |
+| SavepointSession | Supported driver | Experimental accepted subset | Explicit opt-in feature/target, same connection and fail-closed recovery |
+| Versioned Delete | Existing API | Generic API present; versioned-delete engine acceptance unverified here | Declared-version comparison remains unsupported; ordinary id+owner delete already exists |
+| Bulk/multi-row returning; named-target upsert | Existing engine-specific APIs | General promoted parity absent | Unsupported equivalence; no per-row emulation or ON DUPLICATE KEY substitution |
+| Migrations/pools/streaming/isolation | PostgreSQL-specific APIs | Documented adapter-specific migration/savepoint scope | No atomic DDL migration claim; no pool/streaming/isolation parity claim |
+
+Keep documented row/binding/result limits, accepted schema/trigger constraints,
+backend NULL/collation semantics, exact source/cache/premise/runtime receipts and
+native opt-in target selection. The fixed MySQL shard union must still validate
+all scenarios, raw acceptance and conditionally required typed acceptance.
+
+Next practical audits: (1) MySQL declared-version DELETE, including owner scope,
+using compare-only metadata rather than the UPDATE increment path; ordinary
+owner-scoped deletion is already implemented. (2) genuine bounded BulkSession
+count semantics and structural multi-row transport. Neither should weaken named
+conflict targets or emulate multi-row RETURNING with per-row loops. MySQL DDL
+implicit commits remain incompatible with atomic MigrationSession installation.
+
+## Historical acceptance milestones
+
+The entries below retain the constraints and evidence known when each slice was
+introduced. Their local-only/pending statements are historical, not the current
+merged acceptance summary above. They remain useful for exact scope and provenance.
 
 | Priority/capability | PostgreSQL | SQLite | MySQL | Acceptance before promotion |
 | --- | --- | --- | --- | --- |

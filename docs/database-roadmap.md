@@ -140,6 +140,11 @@ See [how the API compares with Ecto and Active Record](database-compatibility.md
 2. [x] Run [`scripts/check`](../scripts/check) for the Cargo workspace and build both database guides in an external project with only `pack_db`.
 3. [x] Run [`scripts/showcase ci`](../scripts/showcase) for native Rattle proofs and live examples on PostgreSQL 16. Verify concurrency, errors and upgrade paths on [PostgreSQL 16 and 17](database-compatibility.md#postgresql-versions).
 4. [x] Run [`scripts/bazel-check all`](../scripts/bazel-check) for the separate packages and external consumers, including the [standalone database guide](../crates/db/README.md#native-rattle).
-5. [ ] Review the final candidate against the [compatibility table](database-compatibility.md), close remaining release gaps and verify all documented examples. Confirm all gates on the release commit, complete the open-source review and confirm publication authority before pushing or publishing the release and verified tables.
-6. [ ] After PostgreSQL release, implement SQLite with the common behavioral suite and document SQLite-specific differences.
-7. [ ] Repeat for MySQL with real server tests for generated keys, locking, upserts, transaction boundaries and type behavior.
+5. [ ] For any new release, review its final candidate against the [compatibility table](database-compatibility.md), close remaining release gaps and verify all documented examples. Confirm all gates on the release commit, complete the open-source review and confirm publication authority before pushing or publishing the release and verified tables.
+6. [x] Merge the initial experimental SQLite adapter and common behavioral acceptance; see the [current bounded scope](../examples/portable-db/PARITY.md#current-merged-scope).
+7. [x] Merge the initial experimental MySQL adapter and real-server acceptance for the admitted generated-key, locking, transaction and type subsets; see the [current scope](../examples/portable-db/PARITY.md#current-merged-scope).
+
+These adapter milestones do not mean complete parity. Named-target MySQL upsert,
+general multi-row RETURNING and atomic MySQL DDL migrations remain outside the
+accepted portable scope. A prior v0.6.0 release exists; the later merged portability
+work is not a new published release or a production-completeness claim.
