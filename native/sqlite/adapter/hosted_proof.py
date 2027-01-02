@@ -50,6 +50,7 @@ def command(unit, report, repo, rattle, work):
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=SQLITE_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_PACKAGE_ACCEPTANCE',''),
             '--setenv=SQLITE_TYPED_PACKAGE_ACCEPTANCE='+os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE',''),
+            '--setenv=SQLITE_VERSION_DELETE_ACCEPTANCE='+os.environ.get('SQLITE_VERSION_DELETE_ACCEPTANCE',''),
             '--setenv=BAZEL_DISK_CACHE='+os.environ.get('BAZEL_DISK_CACHE',''), '--setenv=SQLITE_REQUIRE_MAIN_SEED='+os.environ.get('SQLITE_REQUIRE_MAIN_SEED',''),
             '--setenv=BAZEL='+os.environ.get('BAZEL',''), '--setenv=RATTLE='+os.environ.get('RATTLE',''),
             '--setenv=PYTHONUNBUFFERED=1','--setenv=PATH=/usr/local/bin:/usr/bin:/bin',
@@ -86,7 +87,7 @@ def run_driver_acceptance(report):
     return 0
 
 def validate_typed_receipt(value,source,inventory,premises):
-    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':premises,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen','owned_version_delete_both_orders_stale_wrong_owner_missing_MAX_late_failure_reopen']}
+    expected={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':premises,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen']}
     if value!=expected:raise RuntimeError('missing, stale or incomplete typed package receipt')
 
 NESTED_PREMISES=sorted('pack_sqlite::boundary::'+name for name in ['ps_open','ps_close','ps_prepare','ps_bind','ps_step','ps_copy','ps_shape','ps_finalize','ps_script','ps_in_transaction'])
@@ -110,11 +111,17 @@ def inside(report):
         time.sleep(.1)
     command = [sys.executable,'scripts/native-sqlite-package'] if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') == '1' else [sys.executable,'native/sqlite/adapter/run.py']
     typed = os.environ.get('SQLITE_TYPED_PACKAGE_ACCEPTANCE', '')
+    version_delete=os.environ.get('SQLITE_VERSION_DELETE_ACCEPTANCE','')
+    if version_delete not in ('','1') or (version_delete=='1' and typed):raise RuntimeError('invalid fixed version-delete package mode')
     if typed not in ('', '1'): raise RuntimeError('invalid typed package mode')
     if typed == '1':
         if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE') != '1': raise RuntimeError('typed package requires package bounds')
         if (report/'typed-receipt.json').exists(): raise RuntimeError('fresh typed receipt required')
         command = [sys.executable, 'scripts/native-sqlite-typed-package']
+    if version_delete=='1':
+        if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':raise RuntimeError('version-delete requires package bounds')
+        if (report/'receipt.json').exists():raise RuntimeError('fresh version-delete receipt required')
+        command=[sys.executable,'scripts/native-sqlite-version-delete-package']
     result = subprocess.run(command)
     code=result.returncode
     if typed=='1' and code==0:
@@ -123,9 +130,13 @@ def inside(report):
         inventory={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in names if n}
         premises=json.loads((repo/'examples/native-sqlite-typed-consumer/premises.json').read_text())
         validate_nested_receipt(json.loads((report/'nested-create/receipt.json').read_text()),source_revision(repo),inventory)
-        validate_version_delete_receipt(json.loads((report/'owned-version-delete/receipt.json').read_text()),source_revision(repo),inventory)
         validate_savepoint_receipt(json.loads((report/'savepoint-recovery/receipt.json').read_text()),source_revision(repo),inventory)
         validate_typed_receipt(json.loads((report/'typed-receipt.json').read_text()),source_revision(repo),inventory,premises)
+    if version_delete=='1' and code==0:
+        repo=pathlib.Path(__file__).resolve().parents[3]
+        names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
+        inventory={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in names if n}
+        validate_version_delete_receipt(json.loads((report/'receipt.json').read_text()),source_revision(repo),inventory)
     if os.environ.get('SQLITE_PACKAGE_ACCEPTANCE')!='1':
         (report/'adapter-result.json').write_text(json.dumps({'returncode':code}))
         if code==0:code=run_driver_acceptance(report)

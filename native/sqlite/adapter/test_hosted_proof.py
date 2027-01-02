@@ -32,7 +32,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(h.swap_allowance('1'),16*h.GIB)
 
     def test_typed_receipt_rejects_missing_stale_or_partial(self):
-        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen','owned_version_delete_both_orders_stale_wrong_owner_missing_MAX_late_failure_reopen']}
+        good={'schema':1,'status':'passed','source':['head','tree'],'inventory':{'x':'hash'},'premises':['exact'],'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen']}
         h.validate_typed_receipt(good,['head','tree'],{'x':'hash'},['exact'])
         for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',['create']),('checks',good['checks'][:-1]),('status','diagnostic')]:
             candidate=dict(good);candidate[key]=bad
@@ -183,5 +183,17 @@ class Guard(unittest.TestCase):
         for key,bad in [('source',['old','tree']),('inventory',{}),('premises',[]),('checks',good['checks'][:-1]),('status','diagnostic'),('scope','combined proof')]:
             value=dict(good);value[key]=bad
             with self.assertRaises(RuntimeError):h.validate_version_delete_receipt(value,['head','tree'],{'x':'hash'})
+
+    def test_fixed_version_delete_mode_is_exclusive_and_bounded(self):
+        for typed,version,package in [('1','1','1'),('','2','1'),('','1','')]:
+            with tempfile.TemporaryDirectory() as d,patch.dict(h.os.environ,{'SQLITE_TYPED_PACKAGE_ACCEPTANCE':typed,'SQLITE_VERSION_DELETE_ACCEPTANCE':version,'SQLITE_PACKAGE_ACCEPTANCE':package}),patch.object(h.subprocess,'run') as run:
+                report=pathlib.Path(d);(report/'permit').write_text('ok')
+                with self.assertRaises(RuntimeError):h.inside(report)
+                run.assert_not_called()
+        with tempfile.TemporaryDirectory() as d,patch.dict(h.os.environ,{'SQLITE_TYPED_PACKAGE_ACCEPTANCE':'','SQLITE_VERSION_DELETE_ACCEPTANCE':'1','SQLITE_PACKAGE_ACCEPTANCE':'1'}),patch.object(h.subprocess,'run') as run:
+            report=pathlib.Path(d);(report/'permit').write_text('ok');run.return_value.returncode=7
+            with self.assertRaises(SystemExit) as result:h.inside(report)
+            self.assertEqual(result.exception.code,7)
+            self.assertEqual(run.call_args.args[0],[h.sys.executable,'scripts/native-sqlite-version-delete-package'])
 
 if __name__=='__main__':unittest.main()

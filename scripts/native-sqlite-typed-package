@@ -79,9 +79,9 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
  assert inventory=={n:hashlib.sha256((repo/n).read_bytes()).hexdigest() for n in inventory}
  # Independent ordinary-model nested consumer; not a composition theorem.
  typed_client,typed_report,typed_actual=client,report,actual
- for independent in ['nested-create','savepoint-recovery','owned-version-delete']:
+ for independent in ['nested-create','savepoint-recovery']:
   client=work/(independent+'-consumer');client.mkdir();(client/'src').mkdir()
-  nested_example=vendor/({'savepoint-recovery':'examples/native-savepoint-consumer','owned-version-delete':'examples/native-version-delete-consumer'}.get(independent,'examples/native-nested-consumer'))
+  nested_example=vendor/('examples/native-savepoint-consumer' if independent=='savepoint-recovery' else 'examples/native-nested-consumer')
   shutil.copy2(nested_example/'MODULE.bazel',client/'MODULE.bazel')
   shutil.copy2(nested_example/'BUILD.sqlite',client/'BUILD.bazel')
   shutil.copy2(nested_example/'src/sqlite.rs',client/'src/sqlite.rs')
@@ -91,8 +91,8 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    configured=analyze(independent+'-consumer','//:consumer')
    graph_spec=importlib.util.spec_from_file_location('independent_graph',vendor/'experiments/mysql/native/graph_check.py');graph_check=importlib.util.module_from_spec(graph_spec);graph_spec.loader.exec_module(graph_check)
    closure=graph_check.validate(*configured,backend='sqlite')
-   helper={'savepoint-recovery':'savepoint_recovery','owned-version-delete':'owned_version_delete'}.get(independent,'nested_create')
-   present={name for name in ['owned_version_delete','owned_optimistic','nested_create','savepoint_recovery','association_children','association_joins','ticket_pages','ticket_edits'] if any(path=='examples/portable-db/src/'+name+'.rs' or path.endswith('/examples/portable-db/src/'+name+'.rs') for path in closure['source_inputs'])}
+   helper='savepoint_recovery' if independent=='savepoint-recovery' else 'nested_create'
+   present={name for name in ['nested_create','savepoint_recovery','association_children','association_joins','ticket_pages','ticket_edits'] if any(path=='examples/portable-db/src/'+name+'.rs' or path.endswith('/examples/portable-db/src/'+name+'.rs') for path in closure['source_inputs'])}
    if present!={helper}:raise RuntimeError('independent source closure includes missing or unrelated application helper')
    (report/'validated-closure.json').write_text(json.dumps(closure,indent=2))
    expected_cache=watch.expected_from_graph(configured,analyze(independent+'-preflight',prime))
@@ -117,17 +117,11 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    (report/'package-axioms.txt').write_text(nested_axioms)
    database=work/(independent+'.db')
    with sqlite3.connect(database) as connection:
-    if independent=='owned-version-delete':connection.executescript('CREATE TABLE portable_version_deletes(id BIGINT PRIMARY KEY,owner BIGINT NOT NULL,payload BIGINT NOT NULL,version BIGINT NOT NULL);CREATE TABLE portable_delete_audit(id BIGINT PRIMARY KEY,value BIGINT NOT NULL);')
-    elif independent=='savepoint-recovery':connection.executescript('CREATE TABLE portable_savepoint_rows(id INTEGER PRIMARY KEY,label VARCHAR(20) NOT NULL UNIQUE);')
+    if independent=='savepoint-recovery':connection.executescript('CREATE TABLE portable_savepoint_rows(id INTEGER PRIMARY KEY,label VARCHAR(20) NOT NULL UNIQUE);')
     else:connection.executescript('CREATE TABLE portable_nested_boards(id INTEGER PRIMARY KEY,name VARCHAR(20) NOT NULL);CREATE TABLE portable_nested_entries(id INTEGER PRIMARY KEY,board BIGINT NOT NULL REFERENCES portable_nested_boards(id),title VARCHAR(8) NOT NULL,UNIQUE(board,title));')
    for mode in ['create','verify']:subprocess.run([str(binary),str(database),mode],check=True,stdout=log,stderr=subprocess.STDOUT)
    with sqlite3.connect(database) as connection:
-    if independent=='owned-version-delete':
-     rows=connection.execute('SELECT id,owner,payload,version FROM portable_version_deletes ORDER BY id').fetchall()
-     audit=connection.execute('SELECT id,value FROM portable_delete_audit ORDER BY id').fetchall()
-     assert rows==[(7,9,70,1)] and audit==[(101,5)],(rows,audit)
-     (report/'physical-rows.json').write_text(json.dumps({'rows':rows,'audit':audit},sort_keys=True))
-    elif independent=='savepoint-recovery':
+    if independent=='savepoint-recovery':
      rows=connection.execute('SELECT id,label FROM portable_savepoint_rows ORDER BY id').fetchall()
      assert rows==[(1,'seed'),(3,'durable')],rows
      (report/'physical-rows.json').write_text(json.dumps(rows))
@@ -142,11 +136,7 @@ with tempfile.TemporaryDirectory(prefix='sqlite-package-') as d:
    current_names=subprocess.check_output(['git','ls-files','-z'],cwd=repo).decode().split('\0')
    current_inventory={name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in current_names if name}
    if current_source!=source or current_inventory!=inventory:raise RuntimeError('source changed during nested-create acceptance')
-   if independent=='owned-version-delete':
-    independent_receipt={'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':nested_actual,'checks':['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_compare_only_delete_rollback_reopen','owned_version_delete_both_orders_stale_wrong_owner_missing_MAX_late_failure_reopen'],'scope':'independent owned version-delete consumer'}
-   else:
-    independent_receipt=None
-   (report/'receipt.json').write_text(json.dumps(independent_receipt or {'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':nested_actual,'checks':(['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_durable_commit_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen'] if independent=='savepoint-recovery' else ['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_ownership_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen']),'scope':('independent savepoint recovery consumer' if independent=='savepoint-recovery' else 'independent generic nested-create consumer')},sort_keys=True))
+   (report/'receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':nested_actual,'checks':(['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_durable_commit_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen'] if independent=='savepoint-recovery' else ['analysis','authenticated_model_cache','conditional_build','actual_ten_premises','create','verify','physical_ownership_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen']),'scope':('independent savepoint recovery consumer' if independent=='savepoint-recovery' else 'independent generic nested-create consumer')},sort_keys=True))
  client,report,actual=typed_client,typed_report,typed_actual
- (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen','owned_version_delete_both_orders_stale_wrong_owner_missing_MAX_late_failure_reopen']},indent=2))
+ (report/'typed-receipt.json').write_text(json.dumps({'schema':1,'status':'passed','source':source,'inventory':inventory,'premises':actual,'checks':['analysis','authenticated_model_cache','conditional_build','exact_premises','create','verify','physical_storage','typed_model_read','missing_duplicate_wrong_storage','typed_binary_update','physical_update_admission','typed_single_connection_transaction','single_parent_association_zero_multi_null_scope_order_reopen','batched_children_group_order_null_scope_empty_duplicate_bound_reopen','typed_inner_left_join_bound_scope_order_nullable_unmatched_reopen','unranked_preload_parent_groups_scope_null_order_empty_reopen','two_level_unranked_preload_frontiers_scope_null_order_empty_reopen','sqlite_ranked_per_parent_top_one_ties_scope_empty_bounds_reopen','ranked_per_parent_top_one_window_ties_scope_empty_bounds_reopen','independent_generic_nested_create_atomic_rollback_reopen','nested_owned_existing_update_new_child_noop_missing_moved_owner_late_duplicate_rollback_reopen','nested_scoped_delete_owned_missing_wrong_owner_late_failure_rollback_reopen','same_connection_savepoint_duplicate_recovery_nested_rollback_reopen']},indent=2))
  (report/'package-acceptance.txt').write_text('PASS analysis/full conditional build/exact audited premises/two-process ordinary-read and typed-insert persistence\nsource archive SHA256 '+hashlib.sha256(archive.read_bytes()).hexdigest()+'\n')
