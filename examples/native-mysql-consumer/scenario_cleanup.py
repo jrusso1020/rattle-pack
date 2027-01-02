@@ -1,9 +1,12 @@
 """Retire only a fully accepted independent scenario's disposable output base."""
 import hashlib,json,os,pathlib,shutil,stat
+from phase_policy import PHASES,scenarios_for
 
 def finish(root,output,client,report,expected,cache=None):
  root=pathlib.Path(root).resolve();output=pathlib.Path(output);client=pathlib.Path(client);report=pathlib.Path(report)
- if output.is_symlink() or output.parent.resolve()!=root or output.name!='bazel-output-main-'+expected['scenario']:raise ValueError('unexpected disposable output base')
+ owners=[phase for phase in PHASES if expected['scenario'] in scenarios_for(phase)]
+ if len(owners)!=1:raise ValueError('scenario does not have one fixed shard')
+ if output.is_symlink() or output.parent.resolve()!=root or output.name!='bazel-output-'+owners[0]+'-'+expected['scenario']:raise ValueError('unexpected disposable output base')
  if output.resolve()==root or report.resolve().is_relative_to(output.resolve()):raise ValueError('report overlaps output base')
  if cache is not None:
   protected=pathlib.Path(cache).resolve()

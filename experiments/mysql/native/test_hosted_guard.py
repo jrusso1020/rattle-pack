@@ -5,7 +5,7 @@ spec=importlib.util.spec_from_file_location('hosted_guard',pathlib.Path(__file__
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
 class Guard(unittest.TestCase):
     def setUp(self):
-        phase=patch.dict(h.os.environ,{'MYSQL_PROOF_PHASE':'main'})
+        phase=patch.dict(h.os.environ,{'MYSQL_PROOF_PHASE':'driver'})
         phase.start()
         self.addCleanup(phase.stop)
 

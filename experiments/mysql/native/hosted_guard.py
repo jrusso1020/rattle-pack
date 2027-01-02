@@ -30,7 +30,7 @@ def check_headroom(group, root=CGROOT, info=None):
 
 def command(unit, report, repo, rattle, work):
     if os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','') not in ('','1'):raise RuntimeError('fixed typed INSERT mode required')
-    if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
+    if os.environ.get('MYSQL_PROOF_PHASE') not in ('main','associations','nested','savepoint','driver','scalars','generated'):raise RuntimeError('fixed MYSQL_PROOF_PHASE required')
     if os.getuid() == 0: raise RuntimeError('compiler must run as nonroot runner user')
     return ['sudo','-n','systemd-run','--no-ask-password','--wait','--pipe','--unit='+unit,
             '--uid='+pwd.getpwuid(os.getuid()).pw_name,'--gid='+str(os.getgid()),
@@ -40,7 +40,7 @@ def command(unit, report, repo, rattle, work):
             '--setenv=RATTLE_HOME='+str(rattle),'--setenv=TMPDIR='+str(work),
             '--setenv=MYSQL_PROOF_PHASE='+os.environ['MYSQL_PROOF_PHASE'],
             '--setenv=MYSQL_TYPED_INSERT_ACCEPTANCE='+os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE',''),
-            *(['--setenv='+name+'='+os.environ.get(name,'') for name in ('MYSQL_TYPED_TOOLCHAIN','MYSQL_TYPED_INCLUDE_DIR','MYSQL_TYPED_LIB_DIR')] if os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE')=='1' and os.environ['MYSQL_PROOF_PHASE']=='main' else []),
+            *(['--setenv='+name+'='+os.environ.get(name,'') for name in ('MYSQL_TYPED_TOOLCHAIN','MYSQL_TYPED_INCLUDE_DIR','MYSQL_TYPED_LIB_DIR')] if os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE')=='1' and os.environ['MYSQL_PROOF_PHASE']=='driver' else []),
             '--setenv=MYSQL_TEST_PORT='+os.environ['MYSQL_TEST_PORT'],
             '--setenv=MYSQL_CONTAINER='+os.environ.get('MYSQL_CONTAINER',''),
             '--setenv=MYSQL_RAW_RATTLE_HOME='+os.environ.get('MYSQL_RAW_RATTLE_HOME',''),

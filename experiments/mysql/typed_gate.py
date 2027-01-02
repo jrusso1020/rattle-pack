@@ -1,4 +1,4 @@
-"""Exact owner-branch typed INSERT acceptance within the existing main guard."""
+"""Exact owner-branch typed INSERT acceptance within the fixed driver guard."""
 import os,pathlib,subprocess,json,hashlib,shutil
 OLD=['mn_open','mn_close','mn_prepare','mn_bind','mn_execute','mn_scalar','mn_control','mn_rows','mn_insert_metadata']
 PREMISES=sorted(['pack_mysql_typed::tx_boundary::mn_tx_active']+['pack_mysql_native::boundary::'+n for n in OLD]+['pack_mysql_typed::boundary::'+n for n in OLD]+['pack_mysql_typed::blob_boundary::'+n for n in ['mn_bind_blob','mn_blob']])
@@ -9,8 +9,8 @@ def enabled(value):
 def validate(value,source,inventory):
  if value!={'kind':'typed_insert','status':'passed','source':source,'inventory':inventory,'premises':PREMISES,'checks':CHECKS}:raise ValueError('missing, stale or incomplete typed INSERT receipt')
 def after_phase(phase,repo,report,work,vendor,flags,watch,log):
- if phase not in ('main','scalars','generated'):raise ValueError('invalid phase')
- if not enabled(os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','')) or phase!='main':return
+ if phase not in ('main','associations','nested','savepoint','driver','scalars','generated'):raise ValueError('invalid phase')
+ if not enabled(os.environ.get('MYSQL_TYPED_INSERT_ACCEPTANCE','')) or phase!='driver':return
  dest=report/'typed-insert'
  if dest.exists():raise RuntimeError('fresh typed INSERT report required')
  dest.mkdir();source=subprocess.check_output(['git','rev-parse','HEAD','HEAD^{tree}'],cwd=repo,text=True).splitlines();inventory=json.loads((report.parent/'source-sha256.json').read_text())
