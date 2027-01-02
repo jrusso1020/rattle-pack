@@ -31,10 +31,49 @@ impl BulkStatement {
         if dialect == super::super::Dialect::Postgres {
             return true;
         }
+        if dialect != super::super::Dialect::Sqlite {
+            return false;
+        }
         let Some(shape) = self.1.as_ref() else {
             return false;
         };
+        if shape.schema != "public"
+            || shape.columns.is_empty()
+            || shape.columns.len() > 16
+            || shape.rows == 0
+            || shape.rows > 16
+            || shape.rows.checked_mul(shape.columns.len()) != Some(self.0.bindings.len())
+            || self.0.bindings.len() > MAX_BINDINGS
+        {
+            return false;
+        }
+        let columns = shape
+            .columns
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = (0..shape.rows)
+            .map(|row| {
+                format!(
+                    "({})",
+                    (0..shape.columns.len())
+                        .map(|column| format!("?{}", row * shape.columns.len() + column + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO \"{}\".\"{}\" ({columns}) VALUES {values}",
+            shape.schema, shape.table
+        );
         self.0.supports_dialect(dialect)
+            && shape.schema == "public"
+            && shape.rows <= 16
+            && shape.columns.len() <= 16
+            && sql.len() <= 8192
             && !shape.columns.is_empty()
             && shape.rows > 0
             && shape.rows.checked_mul(shape.columns.len()) == Some(self.0.bindings.len())
@@ -239,7 +278,7 @@ pub(crate) fn run_batch<S: BulkSession>(
 }
 
 fn run<S: BulkSession>(tx: &mut S, statement: BulkStatement) -> Result<u64, WriteError<S::Error>> {
-    if !statement.0.supports_dialect(tx.dialect()) {
+    if !statement.supports_dialect(tx.dialect()) {
         return Err(WriteError::Build(BuildError::UnsupportedDialect));
     }
     tx.execute_bulk(&statement)

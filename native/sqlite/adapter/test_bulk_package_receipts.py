@@ -14,12 +14,13 @@ class Receipts(unittest.TestCase):
    'typed/typed-receipt.json':fixture('test_typed_receipt_rejects_missing_stale_or_partial'),
    'typed/nested-create/receipt.json':fixture('test_nested_receipt_rejects_missing_stale_and_partial'),
    'typed/savepoint-recovery/receipt.json':fixture('test_savepoint_receipt_rejects_missing_stale_and_partial'),
+   'version-delete/receipt.json':fixture('test_version_delete_receipt_rejects_missing_stale_and_partial'),
    'bulk-insert/receipt.json':fixture('test_bulk_receipt_rejects_missing_stale_and_partial'),
   }
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d)
    for name,v in entries.items():q=root/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text(json.dumps(v))
-   def valid():p.validate(root,source,inventory,premises,'success','success')
+   def valid():p.validate(root,source,inventory,premises,'success','success','success')
    valid()
    for name in entries:
     q=root/name;good=q.read_text();q.unlink()
@@ -33,7 +34,8 @@ class Receipts(unittest.TestCase):
    with self.assertRaises(RuntimeError):valid()
    a.write_text(av);b.write_text(bv);valid()
    for results in [('success','skipped'),('failure','success')]:
-    with self.assertRaises(ValueError):p.validate(root,source,inventory,premises,*results)
+    with self.assertRaises(ValueError):p.validate(root,source,inventory,premises,*results,'success')
+   with self.assertRaises(ValueError):p.validate(root,source,inventory,premises,'success','success','skipped')
    extra=root/'wrong/receipt.json';extra.parent.mkdir();extra.write_text(bv)
    with self.assertRaises(ValueError):valid()
  def test_fixed_workflow_and_serial_shape(self):
@@ -41,7 +43,7 @@ class Receipts(unittest.TestCase):
   serial=(repo/'scripts/native-sqlite-typed-package').read_text()
   self.assertNotIn('owned-bulk-insert',serial)
   workflow=(repo/'.github/workflows/native-sqlite-typed-package.yml').read_text()
-  self.assertIn('needs: [measured-proof, bulk-insert]',workflow)
+  self.assertIn('needs: [measured-proof, version-delete, bulk-insert]',workflow)
   self.assertIn("github.head_ref == 'sqlite/native-typed-bulk-insert'",workflow)
   self.assertIn('steps: *sqlite_package_steps',workflow)
   self.assertIn("SQLITE_BULK_ACCEPTANCE: '1'",workflow)

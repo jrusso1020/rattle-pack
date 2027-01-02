@@ -53,7 +53,7 @@
   "crates/db/model/src/write/conflict.rs": "9caf04c04c0719af0bb53d1414f14aa23952394f111862e96eec0e2878cf7e5a",
   "crates/db/model/src/write/returning.rs": "49e68433f7b08fd8f286fe5d61d860adbfa4fc600aa95946689b64c643b13e7d",
   "crates/db/model/src/write/descriptor.rs": "062de343732cc3fccf76f3b7aa96d79e8e76bc622fdbe0a79889e19b37be7697",
-  "crates/db/model/src/write/bulk.rs": "df74e76ae828cbc81923439200337018f91344b527c68966b8b3154e9db20137",
+  "crates/db/model/src/write/bulk.rs": "60526a8f221782fd5882001c3485c67d1779dff0210023fe8cdd8dd35d51bd41",
   "crates/db/model/src/write/lookup.rs": "3cdd7f048d2534de8613e9bdc66027e317138061b3c221d3de413a18bba40041",
   "crates/db/model/src/select/projection.rs": "8a5376b27a8692fe2e50f3cb6bfdd1c21b13082c387f202d73f27e970d1ad69f",
   "crates/db/model/src/select/recursive.rs": "7674fb853343da6684a1fd7cd86d148e536b7152d108796b770f0d41b5a4d6d3",

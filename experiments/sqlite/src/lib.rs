@@ -150,12 +150,13 @@ impl Connection {
                 return Err(err());
             }
             let _statement = Statement(t);
-            if count.is_some() && (sqlite3_stmt_readonly(t) != 0 || sqlite3_column_count(t) != 0) {
-                return Err("non-insert count statement".into());
-            }
             if t.is_null() {
                 return Err("empty SQL".into());
             }
+            if count.is_some() && (sqlite3_stmt_readonly(t) != 0 || sqlite3_column_count(t) != 0) {
+                return Err("non-insert count statement".into());
+            }
+
             if !CStr::from_ptr(tail)
                 .to_bytes()
                 .iter()
@@ -579,4 +580,11 @@ impl Drop for MigrationAuthorization {
             sqlite3_set_authorizer(self.0, None, ptr::null_mut());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_count_sql_is_rejected_before_statement_inspection() {
+    let c = Connection::open(":memory:").unwrap();
+    assert!(c.insert_count("", &[]).is_err());
 }

@@ -192,17 +192,18 @@ jobs:
   version-delete:
     # Fixed source-bound consumer; no caller-selected phase or optional fallback.
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'mysql/native-owned-version-delete') ||
+      (github.event_name == 'workflow_dispatch' && !inputs.same_run && (github.ref_name == 'mysql/native-owned-version-delete' || github.ref_name == 'sqlite/native-typed-bulk-insert')) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.head.user.login == github.repository_owner &&
        github.event.pull_request.user.login == github.repository_owner &&
-       github.head_ref == 'mysql/native-owned-version-delete')
+       (github.head_ref == 'mysql/native-owned-version-delete' || github.head_ref == 'sqlite/native-typed-bulk-insert'))
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     env:
       SQLITE_TYPED_PACKAGE_ACCEPTANCE: ''
       SQLITE_VERSION_DELETE_ACCEPTANCE: '1'
+      SQLITE_BULK_ACCEPTANCE: ''
       SQLITE_ARTIFACT_NAME: sqlite-native-version-delete-conditional-proof-measurement
       SQLITE_SERVICE_ROLE: version-delete
     steps: *sqlite_package_steps
@@ -265,7 +266,7 @@ jobs:
     steps: *sqlite_package_steps
 
   bulk-insert-acceptance:
-    needs: [measured-proof, bulk-insert]
+    needs: [measured-proof, version-delete, bulk-insert]
     if: >-
       always() &&
       ((github.event_name == 'workflow_dispatch' && !inputs.same_run && github.ref_name == 'sqlite/native-typed-bulk-insert') ||
@@ -291,9 +292,15 @@ jobs:
           name: sqlite-native-bulk-insert-conditional-proof-measurement
           path: ${{ runner.temp }}/sqlite-package-receipts/bulk-insert
           digest-mismatch: error
-      - name: Require both fixed jobs and exact current-source receipts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sqlite-native-version-delete-conditional-proof-measurement
+          path: ${{ runner.temp }}/sqlite-package-receipts/version-delete
+          digest-mismatch: error
+      - name: Require all three fixed jobs and exact current-source receipts
         env:
           TYPED_RESULT: ${{ needs.measured-proof.result }}
+          VERSION_DELETE_RESULT: ${{ needs.version-delete.result }}
           BULK_RESULT: ${{ needs.bulk-insert.result }}
           EXPECTED: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head }}
         run: |

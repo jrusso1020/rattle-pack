@@ -1,6 +1,7 @@
 #[path = "../../../examples/portable-db/src/bulk_insert.rs"]
 mod bulk_insert;
-use pack_db::{model, Database, Id};
+use pack_db::{model, BuildError, BulkSession, Database, Dialect, Id, Insert, Session, WriteError};
+model! { struct Alternate("missing_bulk_schema", "rows") { id:Id } }
 model! { struct DefaultRow("portable_bulk_rows") { id:Id } }
 #[test]
 fn bulk_child() {
@@ -78,5 +79,41 @@ fn unsupported_and_empty_batches_do_not_connect() {
             .on_conflict_do_nothing(DefaultRow::id().unwrap())
             .unwrap()])
         .is_err());
+    let alternate = Alternate::insert()
+        .unwrap()
+        .set(Alternate::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap();
+    assert!(db.insert_all(vec![alternate]).is_err());
     assert!(!path.exists());
+    let row = DefaultRow::insert()
+        .unwrap()
+        .set(DefaultRow::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap();
+    let preview = Insert::batch(vec![row]).unwrap();
+    assert!(preview[0].supports_dialect(Dialect::Postgres));
+    assert!(preview[0].supports_dialect(Dialect::Sqlite));
+    assert!(!preview[0].supports_dialect(Dialect::Mysql));
+}
+
+#[test]
+fn unsupported_scoped_bulk_mutations_are_clean_build_errors() {
+    let path =
+        std::env::temp_dir().join(format!("pack-bulk-unsupported-{}.db", std::process::id()));
+    let db = pack_sqlite::Sqlite::open(path.to_str().unwrap()).unwrap();
+    let mut tx = db.begin().unwrap();
+    let delete = DefaultRow::delete(DefaultRow::id().unwrap(), &Id::new(1).unwrap()).unwrap();
+    assert!(matches!(
+        tx.delete_all(delete),
+        Err(WriteError::Build(BuildError::UnsupportedDialect))
+    ));
+    let update = DefaultRow::update(DefaultRow::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap()
+        .set(DefaultRow::id().unwrap(), &Id::new(1).unwrap())
+        .unwrap();
+    assert!(matches!(
+        tx.update_all(update),
+        Err(WriteError::Build(BuildError::UnsupportedDialect))
+    ));
+    tx.rollback().unwrap();
+    std::fs::remove_file(path).unwrap();
 }
