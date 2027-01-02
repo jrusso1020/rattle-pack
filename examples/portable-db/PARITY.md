@@ -503,7 +503,7 @@ moved-owner failures roll back parent and earlier children. Missing/moved snapsh
 produce ChildMismatch, not optimistic-version conflicts. The test's independent
 id-only peer mutation does not permit nested reparenting. Stable trigger-free
 schemas are required; concurrent DDL is outside this slice. Unlink,
-additional/composite owner scopes, version plus owner, bulk, default MySQL savepoints and
+additional/composite owner scopes beyond the exact scoped-version case below, bulk, default MySQL savepoints and
 named-target MySQL upserts remain separate gaps.
 
 | Nested operation | Current evidence/status |
@@ -511,7 +511,8 @@ named-target MySQL upserts remain separate gaps.
 | Atomic create, owned update/no-op plus new child | SQLite Cargo and native create/reopen verified; PG/MySQL new application runtime pending |
 | MySQL id + owner structural update | Implemented, unit-tested and pinned-native compiled; real-engine and formal verdict pending |
 | Scoped Delete with exactly id + owner | Implemented; SQLite runtime verified; MySQL runtime/formal pending |
-| Extra owner scopes, version + owner | Unsupported by this MySQL admission |
+| More than one owner scope | Unsupported by this MySQL admission |
+| One owner + declared version on UPDATE | Implemented candidate; actual SQLite verified, MySQL/formal pending |
 | Named-target MySQL upsert | Nonportable through ON DUPLICATE KEY; remains fail closed |
 
 Independent native consumers reuse exactly the common source with
@@ -589,3 +590,25 @@ durable3. The MySQL connection-loss/auto-end/no-reconnect C probe remains mandat
 before its savepoint receipt. Existing aggregate deadlines, workers, memory and
 swap limits are unchanged; proof fit and new MySQL runtime remain unmeasured until
 the normal hosted gates run.
+
+### Owned optimistic update (tested diff; exact-main base pending)
+
+Named-target MySQL upsert remains unsupported. Savepoint recovery identifies no
+UNIQUE constraint, and generic execute failures cannot safely be treated as SKU
+conflicts; ON DUPLICATE KEY and precheck-then-update are not substitutes.
+
+The narrower implemented candidate accepts exactly id, an unassigned owner and
+the declared lock-version equality on UPDATE. All three remain in the locked match
+and mutation; the version is located by metadata rather than filter order. The
+existing current locking classification retains owner scope: stale matching-owner
+is Conflict, while wrong owner or missing identity is Missing. MAX overflow and
+later history failure still roll back. Extra scopes, owner mutation and scoped
+versioned Delete remain unsupported. Stable transactional trigger-free schemas
+are required. No foreign boundary or shared model proof source changes.
+
+The existing history application adds one default owner field and a disjoint id7
+case: owned edit, no-op version increment, stale/wrong-owner/missing rejection,
+checked MAX and later duplicate-history rollback. Reopen verifies owner9, payload71,
+version3, while every old ticket/history assertion remains. Cargo SQLite runtime
+and local compiler checks are distinct from pending MySQL/PG runtime and formal
+native acceptance. No new proof root or per-row upsert emulation is introduced.
