@@ -324,3 +324,10 @@ classification returns Conflict for a stale matching owner and Missing for wrong
 owner or missing identity. See the independent
 [acceptance scope](../../examples/portable-db/PARITY.md#compare-only-owned-version-delete).
 MySQL runtime and full conditional proof acceptance of this new slice remain pending.
+
+Count-only plain `insert_all` is experimental: homogeneous multi-row structural
+chunks, public schema, canonical explicit IDs and at most 16 bindings/8192 SQL
+bytes. InnoDB, no triggers and stable schema are required. See the
+[bulk scope and pending acceptance](../../examples/portable-db/PARITY.md#mysql-plain-multi-row-count-only-insert).
+Native consumers opt into `//experiments/mysql/native/bulk:pack_mysql_native`;
+default native foreign imports and generated-key paths remain unchanged.

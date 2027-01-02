@@ -85,3 +85,11 @@ int pm_savepoint(void*p,unsigned int action,unsigned long long mark){
  if(n<0||(size_t)n>=sizeof(sql)||mysql_real_query(c->db,sql,(unsigned long)n)||mysql_field_count(c->db)!=0)return 2;
  return pm_tx_active(p)==1?0:2;
 }
+
+/* Combined prepared execution/count. Only the adapter's structural plain INSERT
+ * admission supplies SQL meaning; this boundary bounds observed metadata. */
+int pm_execute_count(void*p,unsigned long long*out){*out=0;Stmt*s=p;
+ if(!s||!s->stmt||mysql_stmt_field_count(s->stmt)!=0)return 1;
+ if(pm_execute(p)||mysql_stmt_field_count(s->stmt)!=0)return 1;
+ unsigned long long n=pm_affected_rows(p);if(n>16)return 1;*out=n;return 0;
+}

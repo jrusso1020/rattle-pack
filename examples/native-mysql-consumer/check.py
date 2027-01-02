@@ -75,6 +75,13 @@ with tempfile.TemporaryDirectory(prefix='mysql-package-') as d:
       subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(include),str(vendor/'experiments/mysql/c/test_savepoint_engine.c'),'-L'+str(lib),'-Wl,-rpath,'+str(lib),'-Wl,-l:libmariadb.so.3','-o',str(probe)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
       subprocess.run([str(probe),os.environ['MYSQL_TEST_PORT']],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=30)
      for mode in ['create','verify']:subprocess.run([str(binary),os.environ['MYSQL_TEST_PORT'],mode],stdout=log,stderr=subprocess.STDOUT,check=True)
+     if scenario=='bulk_insert':
+      container=os.environ.get('MYSQL_CONTAINER','')
+      if not __import__('re').fullmatch(r'pack-native-mysql-[A-Za-z0-9_.-]+',container):raise RuntimeError('owned synthetic MySQL container required')
+      physical=subprocess.check_output(['docker','exec',container,'mysql','-h127.0.0.1','-uroot','--batch','--raw','--skip-column-names','--database=public','-e',"SELECT id,value,IFNULL(optional,'NULL') FROM portable_bulk_rows ORDER BY id"],text=True,timeout=30)
+      expected=''.join(f"{key}\t9\t{8 if key%2==0 else 'NULL'}\n" for key in range(1,18))
+      if physical!=expected:raise RuntimeError('bulk count/rollback physical reopen mismatch')
+      (report/'physical-rows.txt').write_text(physical)
      if scenario=='owned_version_delete':
       container=os.environ.get('MYSQL_CONTAINER','')
       if not __import__('re').fullmatch(r'pack-native-mysql-[A-Za-z0-9_.-]+',container):raise RuntimeError('owned synthetic MySQL container required')

@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+rattle_library(
+    name = "pack_mysql_native",
+    root = "//experiments/mysql/native:generated/lib.rs",
+    srcs = ["//experiments/mysql/native:library_sources"],
+    cc_deps = ["//experiments/mysql/native:registry"],
+    crate_features = ["bulk"],
+    crate_edition = "2021",
+    large = True,
+    visibility = ["//visibility:public"],
+    deps = ["//crates/db:pack_db", "@rattle//library/std"],
+    tags = ["manual"],
+)

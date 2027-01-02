@@ -330,3 +330,50 @@ impl SavepointSession for MysqlSession {
         }
     }
 }
+
+impl pack_db::BulkSession for MysqlSession {
+    fn execute_bulk(&mut self, statement: &pack_db::BulkStatement) -> Result<u64, Error> {
+        if !statement.supports_dialect(Dialect::Mysql) {
+            return Err(Error::Bindings);
+        }
+        let d = statement.insert_descriptor().ok_or(Error::Bindings)?;
+        let columns = d
+            .columns
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = (0..d.rows)
+            .map(|row| {
+                format!(
+                    "({})",
+                    (0..d.columns.len())
+                        .map(|column| {
+                            if statement.bindings()[row * d.columns.len() + column].is_none() {
+                                "NULL"
+                            } else {
+                                "?"
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO `{}`.`{}` ({columns}) VALUES {}",
+            d.schema, d.table, values
+        );
+        if sql.len() > 8192 {
+            return Err(Error::Bindings);
+        }
+        self.run(|connection|{
+            if connection.scalar("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"InnoDB") {return Err(Error::Result);}
+            if connection.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())])?.as_deref()!=Some(b"0") {return Err(Error::Result);}
+            let count=connection.execute_count(&sql,&statement.bindings().iter().filter_map(|v|v.as_deref().map(Some)).collect::<Vec<_>>())?;
+            if count>d.rows as u64{return Err(Error::Result);}
+            Ok(count)
+        })
+    }
+}

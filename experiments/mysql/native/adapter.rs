@@ -506,3 +506,33 @@ impl SavepointSession for MysqlSession {
         }
     }
 }
+
+#[cfg(feature = "bulk")]
+mod bulk_boundary;
+#[cfg(feature = "bulk")]
+impl pack_db::BulkSession for MysqlSession {
+ fn execute_bulk(&mut self,statement:&pack_db::BulkStatement)->Result<u64,Error>{
+  self.run(|c|{
+   if !statement.supports_dialect(Dialect::Mysql){return Err(Error::Unsupported);}
+   let d=statement.insert_descriptor().ok_or(Error::Unsupported)?;
+   let size=d.rows.checked_mul(d.columns.len()).ok_or(Error::Bindings)?;
+   if d.schema!="public"||d.rows==0||d.rows>16||d.columns.is_empty()||size>16||size!=statement.bindings().len()||size!=statement.transport_inputs().len(){return Err(Error::Bindings);}
+   for (value,legacy) in statement.transport_inputs().iter().zip(statement.bindings()){
+    if !matches!(value,pack_db::TransportValue::Text(text) if text==legacy){return Err(Error::Unsupported);}
+    if legacy.as_ref().is_some_and(|v|v.len()>8192||std::str::from_utf8(v).is_err()){return Err(Error::Bindings);}
+   }
+   let mut sql=format!("INSERT INTO `{}`.`{}` (",d.schema,d.table);
+   for (i,column) in d.columns.iter().enumerate(){if i!=0{sql.push_str(", ");}sql.push_str(&format!("`{column}`"));}sql.push_str(") VALUES ");
+   for row in 0..d.rows{if row!=0{sql.push_str(", ");}sql.push('(');for col in 0..d.columns.len(){if col!=0{sql.push_str(", ");}sql.push_str(if statement.bindings()[row*d.columns.len()+col].is_some(){"?"}else{"NULL"});}sql.push(')');}
+   if sql.len()>8192{return Err(Error::Statement);}
+   let engine=c.rows("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())],2)?;
+   if engine.len()!=1||engine[0].len()!=1||engine[0][0].as_deref()!=Some(&b"InnoDB"[..]){return Err(Error::Unsupported);}
+   let triggers=c.rows("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",&[Some(d.schema.as_bytes()),Some(d.table.as_bytes())],2)?;
+   if triggers.len()!=1||triggers[0].len()!=1||triggers[0][0].as_deref()!=Some(&b"0"[..]){return Err(Error::Unsupported);}
+   if crate::boundary::mn_prepare(c.id,sql.as_bytes())!=0{return Err(Error::Statement);}
+   let mut index=0u32;for value in statement.bindings(){if let Some(bytes)=value{if crate::boundary::mn_bind(c.id,index,bytes)!=0{return Err(Error::Bindings);}index+=1;}}
+   let mut affected=0;if bulk_boundary::mn_execute_count(c.id,&mut affected)!=0{return Err(Error::Execute);}
+   if affected>d.rows as u64{return Err(Error::Result);}Ok(affected)
+  })
+ }
+}

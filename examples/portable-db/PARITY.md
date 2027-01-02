@@ -23,7 +23,8 @@ compilation, runtime and native proof are different evidence.
 | Typed Binary insert/find/update and owned transactions | PostgreSQL-specific transport | Explicit typed adapter subset | Explicit typed adapter subset; legacy generic Binary remains rejected |
 | SavepointSession | Supported driver | Experimental accepted subset | Explicit opt-in feature/target, same connection and fail-closed recovery |
 | Versioned Delete | Existing API; new owned fixture hosted acceptance pending | Generic id+owner+declared-version fixture verified locally | Experimental exact id+owner+declared-version comparison implemented; engine/formal acceptance pending |
-| Bulk/multi-row returning; named-target upsert | Existing engine-specific APIs | General promoted parity absent | Unsupported equivalence; no per-row emulation or ON DUPLICATE KEY substitution |
+| Count-only plain multi-row INSERT | Existing BulkSession API | Experimental local acceptance | Experimental implementation; engine/full native acceptance pending |
+| Multi-row returning; named-target upsert | Existing engine-specific APIs | General promoted parity absent | Unsupported equivalence; no per-row emulation or ON DUPLICATE KEY substitution |
 | Migrations/pools/streaming/isolation | PostgreSQL-specific APIs | Documented adapter-specific migration/savepoint scope | No atomic DDL migration claim; no pool/streaming/isolation parity claim |
 
 Keep documented row/binding/result limits, accepted schema/trigger constraints,
@@ -723,3 +724,39 @@ remain pending. The small local conditional theorem establishes only the counter
 bound, not SQL or transaction correctness. A fixed parallel bulk job retains the
 12/16 GiB, 3900-second and 85-minute bounds and aggregates with all existing typed
 package receipts. No multi-row RETURNING or named-target upsert parity is claimed.
+
+### MySQL plain multi-row count-only INSERT
+
+The same `Database::insert_all`/`BulkSession::insert_all` plain homogeneous API
+now has an experimental MySQL implementation. Each chunk is one structural
+backtick/placeholder multi-row INSERT, not a loop over records or SQL rewriting.
+Whole-batch preflight requires the public schema, explicit canonical non-NULL Id
+for every row, at most 16 bindings per chunk, bounded Text/NULL transport and
+8192-byte generated SQL. DEFAULT VALUES, conflicts/upserts, source inserts, Binary,
+UPDATE-all and DELETE-all remain rejected before bulk SQL execution. Empty input
+opens no transaction. Physical table metadata is checked inside the transaction
+before mutation: InnoDB and zero triggers are required, with a stable schema and
+no concurrent DDL. This metadata check necessarily performs IO.
+
+Cargo reads `mysql_stmt_affected_rows` from the same successful owned statement
+before finalization. Native bulk uses a separate combined execute/count operation
+under its registry mutex; failed, error-sentinel or over-16 counts fail closed and
+poison the transaction. Counts are checked against chunk size and summed with
+checked overflow, never inferred from input length. CLIENT flags, ordinary UPDATE
+changed/matched behavior and generated-key metadata paths are unchanged.
+
+The existing 17-row NULL fixture runs in all three portable engine lanes, with
+four chunks and middle/final duplicate failures followed by independent reopen.
+A new fixed MySQL bulk shard loads only that helper. Native support is opt-in via
+`//experiments/mysql/native/bulk:pack_mysql_native` (same Mysql API; do not link both
+variants). Its declared conditional policy is old nine contracts plus
+`pack_mysql_native::adapter::bulk_boundary::mn_execute_count`; default imports
+remain old nine. The bounded counter theorem proves only its foreign result bound.
+Local Cargo compilation/no-IO tests, native compilation, C tests and SQLite runtime
+passed; actual MySQL bulk engine execution, configured Bazel/full qualified
+verdict and shard timing remain pending normal hosted acceptance.
+
+The exact MySQL bulk branch also requires all three independent SQLite jobs and
+their five strict receipts. Existing MySQL shards remain, with unchanged resource
+caps and source/cache/graph checks. No multi-row RETURNING, arbitrary bulk mutation
+or named-target upsert equivalence is claimed.

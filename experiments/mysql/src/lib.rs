@@ -110,6 +110,13 @@ impl Connection {
             if pm_execute(s.0.as_ptr()) != 0 {
                 return Err(Error::Execute);
             }
+            if scalar == 3 {
+                let count = pm_affected_rows(s.0.as_ptr());
+                if count > 16 {
+                    return Err(Error::Result);
+                }
+                return Ok(Some(count.to_le_bytes().to_vec()));
+            }
             if scalar == 2 {
                 let key = pm_insert_id(s.0.as_ptr());
                 if pm_affected_rows(s.0.as_ptr()) != 1 || key == 0 || key > i64::MAX as u64 {
@@ -140,6 +147,16 @@ impl Connection {
                 Ok(Some(out))
             }
         }
+    }
+    pub(crate) fn execute_count(
+        &mut self,
+        sql: &str,
+        params: &[Option<&[u8]>],
+    ) -> Result<u64, Error> {
+        let bytes = self.run(sql, params, 3)?.ok_or(Error::Result)?;
+        Ok(u64::from_le_bytes(
+            bytes.try_into().map_err(|_| Error::Result)?,
+        ))
     }
     pub(crate) fn execute_generated(
         &mut self,

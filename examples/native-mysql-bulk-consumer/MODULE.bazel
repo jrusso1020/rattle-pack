@@ -1,0 +1,3 @@
+module(name="native_mysql_bulk_consumer")
+bazel_dep(name="rattle")
+bazel_dep(name="rattle_pack")
